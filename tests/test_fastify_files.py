@@ -148,6 +148,93 @@ def test_two_configs_that_disagree_are_unsure(tmp_path: Path):
     assert _target(tmp_path, {**files, "app/a.ts": ""}, "@/b", "app/a.ts") is None
 
 
+def test_one_sided_config_disagreement_is_unsure(tmp_path: Path):
+    root_cfg = '{"compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["./*"]}}}'
+    files = {
+        "tsconfig.json": root_cfg,
+        "app/tsconfig.json": "{}",
+        "b.ts": "",
+        "app/a.ts": "",
+    }
+    assert _target(tmp_path, files, "@/b", "app/a.ts") is None
+
+
+def test_nested_tsconfig_variant_is_detected(tmp_path: Path):
+    paths = '{"compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["./*"]}}}'
+    files = {"app/tsconfig.app.json": paths, "app/a.ts": "", "app/b.ts": ""}
+    assert _target(tmp_path, files, "@/b", "app/a.ts") == "app/b.ts"
+
+
+@pytest.mark.parametrize(
+    "files, spec",
+    [
+        ({"tsconfig.json": '{"compilerOptions": {"paths": {"@app/*": ["./src/*"]}}}'}, "@app/none"),
+        (
+            {
+                "tsconfig.json": '{"compilerOptions": {"paths": {"@app/*": ["./src/*"]}}}',
+                "src/auth.mts": "require('./kit')",
+            },
+            "@app/auth",
+        ),
+        (
+            {
+                "tsconfig.json": '{"compilerOptions": {"paths": {"utils/*": ["./src/*"]}}}',
+                "src/auth.txt": "require('./kit')",
+            },
+            "utils/auth.txt",
+        ),
+        (
+            {
+                "tsconfig.json": '{"compilerOptions": {"baseUrl": "./src"}}',
+                "src/auth.mts": "",
+            },
+            "auth",
+        ),
+        (
+            {
+                "tsconfig.json": '{"compilerOptions": {"baseUrl": "./src"}}',
+                "src/auth.cts": "",
+            },
+            "auth.js",
+        ),
+        (
+            {
+                "tsconfig.json": '{"compilerOptions": {"baseUrl": "./src"}}',
+                "src/auth/package.json": "{}",
+            },
+            "auth",
+        ),
+    ],
+)
+def test_unresolved_tsconfig_alias_or_baseurl_target_is_unsure(
+    tmp_path: Path, files: dict[str, str], spec: str
+):
+    assert _target(tmp_path, files, spec) is None
+
+
+def test_external_package_still_gives_no_file_with_tsconfig(tmp_path: Path):
+    cfg = '{"compilerOptions": {"baseUrl": ".", "paths": {"@app/*": ["./src/*"]}}}'
+    assert _target(tmp_path, {"tsconfig.json": cfg}, "fastify") == ""
+
+
+def test_unreadable_data_file_is_unsure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src/app.ts").write_text("")
+    secret = repo / "src/secret.txt"
+    secret.write_text("plain")
+    original = Path.read_bytes
+
+    def read_bytes(self: Path) -> bytes:
+        if self.resolve() == secret.resolve():
+            raise PermissionError(self)
+        return original(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    files_of = ProjectFiles(repo, {"src/app.ts"}, lambda s, cur: (False, "", ""))
+    assert files_of("./secret.txt", "src/app.ts") is None
+
+
 @pytest.mark.parametrize("name", ["a.json", "a.d.ts", "a.css", "a.sql"])
 def test_data_gives_no_file(tmp_path: Path, name: str):
     text = "require('./kit')" if name in {"a.json", "a.d.ts"} else "@import 'x'; a { b: c }"

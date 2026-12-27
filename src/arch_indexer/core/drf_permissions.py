@@ -7,7 +7,7 @@ import re
 from tree_sitter import Node
 
 from arch_indexer.core import auth_status as _as
-from arch_indexer.core.auth_resolver import ResolvedTarget, Val, _Exit, _f, _kids, _txt
+from arch_indexer.core.auth_resolver import ResolvedTarget, Val, _Exit, _f, _kids, _txt, _walk
 from arch_indexer.core.drf_views import (
     AUTHENTICATORS,
     DRF,
@@ -21,17 +21,21 @@ from arch_indexer.core.drf_views import (
     DrfViews,
     Given,
     Items,
+    flat,
+    head,
     unread,
 )
 
 _API_VIEW = "rest_framework.decorators.api_view"
 _POLICY = {f"rest_framework.decorators.{rule}": rule for rule in RULES}
-# Methods that can swap ``has_permission``, or the whole object.
-_MAKERS = ("__init__", "__new__", "__init_subclass__", "__getattribute__")
+_TRANSLATE = re.compile(r"django\.utils\.translation\.gettext(_lazy)?$")
+_WRAPPERS = {"@staticmethod", "@classmethod"}
+# Errors that answer 403.
+_REFUSALS = re.compile(r"(rest_framework|django\.core)\.exceptions\.PermissionDenied$")
 
 
 class DrfReader(DrfViews):
-    """Decides from DRF's own permission classes; a project-written one stays unread."""
+    """Decides from DRF's own permission classes; project code only in two shapes, never run."""
 
     # -- values ----------------------------------------------------------------------------
 
@@ -67,6 +71,8 @@ class DrfReader(DrfViews):
             return Val("perm", (op, self.ev(_f(n, "left")), self.ev(_f(n, "right"))))
         if t == "unary_operator" and _txt(n).startswith("~"):
             return Val("perm", ("~", self.ev(_f(n, "argument"))))
+        if t == "parenthesized_expression":
+            return self.ev(_kids(n)[0])
         if t in {"identifier", "attribute"}:
             return self.named(re.sub(r"\s+", "", _txt(n)), n)
         raise unread()
@@ -75,6 +81,8 @@ class DrfReader(DrfViews):
         """A module-level name: a class, or the value assigned to it."""
         cls = self.cls_named(name, self.fp)
         node, _ = self.definition(cls)
+        if {name.rpartition(".")[2], cls[1].rpartition(".")[2]} & self.patched:
+            raise unread()  # changed or handed on in some module
         if not cls[0] or (node is not None and node.type == "class_definition"):
             return Val("cls", cls)
         # A list that the module changes later, or a value that is defined by itself.
@@ -92,9 +100,11 @@ class DrfReader(DrfViews):
 
     def rule(self, cls: Cls, name: str) -> Items:
         """The view's ``permission_classes`` or ``authentication_classes``."""
-        if name in self.given:
-            return self.items(self.at(*self.given[name]))
         hit = self.find(cls, name)
+        if name in self.given:
+            if hit and hit[2]:  # a descriptor could keep a value of its own
+                self.items(self.at(hit[1][0], hit[2]))
+            return self.items(self.at(*self.given[name]))
         if hit and hit[2]:
             return self.items(self.at(hit[1][0], hit[2]))
         if hit is None or not VIEW_BASES.match(hit[1][1]):
@@ -120,7 +130,11 @@ class DrfReader(DrfViews):
         if p.kind != "cls":
             return "U"
         hit = self.find(p.data, "has_permission")
-        if hit is None or hit[2] or any(self.find(p.data, n) for n in _MAKERS):
+        own = [c for c in self.mro(p.data) or [] if c[0]]
+        if hit and hit[2] and all(map(self.sole, own)) and self.refuses(hit[1][0], hit[2]):
+            self.refusers.append(p.data[1])
+            return "R"
+        if hit is None or hit[2]:
             return "U"
         short = hit[1][1].removeprefix(PERMS)
         if short in {"DjangoModelPermissions", "DjangoObjectPermissions"}:
@@ -131,6 +145,119 @@ class DrfReader(DrfViews):
             self.refusers.append(p.data[1].rsplit(".", 1)[-1])
             return "R"
         return "C" if short in {"AllowAny", "BasePermission"} else "U"
+
+    # -- project code ----------------------------------------------------------------------
+
+    def made(self, p: Val) -> bool:
+        """Whether DRF can make an instance of ``p`` without running code of the project."""
+        if p.kind == "perm":
+            return all(self.made(part) for part in p.data[1:])
+        order = self.mro(p.data) if p.kind == "cls" else None
+        if order is None or ("", "?") in order:
+            return False
+        for c in [c for c in order if c[0]]:
+            node, decs = self.definition(c)
+            body = _kids(_f(node, "body"))
+            if decs or not all(self.still(s, c[0]) for s in body):
+                return False
+        return True
+
+    def still(self, s: Node, fp: str) -> bool:
+        """Whether a line in the body of a permission is a text, a plain value or a method."""
+        e = _kids(s)[0] if s.type == "expression_statement" else s
+        if s.type == "decorated_definition" and {flat(d) for d in _kids(s)[:-1]} <= _WRAPPERS:
+            e = _f(s, "definition") or s
+            if not (self.fixed("staticmethod", fp, 0) and self.fixed("classmethod", fp, 0)):
+                return False
+        name = _txt(_f(e, "name") or _f(e, "left"))
+        if name in {"message", "code"}:  # DRF reads these two from a permission that refuses
+            fine = e.type == "assignment" and not _f(e, "type")  # Python runs an annotation
+            return fine and self.is_message(_f(e, "right"), fp)
+        if e.type not in {"assignment", "function_definition"}:
+            return e.type == "pass_statement" or _is_text(e)
+        runs = head(s, "call", "named_expression") or "assignment" in {c.type for c in _kids(e)}
+        return name.isidentifier() and not (runs or _f(e, "type") or name.startswith("__"))
+
+    def is_message(self, n: Node | None, fp: str) -> bool:
+        """``"text"`` or ``_("text")``."""
+        if n is None or n.type != "call":
+            return _is_text(n)
+        name, args = flat(_f(n, "function")), _kids(_f(n, "arguments"))
+        known = _TRANSLATE.match(self.cls_named(name, fp)[1]) and self.fixed(name, fp, 1)
+        return bool(known) and len(args) == 1 and _is_text(args[0])
+
+    def stranger(self, n: Node | None, request: str) -> bool | None:
+        """Whether a test of ``request.user`` holds for a stranger; ``None``: not read."""
+        kids, what = _kids(n), flat(n).removeprefix(f"{request}.")
+        if n is None or n.type == "parenthesized_expression":
+            return self.stranger(kids[0], request) if kids else None
+        if n.type == "not_operator":
+            got = self.stranger(kids[0], request)
+            return None if got is None else not got
+        if n.type == "boolean_operator":
+            got = self.stranger(_f(n, "left"), request)
+            goes_on = got is (_txt(_f(n, "operator")) == "and")
+            return self.stranger(_f(n, "right"), request) if goes_on else got
+        if what == flat(n):
+            return None
+        known = {"user": True, "user.is_anonymous": True, "user.is_authenticated": False}
+        return known.get(what)
+
+    def refuses(self, fp: str, fn: Node, helper: bool = False) -> bool:
+        """Whether ``fn`` begins with ``if <stranger>: return False``, or returns such a test."""
+        names = [_txt(_f(p, "name") or p) for p in _kids(_f(fn, "parameters"))][not helper :]
+        body = [s for s in _kids(_f(fn, "body")) if not _is_text((_kids(s) or [s])[0])]
+        if not plain(fn) or not names or not names[0].isidentifier() or not body:
+            return False
+        first, kids = body[0], _kids(body[0])
+        if first.type == "if_statement":
+            then = _kids(_f(first, "consequence"))
+            no = [c.type for s in then for c in (s, *_kids(s))] == ["return_statement", "false"]
+            return no and bool(self.stranger(_f(first, "condition"), names[0]))
+        if first.type != "return_statement" or not kids:
+            return False
+        args = _kids(_f(kids[0], "arguments"))
+        if kids[0].type != "call" or helper or [flat(a) for a in args[:1]] != names[:1]:
+            return self.stranger(kids[0], names[0]) is False
+        cls = self.cls_named(callee := flat(_f(kids[0], "function")), fp)
+        node, decs = self.definition(cls)
+        fine = bool(cls[0]) and not decs and self.fixed(callee, fp, 1)
+        fine = fine and all(_is_words(a) for a in args[1:])
+        return fine and node is not None and self.sole(cls) and self.refuses(cls[0], node, True)
+
+    def appends(self, fp: str, fn: Node) -> bool:
+        """Whether ``get_permissions()`` only appends to what ``super()`` gives."""
+        body = [s for s in _kids(_f(fn, "body")) if not _is_text((_kids(s) or [s])[0])]
+        if not plain(fn) or len(body) < 2 or not self.fixed("super", fp, 0):
+            return False
+        first, *ifs, last = body
+        name = flat(first).partition("=")[0]
+        fits = name.isidentifier() and name != "self" and _txt(_f(fn, "parameters")) == "(self)"
+        fits = fits and flat(first) == f"{name}=super().get_permissions()"
+        fits = fits and last.type == "return_statement" and flat(last) == f"return{name}"
+        return fits and all(s.type == "if_statement" and self.adds(s, name, fp) for s in ifs)
+
+    def adds(self, s: Node, rules: str, fp: str) -> bool:
+        """Whether a line only appends a permission to ``rules``, or refuses."""
+        value = (_kids(s) or [s])[0]
+        args = _kids(_f(value, "arguments"))
+        if s.type == "if_statement":
+            value = _f(s, "condition") or s
+            sides = _kids(value)
+            fine = value.type == "comparison_operator" and len(sides) == 2 and _is_words(sides[1])
+            fine = fine and flat(sides[0]) in {"self.action", "self.request.method"}
+            lines = _kids(_f(s, "consequence"))
+            return fine and not _f(s, "alternative") and all(self.adds(c, rules, fp) for c in lines)
+        if s.type == "raise_statement" and value.type == "call" and len(_kids(s)) == 1:
+            name = flat(_f(value, "function"))
+            known = _REFUSALS.match(self.cls_named(name, fp)[1]) and self.fixed(name, fp, 1)
+            return bool(known) and all(_is_text(a) for a in args)
+        if s.type != "expression_statement" or flat(_f(value, "function")) != f"{rules}.append":
+            return False
+        new = args[0] if len(args) == 1 and args[0].type == "call" else None
+        if new is None or _kids(_f(new, "arguments")):
+            return False
+        return self.made(self.at(fp, _f(new, "function")))
 
     def api_view(self, cls: Cls, decs: list[Node]) -> list[tuple[str, str, Node]] | None:
         """The rules given below ``@api_view``; ``None`` for a function without it."""
@@ -195,6 +322,8 @@ class DrfReader(DrfViews):
             return [], _as.AUTH_REASON_UNRESOLVED_GUARD
         if found is None:
             return [], None
+        if self.changed():
+            return [], _as.AUTH_REASON_UNRESOLVED_GUARD
         cls, attrs = found
         self.given = {kind: (fp, value) for fp, kind, value in attrs}
         self.stack: list[Cls] = []
@@ -203,9 +332,34 @@ class DrfReader(DrfViews):
             for a in self.rule(cls, "authentication_classes"):
                 if a.kind != "cls" or a.data[0] or not AUTHENTICATORS.match(a.data[1]):
                     raise unread()
-            answer = self.combine(self.rule(cls, "permission_classes"), method)
+                self.find(a.data, "authenticate")  # raises when it is changed at run time
+            for c in self.mro(cls) or []:
+                node = self.own(c, "get_permissions") if c[0] else None
+                asked = [self.find(cls, name) for name in ("action", "request")] if node else []
+                if any(hit and hit[2] for hit in asked) or (node and not self.appends(c[0], node)):
+                    raise unread()
+            rules = self.rule(cls, "permission_classes")
+            if not all(self.made(p) for p in rules):
+                raise unread()  # DRF makes them all before it asks the first
+            answer = self.combine(rules, method)
         except _Exit:
             answer = "U"
         if answer == "U":
             return [], _as.AUTH_REASON_UNRESOLVED_GUARD
         return self.refusers if answer == "R" else [], None
+
+
+def plain(fn: Node) -> bool:
+    """Whether ``fn`` is a ``def`` without a decorator that runs its body when it is called."""
+    lazy = any(n.type in {"yield", "await"} for n in _walk(fn))
+    return fn.type == "function_definition" and _txt(fn).startswith("def ") and not lazy
+
+
+def _is_text(n: Node | None) -> bool:
+    """Whether ``n`` is a string that runs nothing."""
+    return n is not None and n.type == "string" and all(c.type != "interpolation" for c in _kids(n))
+
+
+def _is_words(n: Node) -> bool:
+    """Whether ``n`` is a string, or a list of them."""
+    return _is_text(n) or (n.type in {"list", "tuple"} and all(_is_text(c) for c in _kids(n)))

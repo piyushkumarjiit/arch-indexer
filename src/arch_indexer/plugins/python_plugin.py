@@ -2388,16 +2388,22 @@ class _Resolver:
     def drf_reader(self) -> DrfReader:
         """The reader for Django REST views, with the project's settings files loaded."""
         if self._drf is None:
-            self._drf = DrfReader(self.guard_target, self._drf_dotted, [])
+            drf = DrfReader(self.guard_target, self._drf_dotted, [])
             for module, path in self.paths.items():
                 fp = self.repo_root / path
                 raw = fp.read_bytes() if fp.is_file() and not is_test_path(path) else b""
-                self._drf.patched |= {(a or b).decode() for a, b in PATCHES.findall(raw)}
+                drf.texts[module] = raw
+                drf.patched |= {(a or b).decode() for a, b in PATCHES.findall(raw)}
                 if b"__set_name__" in raw and PATCHES.search(raw):
-                    self._drf.patched.add("*")
+                    drf.patched.add("*")
                 if re.search(rb"\bREST_FRAMEWORK\b", raw):
-                    self._drf.settings.append(module)
-                    self._drf._decl(module, "", raw)
+                    drf.settings.append(module)
+                    drf._decl(module, "", raw)
+            drf.learn()
+            for module, raw in drf.texts.items():
+                drf._decl(module, "", raw)
+                drf.look(module)
+            self._drf = drf
         return self._drf
 
     def _drf_dotted(self, name: str) -> Cls | None:

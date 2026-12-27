@@ -59,7 +59,9 @@ class ProjectFiles:
         """The path names of the nearest ``tsconfig.json``."""
         if folder not in self.configs:
             here = self.root / folder
-            if folder and not (here / "tsconfig.json").is_file():
+            if folder and not (
+                here.is_dir() and any(p.is_file() for p in here.glob("tsconfig*.json"))
+            ):
                 self.configs[folder] = self.config(posixpath.dirname(folder))
             else:
                 self.configs[folder] = TsConfigResolver.from_unit_dir(here, self.root)
@@ -71,15 +73,19 @@ class ProjectFiles:
         if not spec or _ODD.search(spec):
             return None
         ok, file, _ = self.resolve(spec, here)
+        cfg = None
         if spec[0] != ".":
-            mapped, to, _ = self.config(here).resolve(spec, self.known)
-            if ok and mapped and to != file:
+            cfg = self.config(here)
+            mapped, to, _ = cfg.resolve(spec, self.known)
+            if ok and (not mapped or to != file):
                 return None
             ok, file = ok or mapped, file if ok else to
         if ok:
             return file if self.alone(file, spec) else None
         if spec[0] == ".":
             return "" if self.is_data(posixpath.normpath(f"{here}/{spec}".lstrip("/"))) else None
+        if cfg is not None and self._ts_configured(spec, cfg):
+            return None
         name = "/".join(spec.split("/")[: 2 if spec[0] == "@" else 1])
         sure = (
             _PACKAGE.fullmatch(name)
@@ -88,6 +94,22 @@ class ProjectFiles:
             and ".." not in spec.split("/")
         )
         return "" if sure else None
+
+    def _ts_configured(self, spec: str, cfg: TsConfigResolver) -> bool:
+        if spec in cfg._exact_paths or any(
+            spec.startswith(pre)
+            and (not suf or spec.endswith(suf))
+            and len(spec) >= len(pre) + len(suf)
+            for pre, suf, _, _ in cfg._wildcard_paths
+        ):
+            return True
+        if not cfg._base_url_dirs:
+            return False
+        probes = [spec, *(f"{spec}.{end}" for end in (*_SCRIPTS, "json", "d.ts"))]
+        if spec.rpartition(".")[2] in ("js", "jsx", "mjs", "cjs"):
+            stem = spec.rsplit(".", 1)[0]
+            probes.extend(f"{stem}.{end}" for end in ("ts", "tsx", "mts", "cts"))
+        return any(os.path.lexists(base / p) for base in cfg._base_url_dirs for p in probes)
 
     def real(self, file: str) -> bool:
         """Whether no link leads to the file: it would have a second name."""
@@ -116,5 +138,9 @@ class ProjectFiles:
             return False
         if file.endswith((".json", ".d.ts")):
             return True
-        script = file.rpartition(".")[2] in _SCRIPTS
-        return not script and not _CODE.search((self.root / file).read_bytes())
+        if file.rpartition(".")[2] in _SCRIPTS:
+            return False
+        try:
+            return not _CODE.search((self.root / file).read_bytes())
+        except OSError:
+            return False
