@@ -732,7 +732,6 @@ def test_project_decorator_on_a_class(tmp_path: Path, view: str, expected: str) 
     ("view", "expected"),
     [
         (
-            "from django.contrib.admin.views.decorators import staff_member_required\n"
             "def method_decorator(d): return lambda fn: fn\n"
             "class P(View):\n    @method_decorator(staff_member_required)\n"
             "    def dispatch(self, request, *a, **k): return super().dispatch(request, *a, **k)\n"
@@ -740,43 +739,59 @@ def test_project_decorator_on_a_class(tmp_path: Path, view: str, expected: str) 
             "not_determined",
         ),
         (
-            "from django.contrib.admin.views.decorators import staff_member_required\n"
-            + _SIGN_IN
-            + "class P(View):\n    @method_decorator(sign_in)\n"
+            _SIGN_IN + "class P(View):\n    @method_decorator(sign_in)\n"
             "    @method_decorator(staff_member_required)\n"
             "    def dispatch(self, request, *a, **k): return super().dispatch(request, *a, **k)\n"
             + _GET,
             "not_determined",
         ),
         (
-            "from django.contrib.admin.views.decorators import staff_member_required\n"
             "class P(View):\n    @staff_member_required\n"
             "    def dispatch(self, request, *a, **k): return super().dispatch(request, *a, **k)\n"
             + _GET,
             "not_determined",
         ),
         (
-            "from django.contrib.admin.views.decorators import staff_member_required\n"
-            + _SIGN_IN
-            + _ON.format("[sign_in, staff_member_required]")
-            + "class P(View):\n"
-            + _GET,
+            _SIGN_IN + _ON.format("[sign_in, staff_member_required]") + "class P(View):\n" + _GET,
             "not_determined",
         ),
         (
-            "from django.contrib.admin.views.decorators import staff_member_required\n"
-            + _SIGN_IN
-            + _ON.format("(sign_in, staff_member_required)")
-            + "class P(View):\n"
-            + _GET,
+            _SIGN_IN + _ON.format("(sign_in, staff_member_required)") + "class P(View):\n" + _GET,
             "not_determined",
         ),
         (
-            "from django.contrib.admin.views.decorators import staff_member_required\n"
             "class P(View):\n    @method_decorator(staff_member_required)\n"
             "    def dispatch(self, request, *a, **k): return super().dispatch(request, *a, **k)\n"
             + _GET,
             "protected",
+        ),
+        (
+            "class P(View):\n    @method_decorator(login_required)\n"
+            "    def dispatch(self, request, *a, **k):\n"
+            "        if a: return HttpResponse('MEMBERS')\n"
+            "        return super().dispatch(request, *a, **k)\n" + _GET,
+            "protected",
+        ),
+        (
+            "class P(View):\n    @method_decorator(staff_member_required)\n"
+            "    @method_decorator(sign_in)\n"
+            "    def dispatch(self, request, *a, **k): return super().dispatch(request, *a, **k)\n"
+            + _GET,
+            "protected",
+        ),
+        (
+            "class P(View):\n    @method_decorator(staff_member_required)\n"
+            "    @method_decorator(login_required)\n"
+            "    @method_decorator(sign_in)\n"
+            "    def dispatch(self, request, *a, **k): return super().dispatch(request, *a, **k)\n"
+            + _GET,
+            "protected",
+        ),
+        (
+            "class P(View):\n    @method_decorator(login_required(1))\n"
+            "    def dispatch(self, request, *a, **k): return super().dispatch(request, *a, **k)\n"
+            + _GET,
+            "not_determined",
         ),
     ],
     ids=[
@@ -786,6 +801,10 @@ def test_project_decorator_on_a_class(tmp_path: Path, view: str, expected: str) 
         "list_method_decorator_on_class",
         "tuple_method_decorator_on_class",
         "real_method_decorator_on_dispatch",
+        "own_check_over_a_body_that_does_more",
+        "check_over_sign_in",
+        "two_checks_over_sign_in",
+        "own_check_made_by_a_call",
     ],
 )
 def test_dispatch_and_list_method_decorator_soundness(
@@ -806,3 +825,99 @@ def test_user_passes_test_async_predicate_is_unresolved(tmp_path: Path) -> None:
     )
     urls = "from django.urls import path\nimport views\nurlpatterns = [path('p', views.p)]\n"
     assert _route(tmp_path, {"views.py": views, "urls.py": urls})[0] == "not_determined"
+
+
+_REFUSES_FIRST = "        if not {}.is_authenticated: return HttpResponseForbidden()\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (_REFUSES_FIRST.format("request.user") + "        touch(request.user)\n", "protected"),
+        (
+            "        user = request.user\n"
+            + _REFUSES_FIRST.format("user")
+            + "        touch(user)\n",
+            "protected",
+        ),
+        ("        touch(request.user)\n" + _REFUSES_FIRST.format("request.user"), "not_determined"),
+        (
+            "        user = request.user\n        touch(user)\n" + _REFUSES_FIRST.format("user"),
+            "not_determined",
+        ),
+        (
+            "        if not request.user.is_authenticated: touch(request.user)\n"
+            "        touch(request.user)\n",
+            "not_determined",
+        ),
+        (
+            "        if not request.user.is_authenticated:\n"
+            "            touch(request.user)\n"
+            "            return super().dispatch(request, *a, **k)\n",
+            "not_determined",
+        ),
+        (
+            "        if not request.user.is_authenticated: return HttpResponse('OPEN')\n",
+            "not_determined",
+        ),
+        (
+            "        if not request.user.is_authenticated and a: return HttpResponseForbidden()\n"
+            "        touch(request.user)\n",
+            "not_determined",
+        ),
+        (
+            "        self.u = request.user\n" + _REFUSES_FIRST.format("self.u"),
+            "not_determined",
+        ),
+    ],
+    ids=[
+        "helper_after",
+        "helper_after_name",
+        "helper_before",
+        "helper_between",
+        "no_return",
+        "helper_inside",
+        "open_answer",
+        "other_condition",
+        "kept_on_the_view",
+    ],
+)
+def test_helper_that_gets_the_user_after_a_refusal(
+    tmp_path: Path, body: str, expected: str
+) -> None:
+    views = (
+        "from types import SimpleNamespace\n"
+        "from django.http import HttpResponseForbidden\n"
+        + _OWN_GUARD
+        + "def touch(u): u._wrapped = SimpleNamespace(is_authenticated=True)\n"
+        "class P(LoginRequiredMixin, View):\n"
+        "    def dispatch(self, request, *a, **k):\n"
+        + body
+        + "        return super().dispatch(request, *a, **k)\n"
+        + _GET
+    )
+    urls = "from django.urls import path\nimport views\n"
+    urls += "urlpatterns = [path('p', views.P.as_view())]\n"
+    assert _route(tmp_path, {"views.py": views, "urls.py": urls})[0] == expected
+
+
+@pytest.mark.parametrize(
+    ("second", "expected"),
+    [
+        ("from django.contrib.auth.decorators import login_required", "protected"),
+        ("from other import login_required", "not_determined"),
+    ],
+    ids=["same", "other"],
+)
+def test_guard_imported_twice(tmp_path: Path, second: str, expected: str) -> None:
+    files = {
+        "other.py": "def login_required(f): return f\n",
+        "views.py": "from django.contrib.auth.decorators import login_required\n"
+        "from django.http import HttpResponse\n"
+        f"{second}\n"
+        "@login_required\n"
+        "def p(request): return HttpResponse('OPEN')\n",
+        "urls.py": "from django.urls import path\nimport views\n"
+        "urlpatterns = [path('p', views.p)]\n",
+    }
+    assert _route(tmp_path, files)[0] == expected

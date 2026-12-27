@@ -22,6 +22,7 @@ from arch_indexer.core.auth_resolver import (
 from arch_indexer.core.drf_views import Cls, DrfViews, flat
 
 _AUTH = "django.contrib.auth.mixins."
+_METHOD_DECORATOR = "django.utils.decorators.method_decorator"
 _MIXINS = {"LoginRequiredMixin", "PermissionRequiredMixin", "UserPassesTestMixin"}
 # Library bases that have no ``dispatch`` of their own, so the next class still gets its turn.
 _NO_DISPATCH = re.compile(
@@ -58,11 +59,7 @@ _TAMPERS = re.compile(
 
 
 def class_logins(
-    drf: DrfViews,
-    cls: Cls,
-    guards: Callable[[Cls], list[str]],
-    given: set[str],
-    named: Callable[[str, list[str]], list[str]] | None = None,
+    drf: DrfViews, cls: Cls, guards: Callable[[Cls, str], list[str]], given: set[str]
 ) -> list[str]:
     """The login mixins and decorators that a stranger meets before the view's own code.
 
@@ -94,13 +91,17 @@ def class_logins(
                 continue
             node = drf.own(c, "dispatch")
             if node is None:
-                out += guards(c)
+                out += guards(c, "")
                 continue
-            if not _keeps(drf, c, "dispatch", node):
-                if walk is None and named is not None:
-                    out += _outer_guard(drf, c, node, named)
+            decs = _kids(node)[:-1] if node.type == "decorated_definition" else []
+            neutral = [_neutral_on_dispatch(drf, d, c[0]) for d in decs]
+            if not all(neutral):  # what lies below the first one that is not may never be asked
+                above = decs[: neutral.index(False) + 1]
+                out += [g for d in above for g in guards(c, _wrapped_by(drf, d, c[0]))]
                 break
-            out += guards(c)
+            out += guards(c, "")
+            if not _keeps(drf, c, "dispatch", node):
+                break
             if short in _MIXINS and _runs(drf, c, "dispatch", node, False) == ["refused_auth"]:
                 out.append(short)
     except _Exit:
@@ -108,28 +109,19 @@ def class_logins(
     return list(dict.fromkeys(out))
 
 
-def _outer_guard(
-    drf: DrfViews, cls: Cls, node: Node, named: Callable[[str, list[str]], list[str]]
-) -> list[str]:
-    """The guard that a stranger meets first on a ``dispatch`` that may not hand them on.
+def _wrapped_by(drf: DrfViews, dec: Node, fp: str) -> str:
+    """What stands in ``@method_decorator(...)``, without spaces, or ``"?"``."""
+    call = _kids(dec)[0]
+    lib = drf.cls_named(flat(_f(call, "function")), fp)[1] if call.type == "call" else ""
+    args = _kids(_f(call, "arguments")) if lib == _METHOD_DECORATOR else []
+    return re.sub(r"\s+", "", _txt(args[0])) if len(args) == 1 else "?"
 
-    Only the real ``method_decorator`` of one decorator wraps the method; the decorators above
-    must leave login alone, and the first one that does not is the one asked.
-    """
-    if node.type != "decorated_definition":
-        return []
-    for d in _kids(node)[:-1]:
-        dec = _kids(d)[0]
-        lib = drf.cls_named(flat(_f(dec, "function")), cls[0])[1] if dec.type == "call" else ""
-        args = [a for a in _kids(_f(dec, "arguments")) if a.type != "comment"]
-        if lib != "django.utils.decorators.method_decorator" or len(args) != 1:
-            return []
-        if args[0].type in {"list", "tuple", "keyword_argument"}:
-            return []
-        if drf.neutral(dec, cls[0], True):
-            continue
-        return named(cls[0], [(args[0].text or b"").decode("utf-8", "replace")])
-    return []
+
+def _neutral_on_dispatch(drf: DrfViews, dec: Node, fp: str) -> bool:
+    """Whether a decorator on ``dispatch`` is Django's own and wrapped for use on a method."""
+    call = _kids(dec)[0]
+    lib = drf.cls_named(flat(_f(call, "function")), fp)[1] if call.type == "call" else ""
+    return lib == _METHOD_DECORATOR and drf.neutral(call, fp, True)
 
 
 def _under_project_decorator(drf: DrfViews, cls: Cls) -> list[Cls] | None:
@@ -153,7 +145,7 @@ def _under_project_decorator(drf: DrfViews, cls: Cls) -> list[Cls] | None:
         arg_nodes[0] if arg_nodes and arg_nodes[0].type != "keyword_argument" else None,
     )
     if (
-        lib != "django.utils.decorators.method_decorator"
+        lib != _METHOD_DECORATOR
         or not named
         or dec_arg is None
         or dec_arg.type in {"list", "tuple"}
@@ -233,7 +225,7 @@ def _passes_on(drf: DrfViews, own: list[Cls], name: str, user: bool, seen: set[s
         request = params[0] if params and name in {"setup", "dispatch"} else "request"
         kept = {"self", request, request.lstrip("*"), "self.request"}  # ``*args`` holds it too
         kept |= {f"{request}.user", "self.request.user"} if user else set()
-        for n in _walk(_f(node, "body")):
+        for n in _reached(node, request):
             if m := re.fullmatch(r"(self|super\((?:\w+,self)?\))\.(\w+)", flat(n)):
                 if m[1] != "self" and m[2] in _GUARDED and not _answers(n, request, node):
                     return False
@@ -242,6 +234,35 @@ def _passes_on(drf: DrfViews, own: list[Cls], name: str, user: bool, seen: set[s
             if flat(n) in kept and not _harmless(drf, cls[0], n, request):
                 return False
     return True
+
+
+def _reached(method: Node, request: str) -> list[Node]:
+    """The code of ``method`` that a stranger can reach.
+
+    It ends at a plain ``if not request.user.is_authenticated: return ...``, which may read the
+    user through a name set on the line above. What is returned there is judged by ``_keeps``.
+    """
+    found: list[Node] = []
+    held: list[Node] = []  # ``user = request.user``: harmless if the check comes next
+    users = {f"{request}.user", "self.request.user"}
+    for s in _kids(_f(method, "body")):
+        e = _kids(s)[0] if s.type == "expression_statement" and _kids(s) else s
+        asked = {flat(_f(_kids(held[0])[0], "left"))} if held else users
+        then = _kids(_f(s, "consequence"))
+        if (
+            s.type == "if_statement"
+            and flat(_f(s, "condition")) in {f"not {u}.is_authenticated" for u in asked}
+            and then
+            and then[-1].type in {"return_statement", "raise_statement"}
+        ):
+            return found + [n for t in then for n in _walk(t)]
+        found, held = found + held, []
+        left = _f(e, "left")
+        if left and left.type == "identifier" and flat(_f(e, "right")) in users:
+            held = list(_walk(s))
+        else:
+            found += _walk(s)
+    return found + held
 
 
 def _answers(n: Node, request: str, method: Node) -> bool:
@@ -285,14 +306,8 @@ def _keeps(drf: DrfViews, cls: Cls, name: str, node: Node) -> bool:
     if node.type == "decorated_definition":
         *decs, fn = _kids(node)
         for d in decs:
-            dec = _kids(d)[0]
-            if name == "dispatch" and (
-                dec.type != "call"
-                or drf.cls_named(flat(_f(dec, "function")), cls[0])[1]
-                != "django.utils.decorators.method_decorator"
-            ):
-                return False
-            if not drf.neutral(dec, cls[0], True):
+            on_dispatch = name != "dispatch" or _neutral_on_dispatch(drf, d, cls[0])
+            if not on_dispatch or not drf.neutral(_kids(d)[0], cls[0], True):
                 return False
         node = _f(node, "definition") or fn
     return _runs(drf, cls, name, node, True) == ["continue"]

@@ -2462,12 +2462,14 @@ class _Resolver:
 
         return bool(resolve_guards([guard], target, reader=self._guard_reader).auth_symbols)
 
-    def class_guards(self, cls: Cls) -> list[str]:
-        """Login decorators on a Django view class or its ``dispatch``."""
+    def class_guards(self, cls: Cls, only: str = "") -> list[str]:
+        """Login decorators on a Django view class or its ``dispatch``, or the one called so."""
         facts = self.facts(cls[0])
         texts = facts.class_decorators.get(cls[1], []) if facts else []
         name = re.compile(rf"([\w.]+\.)?({'|'.join(_DJANGO_AUTH_WRAPPERS)})\b")
-        return self.login_guards(cls[0], [t for t in texts if name.match(t)])
+        return self.login_guards(
+            cls[0], [t for t in texts if name.match(t) and only in {"", re.sub(r"\s+", "", t)}]
+        )
 
     def bound_locally(self, module: str, node: Node, name: str) -> bool:
         """Whether a function or class around ``node`` has its own ``name``."""
@@ -3844,9 +3846,7 @@ def _resolve_django_view(
     if is_cbv and trusted:
         given = {k for k, _ in _as_view_call(view_node, source_bytes)}
         view = target_mod, target_name
-        logins = class_logins(
-            resolver.drf_reader(), view, resolver.class_guards, given, resolver.login_guards
-        )
+        logins = class_logins(resolver.drf_reader(), view, resolver.class_guards, given)
         auth_symbols = list(dict.fromkeys([*auth_symbols, *logins]))
     if as_view_actions:
         methods = as_view_actions
