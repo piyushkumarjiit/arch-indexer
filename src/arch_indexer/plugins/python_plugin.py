@@ -44,7 +44,7 @@ from arch_indexer.core.config import (
 )
 from arch_indexer.core.django_orm import OrmBinding, resolve_django_orm_rhs
 from arch_indexer.core.drf_permissions import DrfReader
-from arch_indexer.core.drf_views import PATCHES, WRITES, Cls, Given
+from arch_indexer.core.drf_views import PATCHES, Cls, Given
 from arch_indexer.core.receiver_types import python_target_names, unwrap_python_type
 from arch_indexer.core.source_scope import in_scope, is_test_path
 from arch_indexer.core.toolchain import check_tool_status, get_repo_files
@@ -2394,9 +2394,6 @@ class _Resolver:
                 raw = fp.read_bytes() if fp.is_file() and not is_test_path(path) else b""
                 drf.texts[module] = raw
                 drf.patched |= {(a or b).decode() for a, b in PATCHES.findall(raw)}
-                if re.search(rb"\b(permission|authentication)_classes\b", raw):
-                    drf._decl(module, "", raw)
-                    drf.patched |= drf.lends(module)
                 if b"__set_name__" in raw and PATCHES.search(raw):
                     drf.patched.add("*")
                 if re.search(rb"\bREST_FRAMEWORK\b", raw):
@@ -2404,9 +2401,8 @@ class _Resolver:
                     drf._decl(module, "", raw)
             drf.learn()
             for module, raw in drf.texts.items():
-                if module in drf.trees or WRITES.search(raw):
-                    drf._decl(module, "", raw)
-                    drf.look(module)
+                drf._decl(module, "", raw)
+                drf.look(module)
             self._drf = drf
         return self._drf
 

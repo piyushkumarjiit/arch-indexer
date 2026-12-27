@@ -1,8 +1,4 @@
-"""Login rules of Django REST Framework views, for a caller who is not signed in.
-
-Project code is not run. It is matched with two shapes: ``refuses`` for ``has_permission()`` and
-``appends`` for ``get_permissions()``. Any other code leaves the route not determined.
-"""
+"""Login rules of Django REST Framework views, for a caller who is not signed in."""
 
 from __future__ import annotations
 
@@ -39,7 +35,7 @@ _REFUSALS = re.compile(r"(rest_framework|django\.core)\.exceptions\.PermissionDe
 
 
 class DrfReader(DrfViews):
-    """Decides from DRF's own permission classes; project code only in two shapes."""
+    """Decides from DRF's own permission classes; project code only in two shapes, never run."""
 
     # -- values ----------------------------------------------------------------------------
 
@@ -159,8 +155,7 @@ class DrfReader(DrfViews):
         order = self.mro(p.data) if p.kind == "cls" else None
         if order is None or ("", "?") in order:
             return False
-        own = [c for c in order if c[0]]
-        for c in own:
+        for c in [c for c in order if c[0]]:
             node, decs = self.definition(c)
             body = _kids(_f(node, "body"))
             if decs or not all(self.still(s, c[0]) for s in body):
@@ -178,16 +173,10 @@ class DrfReader(DrfViews):
         if name in {"message", "code"}:  # DRF reads these two from a permission that refuses
             fine = e.type == "assignment" and not _f(e, "type")  # Python runs an annotation
             return fine and self.is_message(_f(e, "right"), fp)
-        if name and (
-            head(s, "call", "named_expression") or "assignment" in {c.type for c in _kids(e)}
-        ):
-            return False
-        if e.type == "assignment":
-            if not name.isidentifier() or _f(e, "type"):
-                return False
-        elif e.type != "function_definition":
+        if e.type not in {"assignment", "function_definition"}:
             return e.type == "pass_statement" or _is_text(e)
-        return not name.startswith("__")
+        runs = head(s, "call", "named_expression") or "assignment" in {c.type for c in _kids(e)}
+        return name.isidentifier() and not (runs or _f(e, "type") or name.startswith("__"))
 
     def is_message(self, n: Node | None, fp: str) -> bool:
         """``"text"`` or ``_("text")``."""
@@ -215,10 +204,7 @@ class DrfReader(DrfViews):
         return known.get(what)
 
     def refuses(self, fp: str, fn: Node, helper: bool = False) -> bool:
-        """Whether a function begins with a refusal of strangers, or just calls one that does.
-
-        ``if not request.user.is_authenticated: return False``, or the test itself is returned.
-        """
+        """Whether ``fn`` begins with ``if <stranger>: return False``, or returns such a test."""
         names = [_txt(_f(p, "name") or p) for p in _kids(_f(fn, "parameters"))][not helper :]
         body = [s for s in _kids(_f(fn, "body")) if not _is_text((_kids(s) or [s])[0])]
         if not plain(fn) or not names or not names[0].isidentifier() or not body:
@@ -239,25 +225,16 @@ class DrfReader(DrfViews):
         return fine and node is not None and self.sole(cls) and self.refuses(cls[0], node, True)
 
     def appends(self, fp: str, fn: Node) -> bool:
-        """Whether ``get_permissions()`` only adds permissions to the end of what DRF gives.
-
-        ``rules = super().get_permissions()``, then ``if self.action == "x": rules.append(X())`` any
-        number of times, then ``return rules``.
-        """
+        """Whether ``get_permissions()`` only appends to what ``super()`` gives."""
         body = [s for s in _kids(_f(fn, "body")) if not _is_text((_kids(s) or [s])[0])]
         if not plain(fn) or len(body) < 2 or not self.fixed("super", fp, 0):
             return False
         first, *ifs, last = body
         name = flat(first).partition("=")[0]
-        if not name.isidentifier() or name == "self" or _txt(_f(fn, "parameters")) != "(self)":
-            return False
-        if (
-            last.type != "return_statement"
-            or flat(first) != f"{name}=super().get_permissions()"
-            or flat(last) != f"return{name}"
-        ):
-            return False
-        return all(s.type == "if_statement" and self.adds(s, name, fp) for s in ifs)
+        fits = name.isidentifier() and name != "self" and _txt(_f(fn, "parameters")) == "(self)"
+        fits = fits and flat(first) == f"{name}=super().get_permissions()"
+        fits = fits and last.type == "return_statement" and flat(last) == f"return{name}"
+        return fits and all(s.type == "if_statement" and self.adds(s, name, fp) for s in ifs)
 
     def adds(self, s: Node, rules: str, fp: str) -> bool:
         """Whether a line only appends a permission to ``rules``, or refuses."""
@@ -354,14 +331,11 @@ class DrfReader(DrfViews):
             for a in self.rule(cls, "authentication_classes"):
                 if a.kind != "cls" or a.data[0] or not AUTHENTICATORS.match(a.data[1]):
                     raise unread()
-                if self.mro(a.data) is None:
-                    raise unread()  # changed at run time
+                self.find(a.data, "authenticate")  # raises when it is changed at run time
             for c in self.mro(cls) or []:
                 node = self.own(c, "get_permissions") if c[0] else None
-                if node is None:
-                    continue
-                asked = [self.find(cls, name) for name in ("action", "request")]
-                if any(hit and hit[2] for hit in asked) or not self.appends(c[0], node):
+                asked = [self.find(cls, name) for name in ("action", "request")] if node else []
+                if any(hit and hit[2] for hit in asked) or (node and not self.appends(c[0], node)):
                     raise unread()
             rules = self.rule(cls, "permission_classes")
             if not all(self.made(p) for p in rules):
