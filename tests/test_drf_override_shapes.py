@@ -127,6 +127,7 @@ READ = {
     "LooksNotInVars": (FIRST, "\ndef has(cls, x): return x not in vars(cls)\n"),
     "All": (FIRST + CHECK + DEBUG + HANDLE, ""),
     "LooksInVars": (FIRST, "\ndef has(cls, x):\n    if x in vars(cls): return True\n"),
+    "Finalize": (FINALIZE, ""),
 }
 OPEN = {
     "FirstYields": (FIRST + "    yield\n", ""),
@@ -175,6 +176,7 @@ OPEN = {
     "DataCalls": (RULED + HANDLE.replace('{"error": "x"}', "str(opens(self))"), ODD + OPENS),
     "SuperWildcard": (FIRST, "\nfrom atk.loose import *\n"),
     "CheckWildcard": (CHECK, "\nfrom atk.loose import *\n"),
+    "FinalizeOpens": (FINALIZE.replace('["X-Left"] = "1"', ".status_code = 200"), ""),
 }
 # Refused in fact, but not one of the shapes.
 UNSURE = {
@@ -182,7 +184,12 @@ UNSURE = {
     "LogsAnswer": (DISPATCH.replace("(exc)\n", "(exc)\n        print(response)\n"), ""),
     "RaisesOther": (HANDLE.replace("print(e)", "raise KeyError()"), ""),
     "Suppresses": (HANDLE.replace("print(e)", "with print(e): pass"), ""),
-    "Finalize": (FINALIZE, ""),
+    "FinalizeStatus": (FINALIZE.replace('["X-Left"] = "1"', ".status_code = 403"), ""),
+    "FinalizeFromRequest": (FINALIZE.replace('"1"', "request.path"), ""),
+    "FinalizeFirst": (
+        FINALIZE.replace("    response = super", '    response["X-Left"] = "1"\n    response = super'),
+        "",
+    ),
     "FirstOfClass": (FIRST.replace("super()", "super(FirstOfClass, self)"), ""),
     "Else": (DISPATCH + "    else:\n        pass\n", ""),
     "Finally": (DISPATCH + "    finally:\n        pass\n", ""),

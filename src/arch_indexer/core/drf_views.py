@@ -212,6 +212,20 @@ def _returns(block: list[Node], call: str) -> bool:
     return known and block[-1].type == "return_statement"
 
 
+def _headers_only(block: list[Node], call: str) -> bool:
+    """Whether the statements are ``x = call``, ``x["Name"] = "text"`` lines and ``return x``."""
+    if len(block) < 2 or block[-1].type != "return_statement":
+        return False
+    x = _txt(block[-1])[6:].strip()
+    header = rf"{re.escape(x)}\[([\"'])[\w-]+\1\]=([\"'])[^\"'{{}}\\]*\2"
+    sets = all(
+        n.type == "expression_statement"
+        and re.fullmatch(header, re.sub(r"\s+", "", (n.text or b"").decode()))
+        for n in block[1:-1]
+    )
+    return x.isidentifier() and flat(block[0]) == f"{x}={call}" and sets
+
+
 def _gets(n: Node) -> str:
     """``name`` in ``getattr(x, "name")``, ``attrgetter("name")`` and ``vars(x)["name"]``."""
     up = n.parent
@@ -853,6 +867,7 @@ class DrfViews(PythonReader):
 
         ``initial()`` and ``check_permissions()`` call DRF first: a refusal ends them there.
         ``dispatch()`` and ``handle_exception()`` are one ``try`` that returns DRF's own answer.
+        ``finalize_response()`` takes DRF's answer, only sets plain headers on it and returns it.
         """
         node, fp = self.own(cls, name), cls[0]
         if node is None or name == "get_permissions":
@@ -869,6 +884,8 @@ class DrfViews(PythonReader):
         call = f"super().{name}({','.join(names[1:])})"
         if name in {"initial", "check_permissions"}:
             return flat(body[0]) == call and self.fixed("super", fp, 0)
+        if name == "finalize_response":
+            return _headers_only(body, call) and self._builtins(fp, "super")
         if name not in {"dispatch", "handle_exception"} or [n.type for n in body] != [_TRY]:
             return False
         block, *clauses = _kids(body[0])
