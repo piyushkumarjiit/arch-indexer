@@ -76,7 +76,22 @@ _LITERAL |= {"string", "string_fragment", "escape_sequence", "template_string"}
 _LITERAL |= {"number", "true", "false", "null"}
 _IMPORT = re.compile(rb"['\"]fastify['\"]")
 _WHOLE = {"process", "global", "globalThis"}  # these lead to the module object
-_BUILT_IN = {"mainModule", "getBuiltinModule"}
+# Names that lead to code from text, to a module, or to the function around a whole file.
+_ODD = {"constructor", "eval", "Function", "prepareStackTrace", "mainModule", "getBuiltinModule"}
+_ESCAPE = re.compile(
+    r"\\(?:x([\da-f]{2})|u\{([\da-f]+)\}|u([\da-f]{4})|([0-7]{1,3})|\r?\n|(.))", re.I | re.S
+)
+# What ``process`` may be asked for, and the methods of it that give it back.
+_PROCESS = re.compile(
+    r"env|argv0?|exec(?:Argv|Path)|p?pid|title|platform|arch|versions?|release|exit(?:Code)?"
+    r"|std(?:in|out|err)|cwd|uptime|hrtime|(?:memory|cpu|resource)Usage|nextTick|emitWarning"
+    r"|kill|umask|get[ug]id"
+)
+_SELF = re.compile(
+    r"valueOf|on|once|off|(?:add|remove|prepend|prependOnce)Listener|removeAllListeners"
+    r"|setMaxListeners"
+)
+_OWNERS = _FN - {"arrow_function"} | {"generator_function", "generator_function_declaration"}
 _SETS_UP = re.compile(rb"\b(?:addHook|register|decorate)\b")
 # Words with no recognised use: options that change a request, or where its token is read.
 _NEVER = rb"\b(?:extractToken|serializers|formatters|mixin|__esModule)\b"
@@ -113,71 +128,90 @@ def text(n: Node | None) -> str | None:
     return _txt(n) if n and n.type == "string" and b"\\" not in (n.text or b"") else None
 
 
-def _called(n: Node) -> Node | None:
-    up = n.parent
-    while up is not None and up.type in _WRAPPERS:
-        n, up = up, up.parent
-    return up if up is not None and up.type == "call_expression" and _f(up, "function") == n else None
+def said(n: Node) -> str:
+    """A text or a name as the program reads it, with its escapes worked out."""
+
+    def char(m: re.Match[str]) -> str:
+        code = int(m[1] or m[2] or m[3], 16) if m[1] or m[2] or m[3] else int(m[4] or "0", 8)
+        return m[5] or (chr(code % 0x110000) if code else "")
+
+    return _ESCAPE.sub(char, _txt(n)) if b"\\" in (n.text or b"") else _txt(n)
 
 
-def _this_scope(n: Node, kinds: set[str]) -> Node:
-    cur, up = n, n.parent
-    while up is not None and up.parent is not None:
-        if up.type in kinds:
-            return up
-        if up.type == "computed_property_name":
-            owner = up.parent
-            if owner is not None and owner.parent is not None:
-                up = owner.parent.parent if owner.parent.type == "class_body" else owner.parent
-                continue
-        cur, up = up, up.parent
-    return up or cur
+def owner(n: Node) -> Node:
+    """The function, class or file whose ``this`` and ``arguments`` ``n`` reads.
+
+    For the key of a method or a field, or a decorator, this is that key: it runs outside.
+    """
+    kinds = _OWNERS | {"class_body", "computed_property_name", "decorator"}
+    at = around(n, kinds)
+    while at.type == "computed_property_name" and at.parent.type == "pair":
+        at = around(at, kinds)
+    return at
+
+
+def plain_part(n: Node) -> bool:
+    """Whether only a harmless part is taken of ``process``, the global object or ``this``."""
+    up, name = n.parent, _txt(n)
+    if up.type != "member_expression" or _f(up, "object") != n:
+        return False
+    part, call = _txt(_f(up, "property")), up.parent
+    while call.type in _WRAPPERS:
+        call = call.parent
+    called = call.type == "call_expression" and _f(call, "function").end_byte >= up.end_byte
+    if name == "this":
+        return not _SELF.fullmatch(part)
+    if name != "process":  # ``gc`` may be called, so it may get no other value
+        asked = {"if_statement", "binary_expression", "call_expression"}
+        return call.type in asked if part == "gc" else not called
+    # A listener gets ``process`` as its ``this``, so its code has to be in this file.
+    told = args(call) if called and call.parent.type == "expression_statement" else []
+    heard = part in {"on", "once"} and len(told) > 1 and told[0].type != "spread_element"
+    code = local(told[1]) if heard and told[1].type == "identifier" else told[1] if heard else None
+    return bool(_PROCESS.fullmatch(part)) or (code is not None and code.type in _FN)
+
+
+def old_comment(n: Node) -> bool:
+    """``<!--``, or ``-->`` on a new line: Node and the parser may not agree what is code."""
+    if n.type == "unary_expression":
+        return (n.text or b"").startswith(b"!--") and n.parent.type == "binary_expression"
+    ends = n.type == "update_expression" and n.children[-1].type == "--"
+    return ends and n.children[0].end_point[0] != n.children[-1].start_point[0]
 
 
 def odd_load(n: Node) -> bool:
     """Whether ``n`` may load a file by a path, or hold a module, in a way that is not read."""
     up, name = n.parent, _txt(n)
-    if n.type == "string":
-        while up is not None and up.type in _WRAPPERS:
-            up = up.parent
-        by = up.parent if up and up.type == "arguments" else up
-        loaded = by is not None and (by.type in _FROM or _txt(_f(by, "function")) in _LOADS)
-        if loaded and (name in {"module", "node:module"} or text(n) is None):
-            return True
-        if name in {"constructor"} | _BUILT_IN and up is not None:
-            key = up.parent if up.type == "computed_property_name" else up
-            return key is not None and key.type in {"subscript_expression", "pair_pattern", "arguments"}
-        return False
-    if n.type == "this":  # in a plain function it may be the global object
-        fn = _this_scope(n, _FN - {"arrow_function"} | {"generator_function", "generator_function_declaration"})
-        plain_fn = fn.type != "program" and not (
-            fn.type == "method_definition" and fn.parent is not None and fn.parent.type == "class_body"
-        )
-        prop = up is not None and up.type == "member_expression" and _f(up, "object") == n
-        safe_prop = prop and _called(up) is None and _txt(_f(up, "property")) != "valueOf"
-        return plain_fn and not safe_prop and (up is None or up.type != "required_parameter")
-    if n.type not in _BOUND | {"import", "property_identifier"} or up is None:
-        return False
-    if b"\\" in (n.text or b""):
-        return True
-    if name in _WHOLE:  # only ``process.x`` or ``typeof process``
-        part = up.type == "member_expression" and _f(up, "object") == n
-        call = _called(up) if part else None
-        used_call = call is not None and (call.parent is None or call.parent.type != "expression_statement")
-        bad_part = not part or used_call or _txt(_f(up, "property")) == "valueOf"
-        return bad_part and up.type != "unary_expression"
-    if name in {"eval", "Function"} or (
-        name == "constructor"
-        and up.type in {"member_expression", "pair_pattern", "object_pattern", "object_assignment_pattern"}
+    texts = {"string", "template_string"}
+    if (
+        n.type not in texts | _BOUND | {"this", "super", "import", "property_identifier"}
+        or up is None
     ):
-        return True  # code from a string
+        return old_comment(n)
+    if (word := said(n)) in _ODD or (word == "caller" and n.type != "identifier"):
+        method = name == "constructor" and up.type in {"method_definition", "method_signature"}
+        return not (method and up.parent.type == "class_body")
+    if n.type in texts:
+        by = up.parent if up.type == "arguments" else up
+        loaded = by is not None and (by.type in _FROM or _txt(_f(by, "function")) in _LOADS)
+        return loaded and (name in {"module", "node:module"} or text(n) is None)
+    # In a class ``this`` is an instance; elsewhere it may be the global object.
+    if n.type in {"this", "super"}:
+        at = owner(n)
+        sure = at.type in {"program", "class_body"} or at.parent.type == "class_body"
+        plain = up.type == "required_parameter" or plain_part(n)
+        return at.type in {"computed_property_name", "decorator"} or not (sure or plain)
+    if b"\\" in (n.text or b"") or (name == "this" and n.type == "identifier"):
+        return True  # ``this`` as a name: the parser did not understand the code around it
+    if name in _WHOLE:
+        return up.type != "unary_expression" and not plain_part(n)  # ``typeof process``
     if n.type in _NAMED and name == "arguments":  # those of the file hold ``require``
-        return around(n, _FN - {"arrow_function"}).type not in _FN
+        return owner(n).type not in _OWNERS
     if up.type == "call_expression" and _f(up, "function") == n and name in _LOADS:
         path = _kids(_f(up, "arguments"))  # one plain string and nothing around it
         return len(path) != 1 or text(path[0]) is None
     if n.type == "property_identifier" or name not in {"require", "module"}:
-        return name in _BUILT_IN
+        return False
     main_check = (
         name == "require"
         and _txt(up) == "require.main"
@@ -368,7 +402,7 @@ def only_typed(at: Node) -> bool:
 def own_this(root: Node) -> bool:
     """Whether a file uses ``this`` outside its functions: there it is what the file exports."""
     return any(
-        n.type == "this" and _this_scope(n, _FN - {"arrow_function"} | {"class_body"}).parent is None
+        n.type == "this" and around(n, _FN - {"arrow_function"} | {"class_body"}).parent is None
         for n in _walk(root)
     )
 
@@ -466,10 +500,7 @@ class FastifyUnit:
 
     def created(self, n: Node, rel: str) -> None:
         """Follow ``Fastify(...)``: the imported name may stand for nothing else."""
-        raw = n
         up = n.parent
-        while up is not None and up.type in _WRAPPERS:
-            n, up = up, up.parent
         if n.type == "string" and _txt(n) == "fastify" and up and up.type in _OTHER_IMPORTS:
             raise Unrecognised("the fastify import")
         if n.type == "string" and _txt(n) == "fastify" and up and up.type == "arguments":
@@ -609,10 +640,7 @@ class FastifyUnit:
 
     def use(self, n: Node, rel: str, scope: Scope) -> None:
         """One use of an instance, or of a call that gives it back."""
-        raw = n
         up = n.parent
-        while up is not None and up.type in _WRAPPERS:
-            n, up = up, up.parent
         while up and up.type in _WRAPPERS:
             n, up = up, up.parent
         kind = up.type if up else ""

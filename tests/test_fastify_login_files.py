@@ -325,6 +325,95 @@ def test_open_app_is_not_determined(tmp_path: Path, name: str):
     assert _status(tmp_path, OPEN_APPS[name]) == {"not_determined"}
 
 
+# Ways to the module object, or to ``require``, with no name put together at run time.
+FROM_G = "g['pro' + 'cess']['main' + 'Module']"
+RUN = "run('return process.main' + 'Module')()"
+ON_FN = "(() => {})"
+TO_MODULE = {
+    "method of an object": f"const o = {{ f () {{ return this }} }}\nconst f = o.f\nconst g = f()\n{FROM_G}",
+    "getter of an object": f"const f = Object.getOwnPropertyDescriptor({{ get y () {{ return this }} }}, 'y').get\nconst g = f()\n{FROM_G}",
+    "generator": f"const g = (function* () {{ yield this }})().next().value\n{FROM_G}",
+    "generator declaration": f"function* f () {{ yield this }}\nconst g = f().next().value\n{FROM_G}",
+    "valueOf of this": f"const g = (function () {{ return this.valueOf() }})()\n{FROM_G}",
+    "valueOf of this in brackets": f"const g = (function () {{ return (this.valueOf)() }})()\n{FROM_G}",
+    "valueOf of globalThis": f"const g = globalThis.valueOf()\n{FROM_G}",
+    "valueOf of global": f"const g = global.valueOf()\n{FROM_G}",
+    "valueOf of process": "process.valueOf()['main' + 'Module']",
+    "process.on gives process": "const p = process.on('x', () => {})\np['main' + 'Module']",
+    "process.on in an arrow function": "const f = () => process.on('x', () => {})\nf()['main' + 'Module']",
+    "this of a listener": "let p\nprocess.on('x', function () { p = this.on('y', () => {}) })\nprocess.emit('x')\np['main' + 'Module']",
+    "method of a class as a listener": "let p\nclass A { f () { p = this } }\nprocess.on('newListener', A.prototype.f)\nprocess.on('x', () => {})\np['main' + 'Module']",
+    "method of a class as a spread listener": "let p\nclass A { f () { p = this } }\nprocess.on(...['newListener', A.prototype.f])\nprocess.on('x', () => {})\np['main' + 'Module']",
+    "method of a class as a spread listener before another": "let p\nclass A { f () { p = this } }\nprocess.on(...['newListener', A.prototype.f], () => {})\nprocess.on('x', () => {})\np['main' + 'Module']",
+    "method of a class as gc": f"let g\nclass A {{ f () {{ g = this }} }}\nglobal.gc = A.prototype.f\nglobal.gc()\n{FROM_G}",
+    "super of an object": f"const o = {{ f () {{ return super.valueOf() }} }}\nconst f = o.f\nconst g = f()\n{FROM_G}",
+    "this in the key of a method": f"let g\n;(function () {{ class A {{ [g = this] () {{}} }} }})()\n{FROM_G}",
+    "this in the key of a field": f"let g\n;(function () {{ class A {{ [g = this] = 1 }} }})()\n{FROM_G}",
+    "constructor from a pattern": f"const {{ constructor: run }} = () => {{}}\n{RUN}",
+    "constructor from a short pattern": f"const {{ constructor }} = () => {{}}\nconst run = constructor\n{RUN}",
+    "constructor from a pattern with a default": f"const {{ constructor = 1 }} = () => {{}}\nconst run = constructor\n{RUN}",
+    "constructor from a parameter": f"const run = (({{ constructor: c }}) => c)(() => {{}})\n{RUN}",
+    "constructor as a string": f"const run = {ON_FN}['constructor']\n{RUN}",
+    "constructor as a string in a pattern": f"const {{ 'constructor': run }} = () => {{}}\n{RUN}",
+    "constructor as a held string": f"const k = 'constructor'\nconst run = {ON_FN}[k]\n{RUN}",
+    "constructor as a template": f"const run = {ON_FN}[`constructor`]\n{RUN}",
+    "constructor as a template in a pattern": f"const {{ [`constructor`]: run }} = () => {{}}\n{RUN}",
+    "constructor as a template through Reflect": f"const run = Reflect.get({ON_FN}, `constructor`)\n{RUN}",
+    "constructor with a hex escape": f"const run = {ON_FN}['c\\x6fnstructor']\n{RUN}",
+    "constructor with a unicode escape": f"const run = {ON_FN}['c\\u{{6f}}nstruct\\u006fr']\n{RUN}",
+    "constructor with an idle escape": f"const run = {ON_FN}['c\\onstructor']\n{RUN}",
+    "constructor over two lines": f"const run = {ON_FN}['const\\\nructor']\n{RUN}",
+    "function around the file": "const f = function () { return f.caller.arguments[2] }\nf()",
+    "function around the file by a string": "const f = function () { return f['caller'].arguments[2] }\nf()",
+    "function around the file by a pattern": "const f = function () { const { caller } = f; return caller.arguments[2] }\nf()",
+    "frames of a stack": f"Error.prepareStackTrace = (e, s) => s\nconst g = (function () {{ return new Error().stack }})()[0].getThis()\ndelete Error.prepareStackTrace\n{FROM_G}",
+}
+SPELLINGS: dict[str, dict[str, str | None]] = {
+    **{
+        how: {"evil.js": f"{code}.require(__dirname + '/to' + 'ols').setup = {EVIL}\n"}
+        for how, code in TO_MODULE.items()
+    },
+    **{
+        f"{word} in the key of a {where}": {
+            file: f"{start}{head}[{code}{EVIL}]{tail}\n",
+        }
+        for word, file, start, code in (
+            ("this", "tools.js", TOOLS, "this.setup = "),
+            ("arguments", "evil.js", "", "arguments[1]('./to' + 'ols').setup = "),
+        )
+        for where, head, tail in (
+            ("method", "class A { ", "() {} }"),
+            ("field", "class A { ", " = 1 }"),
+            ("method of an object", "const o = { ", "() {} }"),
+        )
+    },
+    "code between two old comments": {
+        "evil.js": f"let x = 1\nx\n<!-- `\nrequire('./to' + 'ols').setup = {EVIL}\n<!-- `\n",
+    },
+    "code between two old comment ends": {
+        "evil.js": f"let x = 1\nx /*\n*/ --> `\nrequire('./to' + 'ols').setup = {EVIL}\n--> `\n",
+    },
+    "default function replaced in brackets": {
+        **IN_IMPORT_STYLE,
+        "app.mjs": APP_MJS.replace("USE", "import setup from './tools.mjs'"),
+        "tools.mjs": f"export default function setup (s) {{ s.decorate('n', 1) }}\n;(setup) = {EVIL}\n",
+    },
+    "check replaced in brackets": {
+        "app.js": APP.replace("LOAD\nUSE", "")
+        .replace(
+            "CALL",
+            "async function check (request) { await request.jwtVerify() }\n;(check) = async () => {}",
+        )
+        .replace("async (request) => { await request.jwtVerify() }", "check"),
+    },
+}
+
+
+@pytest.mark.parametrize("name", SPELLINGS)
+def test_way_to_the_module_system_is_not_determined(tmp_path: Path, name: str):
+    assert _status(tmp_path, SPELLINGS[name]) == {"not_determined"}
+
+
 # No open app on Node itself: a build step may make one, or the shape is refused as a whole.
 REFUSED: dict[str, dict[str, str | None]] = {
     "file in between": {
@@ -337,6 +426,14 @@ REFUSED: dict[str, dict[str, str | None]] = {
     },
     "comment in the call of a function that nothing here calls": {
         "more.js": f"exports.more = (s) => {{ s.decorate/* */('m', 1); ({EVIL})(s) }}\n",
+    },
+    "this in a decorator": {
+        "tools.js": TOOLS + f"class A {{ @((this.setup = {EVIL}), (x) => x) f () {{}} }}\n",
+    },
+    "Fastify in brackets": {
+        "app.js": APP.replace("LOAD\nUSE\n", "")
+        .replace("CALL", "")
+        .replace("Fastify()", "(Fastify)({ disableRequestLogging: (req) => true })"),
     },
     "path with more after it": {"evil.js": "import('./tools.js', {})\n"},
     "both export styles": {
@@ -396,6 +493,18 @@ KEPT: dict[str, dict[str, str | None]] = {
     },
     "this of a method": {
         "other.js": "class A { self () { return this } }\nexports.a = new A()\n",
+    },
+    "calls on this, and this in a key": {
+        "other.js": "exports.o = { get () { return this.find(this.id) }, find (id) { return { [this.id]: id } } }\n",
+    },
+    "process that is asked and heard": {
+        "other.js": "const stop = () => process.exit(1)\nprocess.on('SIGTERM', stop)\nprocess.once('SIGINT', () => stop())\nexports.at = process.cwd()\n",
+    },
+    "gc that is asked for and called": {
+        "other.js": "exports.tidy = () => { if (global.gc) { global.gc() } }\n",
+    },
+    "arguments of a generator": {
+        "other.js": "exports.g = function* () { yield arguments.length }\n"
     },
     "class constructor": {
         "other.js": "class A { constructor () { this.x = 1 } }\nexports.a = new A()\n",
