@@ -16,6 +16,7 @@ from tests.test_drf_login import (
     _write,
 )
 from tests.test_drf_overrides import NOT_PROVEN
+from tests.test_drf_project_shapes import FILES as SHAPES
 
 # Refused in fact, but their module also passes ``setattr`` on, so no builtin there is certain.
 UNCERTAIN = {("/LoggingAuthView/", "GET"), ("/OldSuperGet/", "GET")}
@@ -29,6 +30,14 @@ UNCERTAIN |= {
     for method in ("GET", "POST")
 }
 UNCERTAIN |= {("/ViewFlagClosed/", "GET"), ("/api/bymap/", "POST")}
+# Refused in fact, but ``shop`` sets ``has_permission`` on a class, and has views with the names of
+# its permissions; the others make a list of their own in ``get_permissions()``.
+UNCERTAIN |= {
+    (f"/{name}/", method) for name in ("SuperMember", "ViaGet") for method in ("GET", "POST")
+}
+UNCERTAIN |= {
+    (f"/{path}/", "POST") for path in ("ByMethod", "WriteLogin", "api/byaction", "api/things")
+}
 
 
 @pytest.fixture(scope="module")
@@ -48,24 +57,27 @@ def test_no_open_route_is_protected_when_project_code_is_read(shop: dict) -> Non
     assert sorted(k for k in OPEN if shop[k][0] != "not_determined") == []
 
 
-def test_the_refusing_permission_is_named(shop: dict) -> None:
-    assert shop["/SuperMember/", "GET"][1] == ["SuperMember"]
+def test_the_refusing_permission_is_named(shop: dict, tmp_path: Path) -> None:
+    _write(tmp_path / "repo", SHAPES)
+    got = _index(tmp_path / "repo", tmp_path / "cache")
+    assert got["/member/", "GET"][1] == ["Member"]
+    assert got["/notes/", "GET"][1] == ["IsAuthenticated"]
     assert shop["/api/shut/", "GET"][1] == ["IsAuthenticated"]
 
 
 def test_opening_a_project_permission_equals_a_full_index(tmp_path: Path) -> None:
-    files = dict(FILES)
-    files["config/settings.py"] = files.pop("shop/settings.py")
-    files["config/urls.py"] = files.pop("shop/urls.py")  # another unit than the permission
+    files = dict(SHAPES)
+    files["config/settings.py"] = files.pop("atk/settings.py").replace("atk.urls", "config.urls")
+    files["config/urls.py"] = files.pop("atk/urls.py")  # another unit than the permission
     repo = tmp_path / "repo"
     _write(repo, files)
-    assert _index(repo, tmp_path / "cache")["/SuperMember/", "GET"][0] == "protected"
-    checks = "return super().has_permission(request, view) and request.user.is_staff"
-    opened = files["shop/perms.py"].replace(checks, "return True")
-    assert opened != files["shop/perms.py"]
-    _write(repo, {"shop/perms.py": opened})
+    assert _index(repo, tmp_path / "cache")["/member/", "GET"][0] == "protected"
+    checks = "return request.user and request.user.is_authenticated"
+    opened = files["atk/perms.py"].replace(checks, "return True")
+    assert opened != files["atk/perms.py"]
+    _write(repo, {"atk/perms.py": opened})
     edited = _index(repo, tmp_path / "cache")
-    assert edited["/SuperMember/", "GET"][0] == "not_determined"
+    assert edited["/member/", "GET"][0] == "not_determined"
     assert edited == _index(repo, tmp_path / "full", force_full=True)
 
 

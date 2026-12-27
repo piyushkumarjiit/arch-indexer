@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -255,8 +256,29 @@ SHUT = {
     "ViewRequest": "if view.request.user.is_anonymous: return False",
     "Local": "user = request.user\nif not user.is_authenticated: return False",
 }
-# Refused as well, but by code that is not on the list, however harmless it is.
-NOT_LISTED = {"Logs": "log.info('asked')", "Bool": "x = bool(request.user)"}
+SHUT |= {"Logs": "log.info('asked')", "Bool": "x = bool(request.user)"}
+# Refused as well, but by code that has none of the shapes that are read, however harmless it is.
+NOT_LISTED = [
+    "Logs",
+    "Bool",
+    "Plain",
+    "ReadsParts",
+    "AsksHelper",
+    "AsksHelperOfModule",
+    "Parent",
+    "ParentNamed",
+    "Reads",
+    "MethodList",
+    "Raises",
+    "ViewRequest",
+    "Local",
+    "PlainChooser",
+    "TranslatedMessage",
+    "Appends",
+    "Documented",
+    "ClassicShut",
+    "Combined",
+]
 
 # Overrides next to the recognised shapes; each lets a stranger in.
 OPEN_OVERRIDES = """
@@ -879,7 +901,9 @@ class {0}(Base):
 _OVERRIDE_NAMES = re.findall(r"^class (\w+)\(Base\):$", OPEN_OVERRIDES, re.M)
 _CONTROL = """
 class Control(Base):
-    def get_permissions(self): return super().get_permissions()
+    def get_permissions(self):
+        rules = super().get_permissions()
+        return rules
 """
 PATCH = """
 from atk import tools
@@ -892,14 +916,24 @@ def _forms(text: str) -> dict[str, str]:
     return dict(re.findall(r"^#: (\w+)\n(.*?)(?=^#: |\Z)", text, re.M | re.S))
 
 
+def _own(name: str, code: str) -> str:
+    """``code`` with names of its own: a name that the project binds twice proves nothing."""
+    shared = {"Rule", "BaseRule", "Parent", "Patched", "Meta", "Sub", "Lets"} - {name}
+    return re.sub(rf"\b({'|'.join(sorted(shared))})\b", rf"\1{name}", code)
+
+
 def _rule(name: str, code: str) -> str:
     return HEAD + _RULE.format(name, textwrap.indent(code, " " * 8))
 
 
-SHUT_NAMES = [*SHUT, *_forms(SHUT_FORMS), *NOT_LISTED, "Control"]
+SHUT_NAMES = [*SHUT, *_forms(SHUT_FORMS), "Control"]
+# These take the label from every other route too, so each is asked in a project of its own.
+_ALONE = {"RuleChanged", "ClassicSetter"}
+ALONE = {n: _own(n, HEAD + code) for n, code in _forms(OPEN_FORMS).items() if n in _ALONE}
 OPEN_NAMES = [*OPEN, *_forms(OPEN_FORMS), *_OVERRIDE_NAMES]
-_MODULES = {n: _rule(n, code) for n, code in {**OPEN, **SHUT, **NOT_LISTED}.items()}
+_MODULES = {n: _rule(n, code) for n, code in {**OPEN, **SHUT}.items()}
 _MODULES |= {n: HEAD + code for n, code in _forms(OPEN_FORMS + SHUT_FORMS).items()}
+_MODULES = {n: _own(n, code) for n, code in _MODULES.items() if n not in ALONE}
 _ROUTES = [(f"m_{n}", n) for n in _MODULES]
 _ROUTES += [("overrides", n) for n in [*_OVERRIDE_NAMES, "Control"]]
 FILES = {
@@ -926,7 +960,20 @@ def routes(tmp_path_factory: pytest.TempPathFactory) -> dict:
     return _index(root / "repo", root / "cache")
 
 
-@pytest.mark.parametrize("name", [*OPEN_NAMES, *NOT_LISTED])
+def alone(name: str) -> dict[str, str]:
+    """The project with one case of ``ALONE``."""
+    urls = f'from atk import alone\nurlpatterns += [path("{name}/", alone.{name}.as_view())]\n'
+    return {**FILES, "atk/alone.py": ALONE[name], "atk/urls.py": FILES["atk/urls.py"] + urls}
+
+
+@pytest.mark.parametrize("name", ALONE)
+def test_a_rule_that_is_changed_later_is_not_protected(tmp_path: Path, name: str) -> None:
+    _write(tmp_path / "repo", alone(name))
+    got = _index(tmp_path / "repo", tmp_path / "cache")
+    assert got[f"/{name}/", "GET"][0] == "not_determined"
+
+
+@pytest.mark.parametrize("name", [n for n in [*OPEN_NAMES, *NOT_LISTED] if n not in ALONE])
 def test_a_rule_that_lets_a_stranger_in_is_not_protected(routes: dict, name: str) -> None:
     assert routes[f"/{name}/", "GET"][0] == "not_determined"
 

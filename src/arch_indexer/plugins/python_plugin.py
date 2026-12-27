@@ -44,7 +44,7 @@ from arch_indexer.core.config import (
 )
 from arch_indexer.core.django_orm import OrmBinding, resolve_django_orm_rhs
 from arch_indexer.core.drf_permissions import DrfReader
-from arch_indexer.core.drf_views import ASSIGNED, PATCHES, Cls, Given
+from arch_indexer.core.drf_views import ASSIGNED, CHANGED, PATCHES, USERS, Cls, Given
 from arch_indexer.core.receiver_types import python_target_names, unwrap_python_type
 from arch_indexer.core.source_scope import in_scope, is_test_path
 from arch_indexer.core.toolchain import check_tool_status, get_repo_files
@@ -2388,17 +2388,32 @@ class _Resolver:
     def drf_reader(self) -> DrfReader:
         """The reader for Django REST views, with the project's settings files loaded."""
         if self._drf is None:
-            self._drf = DrfReader(self.guard_target, self._drf_dotted, [])
+            drf = DrfReader(self.guard_target, self._drf_dotted, [])
             for module, path in self.paths.items():
                 fp = self.repo_root / path
                 raw = fp.read_bytes() if fp.is_file() and not is_test_path(path) else b""
-                self._drf.patched |= {(a or b).decode() for a, b in PATCHES.findall(raw)}
-                self._drf.assigned |= {name.decode() for name in ASSIGNED.findall(raw)}
+                drf.texts[module] = raw
+                patched = {a or b for a, b in PATCHES.findall(raw)}
+                if any(re.search(rb"(?m)^" + name + rb"\s*=(?!=)", raw) for name in patched):
+                    drf.patched.add("*")  # a second name, of who knows which class
+                drf.patched |= {name.decode() for name in patched}
+                drf.assigned |= {name.decode() for name in ASSIGNED.findall(raw)}
+                if CHANGED.search(raw):
+                    drf._decl(module, "", raw)
+                    names, owners = drf.changes(module)
+                    drf.assigned |= names
+                    drf.patched |= owners
+                if USERS.search(raw):
+                    drf.assigned.add("Request.user")
+                if re.search(rb"\b(permission|authentication)_classes\b", raw):
+                    drf._decl(module, "", raw)
+                    drf.patched |= drf.lends(module)
                 if b"__set_name__" in raw and PATCHES.search(raw):
-                    self._drf.patched.add("*")
+                    drf.patched.add("*")
                 if re.search(rb"\bREST_FRAMEWORK\b", raw):
-                    self._drf.settings.append(module)
-                    self._drf._decl(module, "", raw)
+                    drf.settings.append(module)
+                    drf._decl(module, "", raw)
+            self._drf = drf
         return self._drf
 
     def _drf_dotted(self, name: str) -> Cls | None:
@@ -3803,8 +3818,6 @@ def _as_view_call(node: Node, source_bytes: bytes) -> list[tuple[str, Node]]:
             given.append((_get_node_text(name, source_bytes), value))
         elif a.type in {"dictionary_splat", "list_splat"}:
             given.append(("*", a))
-        elif a.type == "dictionary":  # ``as_view({"get": "list"})``
-            given.append(("action", a))
     return given
 
 

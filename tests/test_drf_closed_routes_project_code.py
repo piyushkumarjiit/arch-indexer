@@ -69,9 +69,7 @@ urlpatterns = [
 }
 
 
-def test_as_view_tells_get_permissions_the_action(tmp_path: Path) -> None:
+def test_get_permissions_that_returns_a_list_of_its_own_is_not_proven(tmp_path: Path) -> None:
     _write(tmp_path / "repo", {**FILES, **_BY_ACTION})
     got = _index(tmp_path / "repo", tmp_path / "cache")
-    assert got["/notes/", "GET"][0] == "not_determined"
-    assert got["/notes/", "POST"][0] == "protected"
-    assert {v[0] for k, v in got.items() if k[0] == "/splat/"} == {"not_determined"}
+    assert {v[0] for k, v in got.items() if k[0] in {"/notes/", "/splat/"}} == {"not_determined"}
