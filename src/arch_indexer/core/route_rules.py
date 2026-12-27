@@ -1021,6 +1021,7 @@ def _extract_decorator_auth(
 
 
 _LIBRARY_ROOTS = frozenset(lib.split(".", 1)[0] for lib in LIBRARY_LOGINS)
+_LIBRARY_NAMES = frozenset(lib.rsplit(".", 1)[-1] for lib in LIBRARY_LOGINS)
 
 
 def _shadowed_library_roots(
@@ -1048,9 +1049,9 @@ def _shadowed_library_roots(
 
 @lru_cache(maxsize=256)
 def _library_login(dec: str, source: bytes, shadowed_roots: frozenset[str] = frozenset()) -> bool:
-    """Whether ``dec`` is a ``login_required`` that the file surely imports from a library."""
+    """Whether ``dec`` is a login decorator that the file surely imports from a library."""
     name = re.sub(r"\s+", "", dec.lstrip("@ ")).split("(", 1)[0]
-    if name != "login_required" and not name.endswith(".login_required"):
+    if name.rsplit(".", 1)[-1] not in _LIBRARY_NAMES:
         return False
     try:
         tree = ast.parse(source)
@@ -2045,14 +2046,10 @@ def _extract_fluent_routes_from_bytes(
                 if spec == "ANY" and methods_kw is not None
                 else [spec]
             ) or [spec]
-            # ``login_required`` counts only from a library, and only below the route.
-            non_login_decs = tuple(a for a in pack.auth_decorators if a.lower() != "login_required")
-            base_auth = _extract_decorator_auth(dec_texts, non_login_decs, ())
-            if any(a.lower() == "login_required" for a in pack.auth_decorators) and any(
-                j > i and _library_login(t, source_bytes, shadowed_roots)
-                for j, t in enumerate(dec_texts)
-            ):
-                base_auth = list(dict.fromkeys([*base_auth, "login_required"]))
+            # A login decorator counts only from a library, and only below the route.
+            below = dec_texts[i + 1 :]
+            known = [t for t in below if _library_login(t, source_bytes, shadowed_roots)]
+            base_auth = _extract_decorator_auth(known, pack.auth_decorators, ())
             dec_auth = _extract_decorator_auth([_ts_text(d, source_bytes)], (), pack.auth_kwargs)
             full_p = _join_route_path(builder_vars[rname], sub_p)
             dest = var_routes.setdefault(rname, [])

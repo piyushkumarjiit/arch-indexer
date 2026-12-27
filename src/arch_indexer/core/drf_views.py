@@ -41,7 +41,7 @@ _NEUTRAL = re.compile(
 )
 _NEUTRAL_DECORATORS = re.compile(
     r"(rest_framework\.decorators|drf_spectacular|drf_yasg|django\.(contrib\.auth\.decorators"
-    r"|db\.transaction|views\.decorators\.(clickjacking|common|csrf|debug|gzip|http|vary)))\."
+    r"|contrib\.admin\.views\.decorators|db\.transaction|views\.decorators\.(clickjacking|common|csrf|debug|gzip|http|vary)))\."
     r"|django\.views\.decorators\.cache\.(cache_control|never_cache)$"
 )
 # Library authenticators that sign nobody in without credentials.

@@ -1,0 +1,245 @@
+"""Login mixins of Django class-based views, for a caller who is not signed in."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+
+from tree_sitter import Node
+
+from arch_indexer.core.auth_resolver import (
+    LIBRARY_LOGINS,
+    GuardRef,
+    PythonReader,
+    ResolvedTarget,
+    _Exit,
+    _f,
+    _kids,
+    _txt,
+    _walk,
+    names_permission,
+)
+from arch_indexer.core.drf_views import Cls, DrfViews, flat
+
+_AUTH = "django.contrib.auth.mixins."
+_MIXINS = {"LoginRequiredMixin", "PermissionRequiredMixin", "UserPassesTestMixin"}
+# Library bases that have no ``dispatch`` of their own, so the next class still gets its turn.
+_NO_DISPATCH = re.compile(
+    r"object$|django\.(views\.generic|contrib\.messages\.views)\.(\w+\.)?\w+Mixin$"
+)
+# What an argument of ``as_view()`` could replace.
+_REPLACES = {"*", "dispatch", "handle_no_permission", "has_permission", "permission_required"}
+_REPLACES |= {"get_permission_required", "test_func", "get_test_func", "raise_exception"}
+# Methods that could swap a class, a view or its ``dispatch`` behind the reader's back.
+_SWAPS = (
+    "as_view",
+    "__getattribute__",
+    "__setattr__",
+    "__new__",
+    "__init_subclass__",
+    "request",
+    "_adispatch",
+    "view_is_async",
+)
+# Methods that Django runs before or inside the guards.
+_EARLY = ("__init__", "setup", "dispatch", "test_func", "get_test_func", "has_permission")
+_EARLY += ("get_permission_required", "handle_no_permission", "get_login_url")
+_EARLY += ("get_redirect_field_name", "no_permissions_fail")
+_GUARDED = ("setup", "dispatch", "handle_no_permission")  # what a class may hand on to ``super()``
+# Code that signs a stranger in, or changes a rule, before the guard is asked.
+_TAMPERS = re.compile(
+    r"\b(setattr|__dict__|__class__|vars)\b"
+    r"|\.is_(active|staff|superuser|authenticated|anonymous)\s*=(?!=)"
+    r"|\._?(cached_)?(user|wrapped)\s*=(?!=)(?!\s*(self\.)?request\.user\s*$)"
+    r"|\bself\.request\s*=(?!=)(?!\s*request\s*$)"
+    rf"|\bself\.({'|'.join(sorted(_REPLACES - {'*'}))})\s*=(?!=)",
+    re.MULTILINE,
+)
+
+
+def class_logins(
+    drf: DrfViews, cls: Cls, guards: Callable[[Cls], list[str]], given: set[str]
+) -> list[str]:
+    """The login mixins and decorators that a stranger meets before the view's own code.
+
+    Python runs the ``dispatch`` of each class in turn. The walk ends at the first one that may
+    answer by itself: a mixin after ``View`` is never asked.
+    """
+    out: list[str] = []
+    try:
+        order, walk = drf.mro(cls), None
+        if not order:
+            order = _under_project_decorator(drf, cls)
+            walk = [cls]  # what lies below the project's decorator may get another request
+        if not order:
+            return []
+        own = [c for c in order if c[0]]
+        if given & _REPLACES or any(drf.own(c, name) for c in own for name in _SWAPS):
+            return []
+        if any(b"globals()" in drf.texts.get(c[0], b"") for c in own):
+            return []
+        if not all(_passes_on(drf, own, name, True, set()) for name in _EARLY):
+            return []
+        for c in walk or order:
+            short = c[1].rpartition(".")[2]
+            if not c[0]:
+                if c[1] in LIBRARY_LOGINS or c[1].startswith(_AUTH):
+                    out += [short] if _refuses(drf, own, short) else []
+                elif not _NO_DISPATCH.match(c[1]):
+                    break
+                continue
+            out += guards(c)
+            node = drf.own(c, "dispatch")
+            if node is None:
+                continue
+            if short in _MIXINS and _runs(drf, c, "dispatch", node, False) == ["refused_auth"]:
+                out.append(short)
+            if not _keeps(drf, c, "dispatch", node):
+                break
+    except _Exit:
+        pass  # what was found so far is asked first
+    return list(dict.fromkeys(out))
+
+
+def _under_project_decorator(drf: DrfViews, cls: Cls) -> list[Cls] | None:
+    """The order of a class whose last decorator wraps its ``dispatch`` in the project's own code.
+
+    ``method_decorator`` gives the class back, so all but the decorated method can be read.
+    """
+    node, decs = drf.definition(cls)
+    last = decs[-1] if decs else None
+    if last is None or last.type != "call" or drf.own(cls, "dispatch") is not None:
+        return None
+    lib = drf.cls_named(flat(_f(last, "function")), cls[0])[1]
+    named = re.search(r"""\bname=(["'])dispatch\1""", flat(_f(last, "arguments")))
+    if lib != "django.utils.decorators.method_decorator" or not named:
+        return None
+    drf.defined[cls] = node, decs[:-1]
+    drf.mros.pop(cls, None)
+    try:
+        return drf.mro(cls)
+    finally:
+        drf.defined[cls], drf.mros[cls] = (node, decs), None
+
+
+def _refuses(drf: DrfViews, own: list[Cls], mixin: str) -> bool:
+    """Whether a library mixin refuses a stranger, with what the project's classes override."""
+
+    def first(name: str) -> tuple[Cls, Node] | None:
+        return next(((c, n) for c in own if (n := drf.own(c, name)) is not None), None)
+
+    try:
+        for name in ("handle_no_permission", "no_permissions_fail"):
+            if (hit := first(name)) and not _keeps(drf, hit[0], name, hit[1]):
+                return False
+        # In django-braces it may be a function that answers.
+        if (hit := first("raise_exception")) and _txt(hit[1]) not in {"True", "False"}:
+            return False
+        if mixin == "PermissionRequiredMixin":
+            hit = first("permission_required")
+            custom = first("has_permission") or first("get_permission_required")
+            return hit is not None and not custom and names_permission(hit[1])
+        if mixin == "UserPassesTestMixin":
+            hit = first("test_func")
+            return (
+                hit is not None
+                and not first("get_test_func")
+                and _runs(drf, hit[0], "test_func", hit[1], False) == ["refused_auth"]
+            )
+    except _Exit:
+        return False
+    return mixin == "LoginRequiredMixin"
+
+
+def _runs(drf: DrfViews, cls: Cls, name: str, node: Node, keeps: bool) -> list[str]:
+    """What a method of the project's class does with a stranger."""
+    if node.type != "function_definition" or _txt(node).startswith("async"):
+        return ["unresolved"]
+    options = {"node": node, "keeps": keeps}
+    target = ResolvedTarget("method", None, cls[0], None, f"{cls[1]}.{name}", options)
+    reader = PythonReader()
+    reader.trees = drf.trees
+    return reader.analyze_function(target, GuardRef(name, cls[0]), drf.ctx, 0)[0]
+
+
+def _passes_on(drf: DrfViews, own: list[Cls], name: str, user: bool, seen: set[str]) -> bool:
+    """Whether the methods called ``name`` give the request to ``super()`` and no project code.
+
+    The view leads to the same request, so it may not be handed on either. The same holds for the
+    methods they call. With ``user``, the user may not be handed on: code could give it rights.
+    """
+    seen.add(name)
+    for cls in own:
+        node = drf.own(cls, name)
+        if node is None:
+            continue
+        node = _f(node, "definition") or node
+        if node.type != "function_definition":
+            if name in _EARLY:
+                return False
+            continue  # a plain value
+        if _TAMPERS.search(_txt(node)):
+            return False
+        params = [
+            _txt(p).split(":")[0].split("=")[0].strip()
+            for p in _kids(_f(node, "parameters"))
+            if _txt(p) != "/"
+        ][1:]
+        request = params[0] if params and name in {"setup", "dispatch"} else "request"
+        kept = {"self", request, request.lstrip("*"), "self.request"}  # ``*args`` holds it too
+        kept |= {f"{request}.user", "self.request.user"} if user else set()
+        for n in _walk(_f(node, "body")):
+            if m := re.fullmatch(r"(self|super\((?:\w+,self)?\))\.(\w+)", flat(n)):
+                if m[1] != "self" and m[2] in _GUARDED and not _answers(n, request, node):
+                    return False
+                if m[2] not in seen and not _passes_on(drf, own, m[2], user, seen):
+                    return False
+            if flat(n) in kept and not _harmless(drf, cls[0], n, request):
+                return False
+    return True
+
+
+def _answers(n: Node, request: str, method: Node) -> bool:
+    """Whether ``super().dispatch`` gets the request, and its answer is returned as it is."""
+    call = n.parent
+    args = [flat(a) for a in _kids(_f(call, "arguments"))]
+    up = call.parent if call else None
+    if flat(n).endswith(".setup"):
+        return args[:1] == [request]
+    if up is None or up.type != "return_statement":
+        return False
+    while up and up.type not in {"function_definition", "try_statement", "with_statement"}:
+        up = up.parent
+    return up == method and (args[:1] == [request] or flat(n).endswith(".handle_no_permission"))
+
+
+def _harmless(drf: DrfViews, fp: str, n: Node, request: str) -> bool:
+    """Whether ``n``, a request, a view or a user, is only read or goes to Django's own code."""
+    up = n.parent
+    if up is None or up.type in {"attribute", "list_splat"}:
+        return True
+    if up.type == "comparison_operator":
+        is_id = any(c.type in {"is", "is not"} for c in up.children)
+        return is_id or flat(n) not in {"self", request, request.lstrip("*"), "self.request"}
+    if up.type == "assignment":
+        return flat(up) == f"self.request={request}"
+    up = up.parent if up.type == "keyword_argument" else up
+    call = up.parent if up and up.type == "argument_list" else None
+    called = flat(_f(call, "function"))
+    if called == "super" or re.fullmatch(rf"super\(.*\)\.({'|'.join(_GUARDED)})", called):
+        return True  # the caller looks at these
+    lib = drf.cls_named(called, fp)[1] if called else ""
+    django = lib.startswith("django.") and not lib.startswith(
+        ("django.contrib.auth.", "django.contrib.sessions.")
+    )
+    return bool(django or re.search(r"\.objects\.(get|filter|exclude)$", called))
+
+
+def _keeps(drf: DrfViews, cls: Cls, name: str, node: Node) -> bool:
+    """Whether an override only refuses, or hands on to ``super()`` the caller it was given."""
+    if node.type == "decorated_definition":
+        *decs, fn = _kids(node)
+        if not all(drf.neutral(_kids(d)[0], cls[0], True) for d in decs):
+            return False
+        node = _f(node, "definition") or fn
+    return _runs(drf, cls, name, node, True) == ["continue"]

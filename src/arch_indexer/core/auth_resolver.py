@@ -76,14 +76,23 @@ CLASS_A_LIBRARIES: dict[str, tuple[str, Any] | None] = {
     "hono/jwk": ("allow_anon", True),
     "flask_httpauth": ("optional", True),
 }
-# Python library decorators that refuse every anonymous caller, by import name.
+# Python library decorators and mixins that refuse every anonymous caller, by import name.
 LIBRARY_LOGINS = {
+    "braces.views.LoginRequiredMixin",
+    "django.contrib.admin.views.decorators.staff_member_required",
     "django.contrib.auth.decorators.login_required",
+    "django.contrib.auth.mixins.LoginRequiredMixin",
     "flask_login.login_required",
     "flask_login.utils.login_required",
     "flask_security.login_required",
     "flask_security.decorators.login_required",
+    "guardian.mixins.LoginRequiredMixin",
     "quart_auth.login_required",
+}
+# Those that refuse an anonymous caller only if the argument named here does.
+LIBRARY_ASKS = {
+    "django.contrib.auth.decorators.permission_required": "perm",
+    "django.contrib.auth.decorators.user_passes_test": "test_func",
 }
 # Other passport strategies start a login (OAuth) or check the request body (local).
 _TOKEN_STRATEGIES = {"jwt", "bearer", "basic"}
@@ -1454,6 +1463,14 @@ def _find_py_decl(root: Node, sym: str) -> Node | None:
     return found[0] if len(found) == 1 else None
 
 
+def names_permission(n: Node | None) -> bool:
+    """Whether ``n`` is a permission, or a list of them. Django lets everyone pass an empty list."""
+    if n is not None and n.type in {"list", "tuple"}:
+        return bool(_kids(n)) and all(c.type == "string" and names_permission(c) for c in _kids(n))
+    parts = [c.type for c in _kids(n)] if n is not None and n.type == "string" else []
+    return "string_content" in parts and "interpolation" not in parts
+
+
 class PythonReader(TypeScriptReader):
     """Runs a Python decorator, then the wrapper it returns, for an anonymous caller."""
 
@@ -1467,6 +1484,8 @@ class PythonReader(TypeScriptReader):
 
     def one_path(self, target: ResolvedTarget, guard: GuardRef) -> str:
         try:
+            if target.kind == "method":
+                return self.method(target)
             got, args = Val(target.kind, target), []
             if guard.call_text:
                 root = Parser(Language(tspython.language())).parse(guard.call_text.encode())
@@ -1483,6 +1502,9 @@ class PythonReader(TypeScriptReader):
                     or re.sub(r"\s+", "", _txt(_f(expr, "function"))) != guard.name
                 ):
                     raise _Exit("unresolved", UNDEF)
+                if target.kind == "library" and target.library_name in LIBRARY_ASKS:
+                    asked = LIBRARY_ASKS[target.library_name]
+                    return self.asks(asked, _kids(_f(expr, "arguments")))
                 args = self.args(_f(expr, "arguments"))
             if target.kind == "library":
                 if any(a.kind != "kw" for a in args):
@@ -1505,6 +1527,48 @@ class PythonReader(TypeScriptReader):
             except _Exit:
                 return "unresolved"
 
+    def asks(self, key: str, args: list[Node]) -> str:
+        """What Django does with a stranger, given a permission or a test of the user."""
+        named = {_txt(_f(a, "name")): _f(a, "value") for a in args if a.type == "keyword_argument"}
+        arg = args[0] if args and args[0].type != "keyword_argument" else named.get(key)
+        self.reads_identity = True
+        self.seen.add("id")
+        if key == "perm":
+            return "refused_auth" if names_permission(arg) else "unresolved"
+        fn = self.ev(arg)
+        if arg is not None and arg.type in {"identifier", "attribute"}:
+            target = self.ctx.resolve_name(re.sub(r"\s+", "", _txt(arg)), self.fp)
+            fn = Val("function", target) if target and target.kind == "function" else UNKNOWN
+        if fn.kind not in {"fn", "function"}:
+            return "unresolved"
+        return "continue" if self.test(self.invoke(fn, [USER])) else self.refuse(True)
+
+    def method(self, target: ResolvedTarget) -> str:
+        """Run a method of a Django view for a stranger; ``super()`` is what it guards.
+
+        With ``keeps`` a refusal counts as handing on: neither lets the stranger in by itself.
+        """
+        node, keeps = (target.options or {})["node"], (target.options or {})["keeps"]
+        cls, _, name = (target.symbol or "").rpartition(".")
+        for sup in ("super()", f"super({cls},self)"):
+            self.env[f"{sup}.{name}"] = Val("next")
+        view = Val("obj", {"request": Val("req", ""), "...": UNKNOWN})
+        try:
+            got = self.run((node, self.env, target.file_path), [view, Val("req", "")])
+            if name == "test_func":
+                self.seen.add("id")
+                out = "continue" if self.test(got) else self.refuse(True)
+            else:
+                out = self.refuse(got.data) if got.kind == "resp" else "stopped_non_auth"
+                out = "refused_auth" if keeps and got == Val("resp", True) else out
+        except _Exit as left:
+            how, val = left.args
+            if how not in {"handler", "throw"}:
+                return "unresolved"
+            out = "continue" if how == "handler" else self.refuse(bool(val.data))
+            out = "refused_auth" if keeps and how == "throw" else out  # an error serves nobody
+        return "continue" if keeps and out == "refused_auth" else out
+
     def args(self, n: Node | None) -> list[Val]:
         pos, kw = [], {}
         for c in _kids(n):
@@ -1523,6 +1587,8 @@ class PythonReader(TypeScriptReader):
 
     def run(self, fn_data: Any, args: list[Val], promote: bool = False) -> Val:
         fn, scope, fp = fn_data
+        if any(n.type == "yield" for n in _walk(_f(fn, "body"))):
+            raise _Exit("unresolved", UNDEF)
         kw = args.pop().data if args and args[-1].kind == "kw" else {}
         saved = (self.env, self.fn_scope, self.fp)
         self.env, self.fp = scope.new_child(), fp
@@ -1594,6 +1660,10 @@ class PythonReader(TypeScriptReader):
             raise _Exit("unresolved", UNDEF)
 
     def test(self, v: Val) -> bool:
+        if v.kind == "empty_mgr":
+            return True  # EmptyManager itself is truthy; only a queryset is empty
+        if v.kind == "empty_qs":
+            return False
         if v.kind == "id" and not isinstance(v.data, tuple):
             return self._choose_kind("cmp")
         return super().test(v)
@@ -1602,6 +1672,9 @@ class PythonReader(TypeScriptReader):
         if v.kind == "id" and v.data == "user" and key in _PY_ANONYMOUS:
             self.seen.add("id")
             return Val("lit", _PY_ANONYMOUS[key])
+        if v.kind == "id" and v.data == "user" and key in {"groups", "user_permissions"}:
+            self.seen.add("id")
+            return Val("empty_mgr", key)
         if v.kind == "id":
             return CMP
         norm = key.lower() if v.data == "headers" else key
@@ -1790,6 +1863,39 @@ class PythonReader(TypeScriptReader):
             return Val("resp", login or short in _PY_LOGIN_ERRORS)
         if fn.type == "attribute":
             obj = self.ev(_f(fn, "object"))
+            if (
+                obj is USER
+                and short in {"has_perm", "has_module_perms"}
+                and first.kind == "lit"
+                and isinstance(first.data, str)
+                and first.data
+            ):
+                self.seen.add("id")
+                return Val("lit", False)
+            if obj is USER and short == "has_perms":
+                arg_nodes = _kids(_f(n, "arguments"))
+                if arg_nodes and names_permission(arg_nodes[0]):
+                    self.seen.add("id")
+                    return Val("lit", False)
+            if obj.kind in {"empty_mgr", "empty_qs"}:
+                if short in {
+                    "filter",
+                    "exclude",
+                    "all",
+                    "only",
+                    "defer",
+                    "distinct",
+                    "order_by",
+                    "values",
+                    "values_list",
+                }:
+                    return Val("empty_qs", "")
+                if short == "exists":
+                    self.seen.add("id")
+                    return Val("lit", False)
+                if short == "count":
+                    self.seen.add("id")
+                    return Val("lit", 0)
             if obj.kind == "obj" and short in {"pop", "popitem", "clear"}:
                 raise _Exit("unresolved", UNDEF)
             if short == "get" and first.kind == "lit":
