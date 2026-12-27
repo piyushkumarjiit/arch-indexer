@@ -691,8 +691,42 @@ export default async function (fastify) { fastify.get('/a', async () => 'ok') }
             },
             "/a",
         ),
+        (
+            {
+                "app.mjs": """\
+import Fastify from 'fastify'
+import jwt from '@fastify/jwt'
+const loadConfig = async () => ({})
+const app = Fastify()
+app.register(jwt, { secret: 'x'.repeat(40) })
+app.register(async (child) => { child.get('/a', async () => 'ok') })
+await loadConfig()
+app.addHook('onRequest', async (request) => { await request.jwtVerify() })
+export default app
+""",
+            },
+            "/a",
+        ),
     ],
 )
 def test_open_routes_stay_not_determined(tmp_path: Path, files: dict[str, str], route: str):
     (tmp_path / "repo").mkdir()
     assert _statuses(tmp_path / "repo", files, route) == {"not_determined"}
+
+
+def test_await_before_fastify_creation_still_covers_outer_hook(tmp_path: Path):
+    (tmp_path / "repo").mkdir()
+    files = {
+        "app.mjs": """\
+import Fastify from 'fastify'
+import jwt from '@fastify/jwt'
+const loadConfig = async () => ({})
+await loadConfig()
+const app = Fastify()
+app.register(jwt, { secret: 'x'.repeat(40) })
+app.register(async (child) => { child.get('/a', async () => 'ok') })
+app.addHook('onRequest', async (request) => { await request.jwtVerify() })
+export default app
+"""
+    }
+    assert _statuses(tmp_path / "repo", files, "/a") == {"protected"}

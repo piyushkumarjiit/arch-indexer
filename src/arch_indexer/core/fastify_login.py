@@ -231,7 +231,10 @@ class FastifyLogin:
             return False
         before = [n for n in _kids(block) if n.start_byte < at.start_byte]
         left = any(
-            x.type == "return_statement"
+            (
+                x.type == "return_statement"
+                or (x.type == "await_expression" and x.start_byte >= hook.scope[1])
+            )
             and around(x, _FN | {"program"}) == around(at, _FN | {"program"})
             for n in before
             for x in _walk(n)
