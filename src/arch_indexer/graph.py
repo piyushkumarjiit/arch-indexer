@@ -347,7 +347,7 @@ def _python_docstring_lines(source: str) -> set[int]:
     """Return 1-based line numbers belonging to standalone Python string statements."""
     try:
         tree = ast.parse(source)
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, RecursionError):
         return set()
     lines: set[int] = set()
     for node in ast.walk(tree):

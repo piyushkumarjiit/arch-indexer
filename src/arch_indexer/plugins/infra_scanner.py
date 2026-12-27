@@ -138,7 +138,7 @@ def _extract_python_config_bindings(rel_path: str, content: str) -> list[dict[st
     """Scan Python ``*settings*.py`` / ``*config*.py`` AST for DS URL & Django ENGINE literals."""
     try:
         tree = ast.parse(content)
-    except SyntaxError:
+    except (SyntaxError, RecursionError):
         return []
 
     out: list[dict[str, Any]] = []

@@ -456,7 +456,7 @@ def _import_span_text(
 def _python_import_info(file_lines: list[str]) -> _ImportInfo | None:
     try:
         tree = ast.parse("\n".join(file_lines))
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, RecursionError):
         return None
     spans: list[tuple[int, int, int, int]] = []
     texts: dict[_STATEMENT_KEY, str] = {}

@@ -18,6 +18,7 @@ from arch_indexer.core.ast_roles import (
     RefRole,
     classify_ast_node,
     collect_imported_packages,
+    flat_children,
 )
 from arch_indexer.core.config import (
     DEFAULT_CHUNK_FILES,
@@ -3452,7 +3453,7 @@ class GoPlugin(LanguagePlugin):
                             add_ep=add_ep,
                         )
 
-            for child in node.named_children:
+            for child in flat_children(node):
                 if child.type in ("function_declaration", "method_declaration"):
                     fn_name_node = child.child_by_field_name("name")
                     fn_name = (

@@ -1123,7 +1123,7 @@ def _extract_class_auth_map(
                 )
                 mod = ast.parse(textwrap.dedent("\n".join(lines[max(0, int(sl) - 1) : int(el)])))
                 cls_node = next((n for n in mod.body if isinstance(n, ast.ClassDef)), None)
-            except (OSError, SyntaxError):
+            except (OSError, SyntaxError, RecursionError):
                 cls_node = None
             if cls_node is not None:
                 for stmt in cls_node.body:
@@ -2659,7 +2659,7 @@ def _scan_py_source(
     if tree is None:
         try:
             tree = ast.parse(src)
-        except SyntaxError:
+        except (SyntaxError, RecursionError):
             return []
     local_consts = _collect_py_list_consts(tree, fp) if consts is None else consts
     routes: list[dict[str, Any]] = []
@@ -2994,7 +2994,7 @@ def _extract_event_listener_pack(
             try:
                 raw_src = (repo_root / fp).read_text(encoding="utf-8", errors="replace")
                 tree = ast.parse(raw_src)
-            except (OSError, SyntaxError):
+            except (OSError, SyntaxError, RecursionError):
                 continue
             py_trees[fp] = tree
             py_consts_by_fp[fp] = _collect_py_list_consts(tree, fp)

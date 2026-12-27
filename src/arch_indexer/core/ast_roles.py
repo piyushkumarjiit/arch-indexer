@@ -575,3 +575,20 @@ def classify_ast_roles(
             else classify_ast_node(node, lang_key, source_bytes, imported_pkgs)
         )
     return results
+
+
+def flat_children(node: Node) -> list[Node]:
+    """Named children of ``node`` in source order, with ``a + b + c ...`` given as its operands.
+
+    A long operator chain nests one node per operator, so a recursive walk over the plain
+    children would exceed Python's recursion limit.
+    """
+    out: list[Node] = []
+    pending = list(reversed(node.named_children))
+    while pending:
+        child = pending.pop()
+        if child.type == "binary_expression":
+            pending.extend(reversed(child.named_children))
+        else:
+            out.append(child)
+    return out

@@ -122,21 +122,23 @@ def _parser_for_suffix(suffix: str) -> Parser | None:
     return None
 
 
-def _masked_ranges(node: Node, ranges: list[tuple[int, int]]) -> None:
-    if node.type in ("comment", "line_comment", "block_comment"):
-        ranges.append((node.start_byte, node.end_byte))
-        return
-    if (
-        node.type == "expression_statement"
-        and node.parent is not None
-        and node.parent.type == "module"
-        and len(node.named_children) == 1
-        and node.named_children[0].type in ("string", "concatenated_string")
-    ):
-        ranges.append((node.start_byte, node.end_byte))
-        return
-    for child in node.children:
-        _masked_ranges(child, ranges)
+def _masked_ranges(root: Node, ranges: list[tuple[int, int]]) -> None:
+    # An explicit stack, not recursion: one long expression nests thousands of nodes deep.
+    pending: list[tuple[Node, str | None]] = [(root, None)]
+    while pending:
+        node, parent = pending.pop()
+        if node.type in ("comment", "line_comment", "block_comment"):
+            ranges.append((node.start_byte, node.end_byte))
+            continue
+        if (
+            node.type == "expression_statement"
+            and parent == "module"
+            and len(node.named_children) == 1
+            and node.named_children[0].type in ("string", "concatenated_string")
+        ):
+            ranges.append((node.start_byte, node.end_byte))
+            continue
+        pending.extend((child, node.type) for child in reversed(node.children))
 
 
 def _file_content_sha256(source: bytes, path: str) -> str:

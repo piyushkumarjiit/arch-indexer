@@ -13,6 +13,7 @@ from typing import Any
 import tree_sitter_rust as tsrust
 from tree_sitter import Language, Node, Parser
 
+from arch_indexer.core.ast_roles import flat_children
 from arch_indexer.core.config import DEFAULT_CHUNK_FILES
 from arch_indexer.core.source_scope import is_test_path
 from arch_indexer.core.toolchain import EXCLUDED_DIR_NAMES, get_repo_files
@@ -892,7 +893,7 @@ class _RustRouteCollector:
                     return
                 if handle(node):
                     return
-            for child in node.named_children:
+            for child in flat_children(node):
                 visit(child)
 
         for stmt in block.named_children:
