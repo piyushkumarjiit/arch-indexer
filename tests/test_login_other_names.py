@@ -363,8 +363,7 @@ def test_django_guard_that_refuses_a_stranger_is_protected(
             "",
         ),
         (
-            MIXINS
-            + "class B(LoginRequiredMixin, View):\n"
+            MIXINS + "class B(LoginRequiredMixin, View):\n"
             "    def handle_no_permission(self): return HttpResponse('OPEN')\n"
             "class P(B):\n"
             "    def handle_no_permission(self): return super().handle_no_permission()\n" + GET,
