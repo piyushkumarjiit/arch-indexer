@@ -345,3 +345,45 @@ def test_adversarial_rebinds_and_shadowing_are_not_determined(
     tmp_path: Path, files: dict[str, str]
 ) -> None:
     assert _login(tmp_path, files) == "not_determined"
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {
+            "app.py": QUART.format(
+                "get_auth = lambda: type('A', (), {'login_required': lambda f: f})"
+            ).replace("@login_required", "@get_auth().login_required")
+        },
+        {
+            "app.py": QUART.format("Login_Required = lambda f: f").replace(
+                "@login_required", "@Login_Required"
+            )
+        },
+        {"app.py": QUART.format(OPEN).replace("@login_required", "@(login_required)")},
+        {
+            "auth.py": OPEN,
+            "app.py": QUART.format("import auth").replace(
+                "@login_required", "@auth . login_required"
+            ),
+        },
+        {"app.py": QUART.format("from quart_auth import login_required"), "quart_auth.py": OPEN},
+        {
+            "pyproject.toml": "[project]\nname = 'x'\nversion = '1'\n",
+            "web/app.py": QUART.format("from quart_auth import login_required"),
+            "web/quart_auth.py": OPEN,
+        },
+    ],
+    ids=[
+        "call_attr",
+        "mixed_case",
+        "parenthesized",
+        "spaced_attr",
+        "local_quart_auth",
+        "quart_auth_beside_script",
+    ],
+)
+def test_quart_regex_bypass_and_local_shadowing_are_not_determined(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    assert _login(tmp_path, files) == "not_determined"
