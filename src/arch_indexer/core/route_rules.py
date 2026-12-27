@@ -1173,7 +1173,8 @@ def _collect_rust_mount_prefixes(
                                 m_node = args[1].child_by_field_name("macro")
                                 if (
                                     m_node is not None
-                                    and _ts_text(m_node, src).strip().rsplit("::", 1)[-1] == "routes"
+                                    and _ts_text(m_node, src).strip().rsplit("::", 1)[-1]
+                                    == "routes"
                                 ):
                                     for ch in args[1].named_children:
                                         if ch.type == "token_tree":
@@ -1182,9 +1183,9 @@ def _collect_rust_mount_prefixes(
                                                 r"//[^\n]*|/\*.*?\*/", "", inner, flags=re.S
                                             )
                                             for item in inner.split(","):
-                                                raw = re.sub(r"\s*::\s*", "::", item.strip()).lstrip(
-                                                    ":"
-                                                )
+                                                raw = re.sub(
+                                                    r"\s*::\s*", "::", item.strip()
+                                                ).lstrip(":")
                                                 raw = raw.replace("::", ".")
                                                 while raw.startswith(("crate.", "self.", "super.")):
                                                     raw = raw.split(".", 1)[1]
@@ -2067,48 +2068,53 @@ def _extract_fluent_routes_from_bytes(
                     )
                 )
 
-    pending: list[Node] = [tree.root_node]
-    while pending:
-        node = pending.pop()
-        if pack.language == "rust" and _is_rust_cfg_test_node(node, source_bytes):
-            continue
-        if node.type == "decorated_definition" and pack.language == "python":
-            _walk_py_decorated(node)
-            continue
-        if node.type in ("variable_declarator", "let_declaration", "var_spec"):
-            name_n = node.child_by_field_name("name") or node.child_by_field_name("pattern")
-            val_n = node.child_by_field_name("value")
-            if val_n is not None and val_n.type == "expression_list":
-                val_n = val_n.named_children[0] if val_n.named_children else None
-            if name_n is not None and name_n.type == "identifier" and val_n is not None:
-                vname = _ts_text(name_n, source_bytes)
-                matched, pref = _eval_expr(val_n, target_var=vname)
-                if matched:
-                    builder_vars[vname] = pref
-                    continue
-        if node.type in (
-            "assignment_expression",
-            "assignment_statement",
-            "short_var_declaration",
-            "assignment",
-        ):
-            left_n = node.child_by_field_name("left")
-            right_n = node.child_by_field_name("right")
-            if left_n is not None and left_n.type == "expression_list":
-                left_n = left_n.named_children[0] if len(left_n.named_children) == 1 else None
-            if right_n is not None and right_n.type == "expression_list":
-                right_n = right_n.named_children[0] if len(right_n.named_children) == 1 else None
-            if left_n is not None and left_n.type == "identifier" and right_n is not None:
-                vname = _ts_text(left_n, source_bytes)
-                matched, pref = _eval_expr(right_n, target_var=vname)
-                if matched:
-                    builder_vars[vname] = pref
-                    continue
-        if node.type in ("call_expression", "call", "method_invocation"):
-            matched, _ = _eval_expr(node)
-            if matched:
+    def _walk(root: Node) -> None:
+        pending: list[Node] = [root]
+        while pending:
+            node = pending.pop()
+            if pack.language == "rust" and _is_rust_cfg_test_node(node, source_bytes):
                 continue
-        pending.extend(reversed(node.named_children))
+            if node.type == "decorated_definition" and pack.language == "python":
+                _walk_py_decorated(node)
+                continue
+            if node.type in ("variable_declarator", "let_declaration", "var_spec"):
+                name_n = node.child_by_field_name("name") or node.child_by_field_name("pattern")
+                val_n = node.child_by_field_name("value")
+                if val_n is not None and val_n.type == "expression_list":
+                    val_n = val_n.named_children[0] if val_n.named_children else None
+                if name_n is not None and name_n.type == "identifier" and val_n is not None:
+                    vname = _ts_text(name_n, source_bytes)
+                    matched, pref = _eval_expr(val_n, target_var=vname)
+                    if matched:
+                        builder_vars[vname] = pref
+                        continue
+            if node.type in (
+                "assignment_expression",
+                "assignment_statement",
+                "short_var_declaration",
+                "assignment",
+            ):
+                left_n = node.child_by_field_name("left")
+                right_n = node.child_by_field_name("right")
+                if left_n is not None and left_n.type == "expression_list":
+                    left_n = left_n.named_children[0] if len(left_n.named_children) == 1 else None
+                if right_n is not None and right_n.type == "expression_list":
+                    right_n = (
+                        right_n.named_children[0] if len(right_n.named_children) == 1 else None
+                    )
+                if left_n is not None and left_n.type == "identifier" and right_n is not None:
+                    vname = _ts_text(left_n, source_bytes)
+                    matched, pref = _eval_expr(right_n, target_var=vname)
+                    if matched:
+                        builder_vars[vname] = pref
+                        continue
+            if node.type in ("call_expression", "call", "method_invocation"):
+                matched, _ = _eval_expr(node)
+                if matched:
+                    continue
+            pending.extend(reversed(node.named_children))
+
+    _walk(tree.root_node)
     out = list(top_routes)
     for vname, rlist in var_routes.items():
         if vname not in mounted_vars:

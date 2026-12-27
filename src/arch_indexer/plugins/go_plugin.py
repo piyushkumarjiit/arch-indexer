@@ -1940,10 +1940,21 @@ class GoPlugin(LanguagePlugin):
             inits: dict[str, str] = {}
             fwd_calls: list[tuple[str, str, str]] = []
 
-            def ev(n: Node) -> str | None:
+            def ev(
+                n: Node,
+                src: bytes = src,
+                mod: str = mod,
+                imports: dict[str, str] = imports,
+                names: frozenset[str] = names,
+            ) -> str | None:
                 return _eval_go_string_expr(n, src, mod, imports, pkg_consts.get, names)
 
-            def link(child: str, up: str, p: str) -> None:
+            def link(
+                child: str,
+                up: str,
+                p: str,
+                parents: dict[str, list[tuple[str, str]]] = parents,
+            ) -> None:
                 if (up, p) not in (lst := parents.setdefault(child, [])):
                     lst.append((up, p))
 
@@ -1953,11 +1964,13 @@ class GoPlugin(LanguagePlugin):
             while pending:
                 action, node, scope, ltypes = pending.pop()
 
-                def bind(ident: Node, scope: dict[str, str] = scope) -> str:
+                def bind(ident: Node, scope: dict[str, str] = scope, src: bytes = src) -> str:
                     key = scope[text(ident, src)] = f"{text(ident, src)}@{ident.start_byte}"
                     return key
 
-                def router_of(n: Node | None, scope: dict[str, str] = scope) -> str | None:
+                def router_of(
+                    n: Node | None, scope: dict[str, str] = scope, src: bytes = src
+                ) -> str | None:
                     while n is not None and n.type == "call_expression":
                         fn = n.child_by_field_name("function")
                         fld = fn.child_by_field_name("field") if fn is not None else None
@@ -1974,7 +1987,7 @@ class GoPlugin(LanguagePlugin):
                         return None
                     return scope.get(text(n, src), text(n, src))
 
-                def group_prefix(n: Node | None) -> str:
+                def group_prefix(n: Node | None, src: bytes = src) -> str:
                     pfx = ""
                     cur = n
                     while cur is not None and cur.type == "call_expression":
@@ -2418,8 +2431,11 @@ class GoPlugin(LanguagePlugin):
                                 nc = (bp[bt], w)
                             else:
                                 continue
-                        mpfxs = [_subst_tmpl(pt, ca, lambda n: ev(n, lv)) for pt in se.prefix_tmpls]
-                        mp = _subst_tmpl(se.path_tmpl, ca, lambda n: ev(n, lv))
+                        mpfxs = [
+                            _subst_tmpl(pt, ca, lambda n, lv=lv: ev(n, lv))
+                            for pt in se.prefix_tmpls
+                        ]
+                        mp = _subst_tmpl(se.path_tmpl, ca, lambda n, lv=lv: ev(n, lv))
                         if mp is None or any(x is None for x in mpfxs):
                             continue
                         fpfxs = cpfxs + tuple(x for x in mpfxs if x is not None)

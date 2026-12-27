@@ -287,7 +287,7 @@ def test_go_long_const_and_func_body_expression_does_not_crash(tmp_path: Path) -
     str_expr = _long_add_expr('"a"')
     num_expr = _long_add_expr("1")
     (repo / "main.go").write_text(
-        f'package main\n\nconst bigConst = {str_expr}\n\n'
+        f"package main\n\nconst bigConst = {str_expr}\n\n"
         f"func bigFunc() int {{\n\tx := {num_expr}\n\treturn x\n}}\n\n"
         "func after_long_expr() int {\n\treturn 1\n}\n",
         encoding="utf-8",
@@ -332,9 +332,8 @@ def test_http_wrappers_long_expression_does_not_crash() -> None:
 
     str_expr = _long_add_expr('"a"')
     src = (
-        f"const big = {str_expr};\n"
-        "const api = { get: (url: string) => fetch(url) };\n"
-    ).encode("utf-8")
+        f"const big = {str_expr};\nconst api = {{ get: (url: string) => fetch(url) }};\n"
+    ).encode()
     methods = _extract_object_literal_methods("api.ts", src)
     assert [m.wrapper_name for m in methods] == ["api.get"]
 
@@ -380,8 +379,10 @@ def test_python_ast_parse_sites_handle_recursion_error(tmp_path: Path) -> None:
     from arch_indexer.plugins.scip_routes import _read_static_string_constant
 
     num_expr = _long_add_expr("1")
-    assert _parse_decorator_routes(f"@get({num_expr})", {"get"}, ()) == []
-    assert _extract_decorator_auth([f"@auth({num_expr})"], ("auth",)) == []
+    assert _parse_decorator_routes(f"@get({num_expr})", {"get": "GET"}, (), allow_bare=True) == [
+        ("GET", "")
+    ]
+    assert _extract_decorator_auth([f"@auth({num_expr})"], ("auth",), ()) == ["auth"]
 
     py_file = tmp_path / "cls.py"
     py_file.write_text(
@@ -396,6 +397,7 @@ def test_python_ast_parse_sites_handle_recursion_error(tmp_path: Path) -> None:
         _read_static_string_constant(
             tmp_path,
             {"file_path": "consts.py", "name": "BIG", "start_line": 1, "end_line": 1},
+            {},
         )
         is None
     )
