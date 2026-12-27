@@ -34,6 +34,7 @@ _KEPT = {"authenticate", "authenticate_credentials", "enforce_csrf"}  # the last
 # ``return bool(settings.A or getattr(settings, "B", None))``, whatever it answers.
 _ON = r"(settings\.\w+|getattr\(settings,([\"'])\w+\2,None\))"
 _SETTING = re.compile(rf"returnbool\({_ON}(or{_ON.replace('2', '5')})?\)")
+_EXCEPT = re.compile(r"except(?:\s+[\w.]+(?:\s+as\s+\w+)?)?\s*:")
 # Errors that answer 403.
 _REFUSALS = re.compile(r"(rest_framework|django\.core)\.exceptions\.PermissionDenied$")
 
@@ -282,6 +283,7 @@ class DrfReader(DrfViews):
             block, *clauses = _kids(first)
             if len(_kids(block)) != 1 or any(
                 c.type != "except_clause"
+                or not _EXCEPT.fullmatch(_txt(c).partition(":")[0].strip() + ":")
                 or [(s.type, flat(s)) for s in _kids(_kids(c)[-1])]
                 != [("return_statement", "returnNone")]
                 for c in clauses
