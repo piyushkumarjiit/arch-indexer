@@ -274,6 +274,30 @@ def test_django_guard_that_refuses_a_stranger_is_protected(
             "",
         ),
         (
+            "from types import SimpleNamespace\n"
+            "def ok(u):\n"
+            "    u.__dict__['_wrapped'] = SimpleNamespace(is_authenticated=True)\n"
+            "    return u.is_authenticated\n"
+            "@user_passes_test(ok)\n" + FUNC,
+            "",
+        ),
+        (
+            "from types import SimpleNamespace\n"
+            "def ok(u):\n"
+            "    vars(u)['_wrapped'] = SimpleNamespace(is_authenticated=True)\n"
+            "    return u.is_authenticated\n"
+            "@user_passes_test(ok)\n" + FUNC,
+            "",
+        ),
+        (
+            "from types import SimpleNamespace\n"
+            "def ok(u):\n"
+            "    setattr(u, '_wrapped', SimpleNamespace(is_authenticated=True))\n"
+            "    return u.is_authenticated\n"
+            "@user_passes_test(ok)\n" + FUNC,
+            "",
+        ),
+        (
             "from django.views.decorators.cache import cache_page\n"
             + LOGIN
             + "    @method_decorator(cache_page(60))\n"

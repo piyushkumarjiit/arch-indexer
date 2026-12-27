@@ -1402,7 +1402,19 @@ _PY_REDIRECTS = {"redirect", "HttpResponseRedirect"}
 _PY_NO_OPS = {"comment", "pass_statement", "import_statement", "import_from_statement"}
 _PY_UNREADABLE = {"augmented_assignment", "named_expression", "yield", "list_splat"}
 # Calls that may change who the caller is.
-_PY_SIGN_INS = {"login", "login_user", "authenticate", "setdefault", "update"}
+_PY_SIGN_INS = {
+    "login",
+    "login_user",
+    "authenticate",
+    "setdefault",
+    "update",
+    "setattr",
+    "delattr",
+    "__setattr__",
+    "__delattr__",
+    "__setitem__",
+    "__delitem__",
+}
 _PY_LITERALS: dict[str, Any] = {"true": True, "false": False, "none": None}
 
 
@@ -1779,7 +1791,7 @@ class PythonReader(TypeScriptReader):
                     if (key := self._key(left)) is None:
                         raise _Exit("unresolved", UNDEF)
                     base.data[key] = rhs
-                elif base.kind == "id":
+                elif base.kind in {"id", "cmp"}:
                     raise _Exit("unresolved", UNDEF)
             else:
                 raise _Exit("unresolved", UNDEF)
