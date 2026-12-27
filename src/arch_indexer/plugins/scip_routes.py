@@ -134,7 +134,7 @@ def _read_static_string_constant(
                     and isinstance(node.value.value, str)
                 ):
                     return node.value.value
-        except SyntaxError:
+        except (SyntaxError, RecursionError):
             pass
 
     for idx in range(max(0, start - 1), min(len(lines), end + 1)):

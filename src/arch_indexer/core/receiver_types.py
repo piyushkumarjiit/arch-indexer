@@ -377,7 +377,10 @@ def _parse_python_bindings(
             return resolved, override[0]
         return resolved, head_classified
 
-    def walk(node: Node, scope_idx: int) -> None:
+    # An explicit stack, not recursion: one long expression nests thousands of nodes deep.
+    pending: list[tuple[Node, int]] = [(root, 0)]
+    while pending:
+        node, scope_idx = pending.pop()
         line = node.start_point[0] + 1
         if node.type == "import_statement":
             for child in node.named_children:
@@ -496,10 +499,8 @@ def _parse_python_bindings(
                     sb.add(target_scope, name, bound, line)
                     if bound_classified is not None or name in sb.scopes[target_scope].classified:
                         sb.add_classified(target_scope, name, bound_classified, line)
-        for child in node.named_children:
-            walk(child, scope_idx)
-
-    walk(root, 0)
+        for child in reversed(node.named_children):
+            pending.append((child, scope_idx))
     return sb
 
 
@@ -522,7 +523,10 @@ def _parse_ts_bindings(source: bytes, lang: str) -> _ScopeBindings:
             return resolved if resolved and _is_client_factory_callee(resolved) else None
         return None
 
-    def walk(node: Node, scope_idx: int, var_scope_idx: int) -> None:
+    # An explicit stack, not recursion: one long expression nests thousands of nodes deep.
+    pending: list[tuple[Node, int, int]] = [(root, 0, 0)]
+    while pending:
+        node, scope_idx, var_scope_idx = pending.pop()
         line = node.start_point[0] + 1
         if node.type == "import_statement":
             src_n = node.child_by_field_name("source")
@@ -638,10 +642,8 @@ def _parse_ts_bindings(source: bytes, lang: str) -> _ScopeBindings:
                 sb.add(scope_idx, name, None, line)
         elif node.type in _TS_BLOCK_TYPES:
             scope_idx = sb.open_scope(line, node.end_point[0] + 1, scope_idx, "block")
-        for child in node.named_children:
-            walk(child, scope_idx, var_scope_idx)
-
-    walk(root, 0, 0)
+        for child in reversed(node.named_children):
+            pending.append((child, scope_idx, var_scope_idx))
     return sb
 
 

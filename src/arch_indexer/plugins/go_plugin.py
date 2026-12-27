@@ -18,6 +18,7 @@ from arch_indexer.core.ast_roles import (
     RefRole,
     classify_ast_node,
     collect_imported_packages,
+    flat_children,
 )
 from arch_indexer.core.config import (
     DEFAULT_CHUNK_FILES,
@@ -149,16 +150,25 @@ def _eval_go_string_expr(
     if (lit := _unquote_go_string(node, src)) is not None:
         return lit
     if node.type == "binary_expression":
-        op = node.child_by_field_name("operator")
-        if op is None or _get_node_text(op, src).strip() != "+":
-            return None
-        parts = [
-            _eval_go_string_expr(
-                node.child_by_field_name(side), src, module, imports, lookup, local
-            )
-            for side in ("left", "right")
-        ]
-        return None if None in parts else "".join(p for p in parts if p is not None)
+        terms: list[Node | None] = []
+        stack: list[Node | None] = [node]
+        while stack:
+            cur = stack.pop()
+            if cur is not None and cur.type == "binary_expression":
+                op = cur.child_by_field_name("operator")
+                if op is None or _get_node_text(op, src).strip() != "+":
+                    return None
+                stack.append(cur.child_by_field_name("right"))
+                stack.append(cur.child_by_field_name("left"))
+            else:
+                terms.append(cur)
+        parts: list[str] = []
+        for term in terms:
+            val = _eval_go_string_expr(term, src, module, imports, lookup, local)
+            if val is None:
+                return None
+            parts.append(val)
+        return "".join(parts)
     if node.type == "identifier":
         name = _get_node_text(node, src).strip()
         return None if name in local else lookup((module, name))
@@ -620,13 +630,26 @@ def _eval_go_path_template(
     if (lit := _unquote_go_string(node, src)) is not None:
         return (lit,)
     if node.type == "binary_expression":
-        op = node.child_by_field_name("operator")
-        if op is None or _get_node_text(op, src).strip() != "+":
-            return None
+        terms: list[Node | None] = []
+        stack: list[Node | None] = [node]
+        while stack:
+            cur = stack.pop()
+            if cur is not None and cur.type == "binary_expression":
+                op = cur.child_by_field_name("operator")
+                if op is None or _get_node_text(op, src).strip() != "+":
+                    return None
+                stack.append(cur.child_by_field_name("right"))
+                stack.append(cur.child_by_field_name("left"))
+            else:
+                terms.append(cur)
         args = (src, mod, imports, lookup, local, path_params, loop_vars)
-        left = _eval_go_path_template(node.child_by_field_name("left"), *args)
-        right = _eval_go_path_template(node.child_by_field_name("right"), *args)
-        return None if (left is None or right is None) else left + right
+        out: list[str | int] = []
+        for term in terms:
+            part = _eval_go_path_template(term, *args)
+            if part is None:
+                return None
+            out.extend(part)
+        return tuple(out)
     if node.type == "identifier":
         nm = _get_node_text(node, src).strip()
         if nm in loop_vars:
@@ -1917,27 +1940,37 @@ class GoPlugin(LanguagePlugin):
             inits: dict[str, str] = {}
             fwd_calls: list[tuple[str, str, str]] = []
 
-            def walk(
-                node: Node,
-                scope: dict[str, str],
-                ltypes: dict[str, str],
+            def ev(
+                n: Node,
                 src: bytes = src,
                 mod: str = mod,
                 imports: dict[str, str] = imports,
                 names: frozenset[str] = names,
-                parents: dict[str, list[tuple[str, str]]] = parents,
-                factory: dict[str, str] = factory,
-                inits: dict[str, str] = inits,
-                fwd_calls: list[tuple[str, str, str]] = fwd_calls,
-            ) -> None:
-                def ev(n: Node) -> str | None:
-                    return _eval_go_string_expr(n, src, mod, imports, pkg_consts.get, names)
+            ) -> str | None:
+                return _eval_go_string_expr(n, src, mod, imports, pkg_consts.get, names)
 
-                def bind(ident: Node) -> str:
+            def link(
+                child: str,
+                up: str,
+                p: str,
+                parents: dict[str, list[tuple[str, str]]] = parents,
+            ) -> None:
+                if (up, p) not in (lst := parents.setdefault(child, [])):
+                    lst.append((up, p))
+
+            pending: list[tuple[str, Node, dict[str, str], dict[str, str]]] = [
+                ("visit", decl, {}, {})
+            ]
+            while pending:
+                action, node, scope, ltypes = pending.pop()
+
+                def bind(ident: Node, scope: dict[str, str] = scope, src: bytes = src) -> str:
                     key = scope[text(ident, src)] = f"{text(ident, src)}@{ident.start_byte}"
                     return key
 
-                def router_of(n: Node | None) -> str | None:
+                def router_of(
+                    n: Node | None, scope: dict[str, str] = scope, src: bytes = src
+                ) -> str | None:
                     while n is not None and n.type == "call_expression":
                         fn = n.child_by_field_name("function")
                         fld = fn.child_by_field_name("field") if fn is not None else None
@@ -1954,7 +1987,7 @@ class GoPlugin(LanguagePlugin):
                         return None
                     return scope.get(text(n, src), text(n, src))
 
-                def group_prefix(n: Node | None) -> str:
+                def group_prefix(n: Node | None, src: bytes = src) -> str:
                     pfx = ""
                     cur = n
                     while cur is not None and cur.type == "call_expression":
@@ -1967,27 +2000,11 @@ class GoPlugin(LanguagePlugin):
                         cur = fn.child_by_field_name("operand") if fn is not None else None
                     return pfx
 
-                def link(child: str, up: str, p: str) -> None:
-                    if (up, p) not in (lst := parents.setdefault(child, [])):
-                        lst.append((up, p))
-
-                if node.type in _GO_SCOPE_NODES:
-                    scope, ltypes = dict(scope), dict(ltypes)
-                if node.type in ("parameter_declaration", "variadic_parameter_declaration"):
-                    ttxt = _unwrap_type_name(node.child_by_field_name("type"), src)
-                    for c in node.named_children:
-                        if c.type == "identifier":
-                            bind(c)
-                            if ttxt:
-                                ltypes[text(c, src)] = self._resolve_type_fqname(ttxt, mod, imports)
-                    return
-                if node.type in ("short_var_declaration", "var_spec"):
+                if action == "bind_var":
                     is_var = node.type == "var_spec"
                     lhs = node if is_var else node.child_by_field_name("left")
                     rhs = node.child_by_field_name("value" if is_var else "right")
                     values = list(rhs.named_children) if rhs is not None else []
-                    for c in values:
-                        walk(c, scope, ltypes)
                     idents = (
                         [c for c in lhs.named_children if c.type == "identifier"] if lhs else []
                     )
@@ -2012,7 +2029,25 @@ class GoPlugin(LanguagePlugin):
                             ltypes[text(ln, src)] = ret_types.get(t, t)
                             if t in fn_fqs:
                                 inits[key] = t
-                    return
+                    continue
+
+                if node.type in _GO_SCOPE_NODES:
+                    scope, ltypes = dict(scope), dict(ltypes)
+                if node.type in ("parameter_declaration", "variadic_parameter_declaration"):
+                    ttxt = _unwrap_type_name(node.child_by_field_name("type"), src)
+                    for c in node.named_children:
+                        if c.type == "identifier":
+                            scope[text(c, src)] = f"{text(c, src)}@{c.start_byte}"
+                            if ttxt:
+                                ltypes[text(c, src)] = self._resolve_type_fqname(ttxt, mod, imports)
+                    continue
+                if node.type in ("short_var_declaration", "var_spec"):
+                    is_var = node.type == "var_spec"
+                    rhs = node.child_by_field_name("value" if is_var else "right")
+                    values = list(rhs.named_children) if rhs is not None else []
+                    pending.append(("bind_var", node, scope, ltypes))
+                    pending.extend(("visit", c, scope, ltypes) for c in reversed(values))
+                    continue
                 if node.type == "call_expression":
                     fn_node = node.child_by_field_name("function")
                     recv, _, mname = text(fn_node, src).rpartition(".")
@@ -2035,8 +2070,8 @@ class GoPlugin(LanguagePlugin):
                         ]
                         if pids:
                             link(f"{text(pids[0], src)}@{pids[0].start_byte}", up, sub_p)
-                        walk(args[-1], scope, ltypes)
-                        return
+                        pending.append(("visit", args[-1], scope, ltypes))
+                        continue
                     pair = (0, 1) if mname == "Mount" else None
                     pair = pair or wrappers.get(callee(node, src, mod, imports, ltypes) or "")
                     if pair and max(pair) < len(args) and (p := ev(args[pair[0]])) is not None:
@@ -2055,10 +2090,7 @@ class GoPlugin(LanguagePlugin):
                         for pidx in router_params[target]:
                             if pidx < len(args) and (arg_r := router_of(args[pidx])) is not None:
                                 fwd_calls.append((arg_r, group_prefix(args[pidx]), target))
-                for c in node.named_children:
-                    walk(c, scope, ltypes)
-
-            walk(decl, {}, {})
+                pending.extend(("visit", c, scope, ltypes) for c in reversed(node.named_children))
 
             def full(
                 key: str, seen: frozenset[str], parents: dict[str, list[tuple[str, str]]] = parents
@@ -2296,14 +2328,18 @@ class GoPlugin(LanguagePlugin):
                 ca = ca[1:]
             return pfxs, mws + tuple(m for m in _middleware_names(ca, src) if m not in mws)
 
-        def walk(
-            node: Node,
-            ar: dict[str, Any],
-            lv: dict[str, int],
-            ha: dict[str, int],
-            cond: tuple[int, bool] | None,
-            vp: int | None,
-        ) -> None:
+        pending: list[
+            tuple[
+                Node,
+                dict[str, Any],
+                dict[str, int],
+                dict[str, int],
+                tuple[int, bool] | None,
+                int | None,
+            ]
+        ] = [(body, {r_name: ((), ())}, {}, dict(op), None, None)]
+        while pending:
+            node, ar, lv, ha, cond, vp = pending.pop()
             if node.type in _GO_SCOPE_NODES:
                 ar, lv, ha = dict(ar), dict(lv), dict(ha)
             if node.type == "short_var_declaration":
@@ -2319,7 +2355,7 @@ class GoPlugin(LanguagePlugin):
                             ar[k] = ch
                         elif (hp := _wrapped_param(rn, src, ha)) is not None:
                             ha[k] = hp
-                return
+                continue
             if node.type == "for_statement":
                 rc = next((c for c in node.named_children if c.type == "range_clause"), None)
                 if rc and (fb := node.child_by_field_name("body")):
@@ -2334,15 +2370,15 @@ class GoPlugin(LanguagePlugin):
                         and pids
                         and (vn := _get_node_text(pids[-1], src).strip()) not in ("", "_")
                     ):
-                        walk(fb, ar, {**lv, vn: pp[rnm][0]}, ha, cond, pp[rnm][0])
-                        return
+                        pending.append((fb, ar, {**lv, vn: pp[rnm][0]}, ha, cond, pp[rnm][0]))
+                        continue
             if node.type == "if_statement" and cond is None:
                 bc = _extract_bool_cond(node.child_by_field_name("condition"), src, bp)
                 if bc is not None and (cq := node.child_by_field_name("consequence")):
-                    walk(cq, ar, lv, ha, bc, vp)
                     if alt := node.child_by_field_name("alternative"):
-                        walk(alt, ar, lv, ha, (bc[0], not bc[1]), vp)
-                    return
+                        pending.append((alt, ar, lv, ha, (bc[0], not bc[1]), vp))
+                    pending.append((cq, ar, lv, ha, bc, vp))
+                    continue
             if node.type == "call_expression" and (fn := node.child_by_field_name("function")):
                 ft = re.sub(r"\s+", "", _get_node_text(fn, src))
                 recv, _, mn = ft.rpartition(".")
@@ -2371,8 +2407,8 @@ class GoPlugin(LanguagePlugin):
                             if s.type == "identifier" and (sn := _get_node_text(s, src).strip()):
                                 sar[sn] = ((*bpfxs, spfx) if spfx else bpfxs, bmws)
                     if lb := ca[-1].child_by_field_name("body"):
-                        walk(lb, sar, lv, ha, cond, vp)
-                    return
+                        pending.append((lb, sar, lv, ha, cond, vp))
+                    continue
                 cfq = f"{mod}.{ft}" if (mod and "." not in ft) else ft
                 if (
                     (sh := helpers.get(cfq))
@@ -2395,8 +2431,11 @@ class GoPlugin(LanguagePlugin):
                                 nc = (bp[bt], w)
                             else:
                                 continue
-                        mpfxs = [_subst_tmpl(pt, ca, lambda n: ev(n, lv)) for pt in se.prefix_tmpls]
-                        mp = _subst_tmpl(se.path_tmpl, ca, lambda n: ev(n, lv))
+                        mpfxs = [
+                            _subst_tmpl(pt, ca, lambda n, lv=lv: ev(n, lv))
+                            for pt in se.prefix_tmpls
+                        ]
+                        mp = _subst_tmpl(se.path_tmpl, ca, lambda n, lv=lv: ev(n, lv))
                         if mp is None or any(x is None for x in mpfxs):
                             continue
                         fpfxs = cpfxs + tuple(x for x in mpfxs if x is not None)
@@ -2422,7 +2461,7 @@ class GoPlugin(LanguagePlugin):
                             )
                         )
                     commit(start, node)
-                    return
+                    continue
                 if op_ch is not None and ca:
                     bpfxs, bmws = op_ch
                     kind = (
@@ -2460,10 +2499,7 @@ class GoPlugin(LanguagePlugin):
                             )
                         )
                         commit(len(entries) - 1, node)
-            for c in node.named_children:
-                walk(c, ar, lv, ha, cond, vp)
-
-        walk(body, {r_name: ((), ())}, {}, dict(op), None, None)
+            pending.extend((c, ar, lv, ha, cond, vp) for c in reversed(node.named_children))
         return entries, suppressed
 
     def _collect_import_bindings(
@@ -3452,7 +3488,7 @@ class GoPlugin(LanguagePlugin):
                             add_ep=add_ep,
                         )
 
-            for child in node.named_children:
+            for child in flat_children(node):
                 if child.type in ("function_declaration", "method_declaration"):
                     fn_name_node = child.child_by_field_name("name")
                     fn_name = (

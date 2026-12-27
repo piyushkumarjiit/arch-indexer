@@ -198,7 +198,9 @@ def _extract_object_literal_methods_from_tree(
     """Extract object-literal method definitions from a parsed JS/TS AST."""
     methods: list[_ObjMethod] = []
 
-    def visit(node: Node) -> None:
+    pending: list[Node] = [root]
+    while pending:
+        node = pending.pop()
         obj_name: str | None = None
         val_node: Node | None = None
         if node.type == "variable_declarator":
@@ -243,10 +245,7 @@ def _extract_object_literal_methods_from_tree(
                         )
                     )
 
-        for child in node.children:
-            visit(child)
-
-    visit(root)
+        pending.extend(reversed(node.children))
     return methods
 
 
