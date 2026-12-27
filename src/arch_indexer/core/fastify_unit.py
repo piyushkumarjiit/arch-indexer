@@ -48,7 +48,6 @@ _ACTS |= {"return_statement", "throw_statement", "yield_expression", "spread_ele
 _CLIENTS = {"knex.default", "knex.knex"}
 _VALUES = {"null", "undefined", "string", "number", "true", "false"}
 _LOADS = {"require", "import"}
-_SPEC = re.compile(rb"(\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)?['\"]([^'\"\s]+)['\"]")
 _LOADERS = {"import_statement", "variable_declarator"}
 _IMPORTS = {"import_clause", "import_specifier", "export_specifier", "namespace_import"}
 _FROM = {"import_statement", "export_statement", "import_require_clause"}
@@ -76,22 +75,11 @@ _LITERAL = {"arguments", "object", "pair", "array", "property_identifier", "comm
 _LITERAL |= {"string", "string_fragment", "escape_sequence", "template_string"}
 _LITERAL |= {"number", "true", "false", "null"}
 _IMPORT = re.compile(rb"['\"]fastify['\"]")
-# A path written with an escape or as a template: which file it loads is not read.
-_ODD_PATH = re.compile(
-    rb"\b(?:from|import\s*\(?|require\s*\()\s*['\"][^'\"\n]*\\"
-    rb"|\b(?:import|require)\s*\(\s*`[^`$]*`"
-)
-# Another way to a file than a path that is read: a worked out one, or the module object.
-_ODD_LOAD = re.compile(
-    rb"\b(?:require\b|import\s*\()(?!\s*\(?\s*(['\"])[^'\"\n]*\1\s*\))"
-    rb"|\bmodule\b(?!\.exports\b)|\b(?:mainModule|getBuiltinModule|eval|Function|constructor|arguments)\b"
-    rb"|\\u|\b(?:process|global|globalThis)\b(?!\.\w)|\.\s*process\b|\bthis\b(?!\.\w)"
-)
 _WHOLE = {"process", "global", "globalThis"}  # these lead to the module object
 _BUILT_IN = {"mainModule", "getBuiltinModule"}
-_SETS_UP = re.compile(rb"\.(?:addHook|register|decorate)\s*\(")
+_SETS_UP = re.compile(rb"\b(?:addHook|register|decorate)\b")
 # Words with no recognised use: options that change a request, or where its token is read.
-_NEVER = rb"\b(?:extractToken|serializers|formatters|mixin|require\.cache|__esModule)\b"
+_NEVER = rb"\b(?:extractToken|serializers|formatters|mixin|__esModule)\b"
 _WORDS = re.compile(rb"\b(?:addHook|jwtVerify)\b|" + _NEVER)
 
 
@@ -131,7 +119,7 @@ def odd_load(n: Node) -> bool:
     if n.type == "string":
         by = up.parent if up and up.type == "arguments" else up
         loaded = by is not None and (by.type in _FROM or _txt(_f(by, "function")) in _LOADS)
-        return loaded and name in {"module", "node:module"}
+        return loaded and (name in {"module", "node:module"} or text(n) is None)
     if n.type == "this":  # in a plain function it may be the global object
         plain_fn = "function" in around(n, _FN - {"arrow_function"}).type
         return plain_fn and up.type not in {"member_expression", "required_parameter"}
@@ -147,7 +135,8 @@ def odd_load(n: Node) -> bool:
     if n.type in _NAMED and name == "arguments":  # those of the file hold ``require``
         return around(n, _FN - {"arrow_function"}).type not in _FN
     if up.type == "call_expression" and _f(up, "function") == n and name in _LOADS:
-        return text((args(up) or [n])[0]) is None
+        path = _kids(_f(up, "arguments"))  # one plain string and nothing around it
+        return len(path) != 1 or text(path[0]) is None
     if n.type == "property_identifier" or name not in {"require", "module"}:
         return name in _BUILT_IN
     main_check = (
@@ -393,13 +382,11 @@ class FastifyUnit:
     named: set[tuple[str, int]] = field(default_factory=set)  # names read as a plugin or helper
     checked: dict[Scope, bool] = field(default_factory=dict)
     mentions: dict[str, list[tuple[str, Node]]] | None = None  # of each file, by the others
+    paths: dict[str, set[tuple[bool, str]]] = field(default_factory=dict)  # in each file
 
     def read(self) -> None:
         for rel in self.files:
-            src = self.text(rel)
-            if _ODD_PATH.search(src):
-                raise Unrecognised(f"import path in {rel}")
-            if _ODD_LOAD.search(src) and any(map(odd_load, _walk(self.root(rel)))):
+            if any(map(odd_load, _walk(self.root(rel)))):
                 raise Unrecognised(f"a file loaded in {rel}")
         self.all_mentions()
         for rel in self.files:
@@ -626,8 +613,7 @@ class FastifyUnit:
         )
         path = re.compile(rf"(?:^|/){name}(?:/index)?(?:\.\w+)?/?$" + folder)
         found = set()
-        for loads, raw in _SPEC.findall(self.text(f)):
-            spec = raw.decode(errors="replace")
+        for loads, spec in self.paths.get(f, ()):
             if path.search(spec):
                 found.add(spec)
             elif loads and spec[0] != ".":  # a library, or a name the project maps to a file
@@ -712,6 +698,8 @@ class FastifyUnit:
                 by, spec = s.parent, _txt(s)
                 called = _f(by.parent, "function") if by.type == "arguments" else None
                 load = by.type in _FROM or _txt(called) in _LOADS
+                if spec and (load or not re.search(r"\s", spec)):
+                    self.paths.setdefault(f, set()).add((load, spec))
                 typed = by.type in _FROM and any(c.type == "type" for c in by.children)
                 if typed or not (load or re.search(r"^\.+\w|/.*\w", spec)):
                     continue  # ``import type``, or no path

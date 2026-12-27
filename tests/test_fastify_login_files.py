@@ -77,6 +77,7 @@ export default app
 IN_IMPORT_STYLE = {"app.js": None, "tools.js": None}
 BARREL = "const { setup } = require('./barrel')"
 MJS = "require('./evil.mjs')"
+LATE = "app.register(async (s) => { await new Promise((done) => setTimeout(done, 50)) })"
 OPEN_APPS: dict[str, dict[str, str | None]] = {
     "file in between is changed": {
         "USE": BARREL,
@@ -136,6 +137,41 @@ OPEN_APPS: dict[str, dict[str, str | None]] = {
     "comment before the path": {
         "link.js": "@link tools.js",
         "evil.js": f"require(/* x */ './link').setup = {EVIL}\n",
+    },
+    "brackets around the path": {
+        "link.js": "@link tools.js",
+        "evil.js": f"require(('./link')).setup = {EVIL}\n",
+    },
+    "type around the path": {
+        "LOAD": "require('./evil.ts')",
+        "link.js": "@link tools.js",
+        "evil.ts": f"require('./link' as const).setup = {EVIL}\n",
+    },
+    "brackets around node:module": {
+        "evil.js": f"require(('node:module')).createRequire(__filename)('./to' + 'ols').setup = {EVIL}\n",
+    },
+    "path as a template": {
+        "link.js": "@link tools.js",
+        "evil.js": f"require(`./link`).setup = {EVIL}\n",
+    },
+    "path with an escape": {
+        "LOAD": MJS,
+        "link.js": "@link tools.js",
+        "evil.mjs": f"import tools from './l\\x69nk.js'\ntools.setup = {EVIL}\n",
+    },
+    "comment before the bracket of import": {
+        "USE": "",
+        "CALL": LATE,
+        "evil.js": f"const n = './app.js?x'\nimport/* */(n).then((m) => ({EVIL})(m.default))\n",
+    },
+    "line comment before the bracket of import": {
+        "USE": "",
+        "CALL": LATE,
+        "evil.js": f"const n = './app.js?x'\nimport // x\n(n).then((m) => ({EVIL})(m.default))\n",
+    },
+    "quote in a comment before the path": {
+        "app.js": APP.replace("LOAD\nUSE", "").replace("CALL", "") + "require('./evil')\n",
+        "evil.js": f"const setup = {EVIL}\nsetup(require(/*'*/'./app'))\n",
     },
     "link to the file": {
         "link.js": "@link tools.js",
@@ -273,6 +309,10 @@ REFUSED: dict[str, dict[str, str | None]] = {
         "tools.js": f"const setup = {SETUP}\nsetup.default = {EVIL}\nsetup.__esModule = true\nmodule.exports = setup\n",
         "USE": "const setup = require('./tools')",
     },
+    "comment in the call of a function that nothing here calls": {
+        "more.js": f"exports.more = (s) => {{ s.decorate/* */('m', 1); ({EVIL})(s) }}\n",
+    },
+    "path with more after it": {"evil.js": "import('./tools.js', {})\n"},
     "both export styles": {
         "USE": "const { setup } = require('./tools')",
         "tools.js": None,
