@@ -73,6 +73,15 @@ _RULE_NAMES = HOOKS | RULES | {"has_permission", "authenticate", "authenticated_
 # What ``find`` looks up in DRF's own classes.
 _FOUND = {*_CHOOSERS, *RULES, "has_permission", "authenticate"}
 MUTATORS = r"(append|extend|insert|remove|pop|popitem|clear|sort|reverse|update|setdefault|__\w+__)"
+# The one thing a ``dispatch()`` may do between DRF's answer and returning it.
+_DEBUG = r"ifsettings\.DEBUG:fromdjango\.dbimportconnectionprint\(f\"[^\"{]*(?:{(?:request\.method"
+_DEBUG += r"|request\.get_full_path\(\)|len\(connection\.queries\))}[^\"{]*)*\"\)"
+_TRY = "try_statement"
+# What a line that logs an error, or the data of an error answer, may be made of.
+_LOGS = {"call", "argument_list", "keyword_argument", "attribute", "identifier", "dictionary"}
+_LOGS |= {"pair", "string", "string_start", "string_content", "string_end", "escape_sequence"}
+_LOGS |= {"expression_statement", "parenthesized_expression", "conditional_expression", "integer"}
+_LOGS |= {"true", "false", "none", "comment"}
 # Refusals of DRF that come after the permission check, so never from it.
 _LATE_ERRORS = {"rest_framework.exceptions.Throttled", "rest_framework.exceptions.ValidationError"}
 # Library exception handlers whose source was read: they keep the status of the refusal.
@@ -163,10 +172,44 @@ def _reaches(n: Node, name: str) -> bool:
         given = [_txt(_f(a, "name")) for a in _kids(_f(call, "arguments"))]  # "" for ``**other``
         update = re.fullmatch(r"(\w+)\.__dict__\.update", flat(_f(call, "function")))
         return not update or name in {*given, update[1]} or "" in given
+    if word == "vars" and up.parent and up.parent.type == "comparison_operator":
+        # ``if name in vars(cls):`` only looks: nobody else gets the names.
+        kinds = [c.type for c in up.parent.children][1:]
+        looks = kinds in (["in", "call"], ["not in", "call"]) and up == up.parent.children[-1]
+        return not looks or not re.fullmatch(r"vars\(\w+\)", flat(up))
     part, fn = n, n.parent
     while fn and fn.type != "function_definition":
         part, fn = fn, fn.parent
     return word != "locals" or fn is None or part != _f(fn, "body")
+
+
+def _names_module(n: Node, last: str) -> bool:
+    """Whether ``n`` may stand for a module called ``last``, not just import from it."""
+    up, part = n.parent, n
+    if n.type == "string":
+        return _txt(n).strip("\"'").rpartition(".")[2] == last
+    if n.type != "identifier" or _txt(n) != last or up is None:
+        return False
+    while up.parent and up.type in {"dotted_name", "aliased_import", "relative_import"}:
+        part, up = up, up.parent
+    if up.type.startswith("import_"):
+        return _f(up, "module_name") != part
+    return _f(up, "attribute") == n or not _is_local(n)
+
+
+def _logs(line: Node, names: list[str]) -> bool:
+    """Whether ``line`` only calls something, and gives it none of ``names``."""
+    parts = list(_walk(line))
+    return {n.type for n in parts} <= _LOGS and not {_txt(n) for n in parts} & {"super", *names}
+
+
+def _returns(block: list[Node], call: str) -> bool:
+    """Whether the statements are just ``return call``, or ``x = call`` and ``return x``."""
+    lines, x = [flat(n) for n in block], _txt(block[-1])[6:].strip()
+    known = lines == ["return" + call] or (
+        x.isidentifier() and lines == [f"{x}={call}", "return" + x]
+    )
+    return known and block[-1].type == "return_statement"
 
 
 def _gets(n: Node) -> str:
@@ -293,6 +336,7 @@ class DrfViews(PythonReader):
         self.usable: dict[Cls, bool] = {}
         self.texts: dict[str, bytes] = {}  # every module of the project
         self.soles: dict[Cls, bool] = {}
+        self.objects: dict[str, bool] = {}  # modules that code names as an object
         self.kin: set[str] = set()  # names of views, permissions, authenticators and their lists
         self.lists: set[str] = set()  # those of ``kin`` that are no classes
         self.theirs: set[str] = set()  # names of Django REST itself, and of its modules
@@ -702,13 +746,28 @@ class DrfViews(PythonReader):
                 return i, c, None
         return None
 
-    def fixed(self, name: str, fp: str, bound: int) -> bool:
+    def imports(self, fp: str, name: str, module: str) -> bool:
+        """Whether ``name`` in module ``fp`` is that of a library, whatever other modules do.
+
+        They may set a ``name`` on objects of their own if none of them ever names this module.
+        """
+        last, tops = fp.rpartition(".")[2], [flat(n) for n in _kids(self.trees[fp])]
+        if name in self.attrs and fp not in self.objects:
+            near = [m for m, raw in self.texts.items() if last.encode() in raw]
+            nodes = (n for m in near for n in _walk(self.trees[m]))
+            self.objects[fp] = any(_names_module(n, last) for n in nodes)
+        direct = any(
+            re.match(rf"from{re.escape(module)}import\(?(\w+,)*{name}\b(?!as)", t) for t in tops
+        )
+        return direct and not self.objects.get(fp) and self.fixed(name, fp, 1, True)
+
+    def fixed(self, name: str, fp: str, bound: int, alone: bool = False) -> bool:
         """Whether module ``fp`` binds ``name`` just ``bound`` times, at its top, and else reads it.
 
         A builtin has none, an import or a ``def`` one. Any use that is not known to read is a no.
         """
         root, tree, found = name.split(".")[0], self.trees[fp], 0
-        if root in self.attrs:
+        if root in self.attrs and not alone:
             return False
         for n in _walk(tree):
             if n.type == "wildcard_import" or _reaches(n, root):
@@ -733,8 +792,12 @@ class DrfViews(PythonReader):
                 whose = up.parent if up.type == "argument_list" else None
                 reads = up.type in {"call", "attribute", "except_clause", "raise_statement", "type"}
                 reads = reads or up.type == "decorator"
+                reads = reads or (up.type == "keyword_argument" and _f(up, "name") == n)
                 if whose and whose.type == "call":
-                    reads = _txt(_f(whose, "function")) == "isinstance"
+                    asks = _txt(_f(whose, "function"))
+                    reads = asks == "isinstance" or (
+                        asks == "getattr" != name and self.fixed("getattr", fp, 0)
+                    )
                 if not (reads or (whose and whose.type == "class_definition")):
                     return False
                 hits = 0
@@ -783,7 +846,75 @@ class DrfViews(PythonReader):
             code = code or (name in _PLAIN and kind.endswith("_definition"))
             if code or (node and name in HELPERS and not self.library(node, cls[0])):
                 return True
-        return any(self.own(cls, name) for name in HOOKS - {"get_permissions"})
+        return not all(self._hands_over(cls, name) for name in HOOKS)
+
+    def _hands_over(self, cls: Cls, name: str) -> bool:
+        """Whether a hook is absent, or has one of the shapes that keep DRF's check and refusal.
+
+        ``initial()`` and ``check_permissions()`` call DRF first: a refusal ends them there.
+        ``dispatch()`` and ``handle_exception()`` are one ``try`` that returns DRF's own answer.
+        """
+        node, fp = self.own(cls, name), cls[0]
+        if node is None or name == "get_permissions":
+            return True  # the reader runs the latter
+        names = [_txt(p) for p in _kids(_f(node, "parameters"))]
+        plain = all(re.fullmatch(r"\*{0,2}\w+", p) for p in names) and names[:1] == ["self"]
+        lazy = any(n.type == "yield" for n in _walk(node))  # the call would run nothing
+        if lazy or not plain or not _txt(node).startswith("def "):
+            return False
+        body = _kids(_f(node, "body"))
+        words = (_kids(body[0]) or [node])[0]
+        if words.type == "string" and all(c.type != "interpolation" for c in _kids(words)):
+            body = body[1:] or body
+        call = f"super().{name}({','.join(names[1:])})"
+        if name in {"initial", "check_permissions"}:
+            return flat(body[0]) == call and self.fixed("super", fp, 0)
+        if name not in {"dispatch", "handle_exception"} or [n.type for n in body] != [_TRY]:
+            return False
+        block, *clauses = _kids(body[0])
+        does = _kids(block)
+        if len(does) == 3 and name == "dispatch" and re.fullmatch(_DEBUG, flat(does[1])):
+            django = self.imports(fp, "settings", "django.conf")
+            if django and self._builtins(fp, "print", "len"):
+                del does[1]
+        fine = _returns(does, call) and self._builtins(fp, "super")
+        return fine and all(self._only_errors(c, name, fp, names) for c in clauses)
+
+    def _builtins(self, fp: str, *names: str) -> bool:
+        return all(self.fixed(n, fp, 0) for n in names)
+
+    def _only_errors(self, clause: Node, hook: str, fp: str, names: list[str]) -> bool:
+        """Whether an ``except`` does nothing but ask DRF again, or log its error and answer one."""
+        caught = re.fullmatch(
+            r"except\s+[\w.]+\s+as\s+(\w+)\s*:", _txt(clause).split("\n")[0].strip()
+        )
+        if clause.type != "except_clause" or not caught:
+            return False
+        does = _kids(_kids(clause)[-1])
+        if hook == "dispatch":
+            return _returns(does, f"self.handle_exception({caught[1]})")
+        known = self.imports(fp, "Response", "rest_framework.response")
+        known = known and self.imports(fp, "status", "rest_framework")
+        return known and self._answers(does, caught[1], names)
+
+    def _answers(self, does: list[Node], error: str, names: list[str]) -> bool:
+        """Whether the statements log ``error`` and end in an error answer of their own."""
+        for n in does:
+            value = (_kids(n) or [n])[0]
+            given = [flat(a) for a in _kids(_f(value, "arguments"))]
+            if n.type == "if_statement":
+                asks = re.fullmatch(rf"isinstance\({error},[\w.]+\)", flat(_f(n, "condition")))
+                fine = bool(asks) and not _f(n, "alternative")
+                fine = fine and self._answers(_kids(_f(n, "consequence")), error, names)
+            elif n.type == "return_statement":
+                fine = flat(_f(value, "function")) == "Response" and _logs(value, names)
+                codes = [re.fullmatch(r"status=status\.(HTTP_[45]\w+)", a) for a in given]
+                fine = fine and any(c and c[1] not in self.attrs for c in codes)
+            else:
+                fine = n.type == "expression_statement" and _logs(n, names)
+            if not fine and flat(n) != "raise":
+                return False
+        return does[-1].type in {"return_statement", "raise_statement"}
 
     def library(self, node: Node, fp: str) -> bool:
         """Whether ``node`` is a class of a library, or a list of them."""
