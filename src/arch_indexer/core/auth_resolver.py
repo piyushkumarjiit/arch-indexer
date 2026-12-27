@@ -76,6 +76,15 @@ CLASS_A_LIBRARIES: dict[str, tuple[str, Any] | None] = {
     "hono/jwk": ("allow_anon", True),
     "flask_httpauth": ("optional", True),
 }
+# Python library decorators that refuse every anonymous caller, by import name.
+LIBRARY_LOGINS = {
+    "django.contrib.auth.decorators.login_required",
+    "flask_login.login_required",
+    "flask_login.utils.login_required",
+    "flask_security.login_required",
+    "flask_security.decorators.login_required",
+    "quart_auth.login_required",
+}
 # Other passport strategies start a login (OAuth) or check the request body (local).
 _TOKEN_STRATEGIES = {"jwt", "bearer", "basic"}
 # Library middleware that never decides on login.
@@ -1485,6 +1494,8 @@ class PythonReader(TypeScriptReader):
                 got = self.invoke(got, args)
             got = self.invoke(self.invoke(got, [Val("next")]), [])
             return self.refuse(got.data) if got.kind == "resp" else "stopped_non_auth"
+        except RecursionError:  # an expression nested too deep to follow
+            return "unresolved"
         except _Exit as left:
             how, val = left.args
             if how == "handler":

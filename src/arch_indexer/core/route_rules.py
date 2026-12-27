@@ -25,6 +25,7 @@ import tree_sitter_typescript as tstypescript
 from tree_sitter import Language, Node, Parser
 
 from arch_indexer.core.ast_roles import _get_language
+from arch_indexer.core.auth_resolver import LIBRARY_LOGINS
 from arch_indexer.core.auth_status import (
     AUTH_REASON_UNRESOLVED_GUARD,
     AUTH_STATUS_NOT_DETERMINED,
@@ -1019,6 +1020,49 @@ def _extract_decorator_auth(
     return list(dict.fromkeys(found))
 
 
+@lru_cache(maxsize=256)
+def _library_login(dec: str, source: bytes) -> bool:
+    """Whether ``dec`` is a ``login_required`` that the file surely imports from a library."""
+    name = re.sub(r"\s+", "", dec.lstrip("@ ")).split("(", 1)[0]
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    head = name.split(".", 1)[0]
+    bound: list[str] = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom):
+            where = "." * n.level + (n.module or "")
+            bound += [f"{where}.{a.name}" for a in n.names if head == (a.asname or a.name)]
+            bound += ["*" for a in n.names if a.name == "*"]
+        elif isinstance(n, ast.Import):
+            for a in n.names:
+                if head == (a.asname or a.name.split(".", 1)[0]):
+                    bound.append(a.name if a.asname else head)
+        elif isinstance(n, ast.Name):
+            bound += ["*"] if n.id == head and not isinstance(n.ctx, ast.Load) else []
+        elif isinstance(n, ast.Attribute) and not isinstance(n.ctx, ast.Load):
+            cur = n.value
+            while isinstance(cur, ast.Attribute):
+                cur = cur.value
+            if isinstance(cur, ast.Name) and cur.id == head:
+                bound.append("*")
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
+            if n.func.id in ("globals", "locals", "exec") or (
+                n.func.id == "setattr"
+                and n.args
+                and isinstance(n.args[0], ast.Name)
+                and n.args[0].id == head
+            ):
+                bound.append("*")
+        elif not isinstance(n, ast.alias) and head in (
+            getattr(n, "name", None),
+            getattr(n, "arg", None),
+        ):
+            bound.append("*")
+    return len(bound) == 1 and bound[0] + name[len(head) :] in LIBRARY_LOGINS
+
+
 def _extract_class_auth_map(
     controllers: Mapping[str, str],
     pack: RoutePack,
@@ -1935,8 +1979,8 @@ def _extract_fluent_routes_from_bytes(
         hfq = file_symbols.get(hn) if hn else None
         decs = [c for c in node.named_children if c.type == "decorator"]
         dec_texts = [_ts_text(d, source_bytes) for d in decs]
-        base_auth = _extract_decorator_auth(dec_texts, pack.auth_decorators, ())
-        for d in decs:
+        logins = [bool(re.match(r"@\s*([\w.]+\.)?login_required\b", t)) for t in dec_texts]
+        for i, d in enumerate(decs):
             d_expr = d.named_children[0] if d.named_children else None
             if d_expr is None or d_expr.type != "call":
                 continue
@@ -1965,6 +2009,13 @@ def _extract_fluent_routes_from_bytes(
                 if spec == "ANY" and methods_kw is not None
                 else [spec]
             ) or [spec]
+            # ``login_required`` counts only from a library, and only below the route.
+            below = [
+                t
+                for j, t in enumerate(dec_texts)
+                if not logins[j] or (j > i and _library_login(t, source_bytes))
+            ]
+            base_auth = _extract_decorator_auth(below, pack.auth_decorators, ())
             dec_auth = _extract_decorator_auth([_ts_text(d, source_bytes)], (), pack.auth_kwargs)
             full_p = _join_route_path(builder_vars[rname], sub_p)
             dest = var_routes.setdefault(rname, [])
