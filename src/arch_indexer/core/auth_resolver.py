@@ -1597,9 +1597,9 @@ class PythonReader(TypeScriptReader):
 
     def run(self, fn_data: Any, args: list[Val], promote: bool = False) -> Val:
         fn, scope, fp = fn_data
-        if (
-            self._no_async and any(c.type == "async" for c in fn.children)
-        ) or any(n.type == "yield" for n in _walk(_f(fn, "body"))):
+        if (self._no_async and any(c.type == "async" for c in fn.children)) or any(
+            n.type == "yield" for n in _walk(_f(fn, "body"))
+        ):
             raise _Exit("unresolved", UNDEF)
         kw = args.pop().data if args and args[-1].kind == "kw" else {}
         saved = (self.env, self.fn_scope, self.fp)
