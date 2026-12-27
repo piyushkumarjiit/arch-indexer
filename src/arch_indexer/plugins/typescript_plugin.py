@@ -49,6 +49,7 @@ from arch_indexer.core.config import (
     get_cache_dir,
     get_node_heap_mb,
 )
+from arch_indexer.core.fastify_files import ProjectFiles
 from arch_indexer.core.fastify_login import FastifyLogin
 from arch_indexer.core.fastify_unit import FastifyUnit
 from arch_indexer.core.js_url import _is_valid_http_url_or_route
@@ -5728,7 +5729,14 @@ class TypeScriptPlugin(LanguagePlugin):
                 if (include_tests or not is_test_path_for_entrypoints(rel))
                 and not is_excluded_by_scope(rel, scope_options)
             ]
-            fastify = FastifyLogin(FastifyUnit(guard_names, _load, texts.__getitem__, shipped))
+            target = ProjectFiles(
+                repo_root,
+                known_files,
+                lambda spec, cur: _resolve_ts_import(spec, cur, known_files, ts_resolver),
+            )
+            fastify = FastifyLogin(
+                FastifyUnit(guard_names, _load, texts.__getitem__, shipped, target)
+            )
             for ep in entrypoints:
                 if (at := ep.pop("_fastify_at", None)) is not None and (
                     hooks := fastify.login(ep["file_path"], at)

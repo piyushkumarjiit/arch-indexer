@@ -51,7 +51,7 @@ _LOADS = {"require", "import"}
 _SPEC = re.compile(rb"(\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)?['\"]([^'\"\s]+)['\"]")
 _LOADERS = {"import_statement", "variable_declarator"}
 _IMPORTS = {"import_clause", "import_specifier", "export_specifier", "namespace_import"}
-_FROM = {"import_statement", "export_statement"}
+_FROM = {"import_statement", "export_statement", "import_require_clause"}
 _OTHER_IMPORTS = {"import_require_clause", "export_statement"}
 _TYPES = {"type_query", "nested_type_identifier"}
 LEVELS = {"trace", "debug", "info", "warn", "error", "fatal"}
@@ -69,7 +69,7 @@ _READS = _FN | _IMPORTS | _WRAPPERS | _ACTS - {"update_expression"}
 _READS |= {"arguments", "array", "pair", "object", "member_expression", "variable_declarator"}
 _READS |= {"export_statement", "expression_statement"}
 _READS |= {"assignment_expression", "type_query", "binary_expression", "if_statement"}
-_WORD = {"identifier", "property_identifier", "string"}
+_WORD = _BOUND | {"property_identifier", "string"}
 _KEYS = {"property_identifier", "string", "shorthand_property_identifier"}
 # Fixed text: no name, no ``this``, nothing worked out.
 _LITERAL = {"arguments", "object", "pair", "array", "property_identifier", "comment"}
@@ -84,11 +84,14 @@ _ODD_PATH = re.compile(
 # Another way to a file than a path that is read: a worked out one, or the module object.
 _ODD_LOAD = re.compile(
     rb"\b(?:require\b|import\s*\()(?!\s*\(?\s*(['\"])[^'\"\n]*\1\s*\))"
-    rb"|\bmodule\b(?!\.exports\b)|\b(?:mainModule|getBuiltinModule)\b"
+    rb"|\bmodule\b(?!\.exports\b)|\b(?:mainModule|getBuiltinModule|eval|Function|constructor|arguments)\b"
+    rb"|\\u|\b(?:process|global|globalThis)\b(?!\.\w)|\.\s*process\b|\bthis\b(?!\.\w)"
 )
+_WHOLE = {"process", "global", "globalThis"}  # these lead to the module object
+_BUILT_IN = {"mainModule", "getBuiltinModule"}
 _SETS_UP = re.compile(rb"\.(?:addHook|register|decorate)\s*\(")
 # Words with no recognised use: options that change a request, or where its token is read.
-_NEVER = rb"\b(?:extractToken|serializers|formatters|mixin|require\.cache)\b"
+_NEVER = rb"\b(?:extractToken|serializers|formatters|mixin|require\.cache|__esModule)\b"
 _WORDS = re.compile(rb"\b(?:addHook|jwtVerify)\b|" + _NEVER)
 
 
@@ -129,12 +132,24 @@ def odd_load(n: Node) -> bool:
         by = up.parent if up and up.type == "arguments" else up
         loaded = by is not None and (by.type in _FROM or _txt(_f(by, "function")) in _LOADS)
         return loaded and name in {"module", "node:module"}
+    if n.type == "this":  # in a plain function it may be the global object
+        plain_fn = "function" in around(n, _FN - {"arrow_function"}).type
+        return plain_fn and up.type not in {"member_expression", "required_parameter"}
     if n.type not in _NAMED | {"import", "property_identifier"} or up is None:
         return False
+    if b"\\" in (n.text or b""):
+        return True
+    if name in _WHOLE:  # only ``process.x`` or ``typeof process``
+        part = up.type == "member_expression" and _f(up, "object") == n
+        return not part and up.type != "unary_expression"
+    if name in {"eval", "Function"} or (name == "constructor" and up.type == "member_expression"):
+        return True  # code from a string
+    if n.type in _NAMED and name == "arguments":  # those of the file hold ``require``
+        return around(n, _FN - {"arrow_function"}).type not in _FN
     if up.type == "call_expression" and _f(up, "function") == n and name in _LOADS:
         return text((args(up) or [n])[0]) is None
     if n.type == "property_identifier" or name not in {"require", "module"}:
-        return name in {"mainModule", "getBuiltinModule"}
+        return name in _BUILT_IN
     main_check = (
         name == "require"
         and _txt(up) == "require.main"
@@ -265,10 +280,16 @@ def local(at: Node) -> Node | None:
     return None
 
 
+def own_exports(root: Node) -> int:
+    """How often a file names ``module`` or ``exports``: none for a file in the import style."""
+    return sum(n.type in _WORD and _txt(n) in {"module", "exports"} for n in _walk(root))
+
+
 def export(root: Node, name: str) -> Node | None:
     """What a file exports as ``name``, when it writes that once and at its top level."""
     found: list[Node | None] = []
-    known = 0
+    known, ways = 0, set()
+    style = {n.type for n in _kids(root)}
     for n in _kids(root):
         at = _kids(n)[0] if n.type == "expression_statement" and _kids(n) else None
         sets = re.fullmatch(r"(module\.exports|exports(?=\.))(?:\.(\w+))?", _txt(_f(at, "left")))
@@ -276,6 +297,7 @@ def export(root: Node, name: str) -> Node | None:
         if sets and at and at.type == "assignment_expression":
             value = bare(_f(at, "right"))
             known += 1 + sets[1].startswith("module")
+            ways.add(bool(sets[2]))
             if name == (sets[2] or "default"):
                 found.append(value)
             elif not sets[2] and value and value.type == "object" and plain_keys(value):
@@ -285,17 +307,39 @@ def export(root: Node, name: str) -> Node | None:
                 }
                 found += [fields[name]] if name in fields else []
         elif n.type == "export_statement" and any(c.type == "default" for c in n.children):
-            found += [_f(n, "value") or decl] if name == "default" else []
+            own = _f(decl, "name")
+            value = _f(n, "value") or (decl if own is None or stable(own) else None)
+            found += [value] if name == "default" else []
         elif n.type == "export_statement" and decl:
             for d in [decl] if decl.type in _FN else _kids(decl):
                 if (own := _f(d, "name")) and _txt(own) == name:
                     value = d if d.type in _FN else _f(d, "value")
                     found.append(value if stable(own) else None)
-        elif n.type == "export_statement" and not _f(n, "source"):
+        elif n.type == "export_statement":
             for c in (c for clause in _kids(n) for c in _kids(clause)):
-                found += [_f(c, "name")] if _txt(_f(c, "alias") or _f(c, "name")) == name else []
-    words = sum(n.type in _WORD and _txt(n) in {"module", "exports"} for n in _walk(root))
-    return bare(found[0]) if len(found) == 1 and words == known else None
+                if _txt(_f(c, "alias") or _f(c, "name")) == name:  # none: from another file
+                    found.append(None if _f(n, "source") else _f(c, "name"))
+    words = own_exports(root)
+    # A file that sets its exports as a whole and by name, or in both styles, or that uses its
+    # own ``this``, may give another value than the one read here.
+    mixed = words and "export_statement" in style or (len(ways) > 1 and name != "default")
+    if len(found) != 1 or words != known or mixed or own_this(root):
+        return None
+    return bare(found[0])
+
+
+def only_typed(at: Node) -> bool:
+    """Whether only types use this imported name."""
+    uses = (n for n in _walk(around(at, set())) if n.type in _BOUND and _txt(n) == _txt(at))
+    return all(n.parent.type in {"import_clause"} | _TYPES for n in uses)
+
+
+def own_this(root: Node) -> bool:
+    """Whether a file uses ``this`` outside its functions: there it is what the file exports."""
+    return any(
+        n.type == "this" and around(n, _FN - {"arrow_function"} | {"class_body"}).parent is None
+        for n in _walk(root)
+    )
 
 
 def literal(n: Node | None) -> bool:
@@ -330,6 +374,8 @@ class FastifyUnit:
     load: Callable[[str], tuple[bytes, Node] | None]
     text: Callable[[str], bytes]  # of a file, without parsing it
     files: list[str]  # the files that ship
+    # The file that a path in a file loads: empty for a package, none when that is not sure.
+    target: Callable[[str, str], str | None] = lambda spec, rel: None if spec[0] == "." else ""
     hooks: list[Hook] = field(default_factory=list)
     routes: dict[tuple[str, int], tuple[Node, Scope] | None] = field(default_factory=dict)
     decorated: dict[str, list[tuple[Node, str]]] = field(default_factory=dict)
@@ -346,6 +392,7 @@ class FastifyUnit:
     mounts: dict[Scope, list[set[Scope]]] = field(default_factory=dict)
     named: set[tuple[str, int]] = field(default_factory=set)  # names read as a plugin or helper
     checked: dict[Scope, bool] = field(default_factory=dict)
+    mentions: dict[str, list[tuple[str, Node]]] | None = None  # of each file, by the others
 
     def read(self) -> None:
         for rel in self.files:
@@ -354,6 +401,9 @@ class FastifyUnit:
                 raise Unrecognised(f"import path in {rel}")
             if _ODD_LOAD.search(src) and any(map(odd_load, _walk(self.root(rel)))):
                 raise Unrecognised(f"a file loaded in {rel}")
+        self.all_mentions()
+        for rel in self.files:
+            src = self.text(rel)
             nodes = list(_walk(self.root(rel))) if _IMPORT.search(src) else []
             loaded = [n for n in nodes if n.type == "string" and _txt(n) == "fastify"]
             names = {_txt(x) for n in loaded for x in _walk(around(n, _LOADERS))}
@@ -587,93 +637,114 @@ class FastifyUnit:
         return found
 
     def stands_for(self, n: Node | None, rel: str, depth: int = 0) -> tuple[Node | None, str, str]:
-        """The function of the project that ``n`` is, with its file; or the name of a library."""
-        if n is None or depth > 6:
-            raise Unrecognised("plugin or helper")
-        if n.type in _FN:
-            return n, rel, ""
-        name = _txt(n)
-        self.named.add((rel, n.start_byte))
-        if loads(n):
-            name = f"require:{text((args(n) or [None])[0])}"
-        elif n.type == "call_expression":
-            if self.stands_for(_f(n, "function"), rel, depth + 1)[2] != "plugin":
-                raise Unrecognised(f"{name[:60]}")
-            return self.stands_for((args(n) or [None])[0], rel, depth + 1)
-        sure = (
-            loads(n)
-            or (n.type in _NAMED and stable(n))
-            or (
-                n.type == "member_expression"
-                and (obj := _f(n, "object")) is not None
-                and ((obj.type == "identifier" and stable(obj)) or loads(obj))
-            )
-        )
-        made = self.names(name, rel) if sure else None
-        if made is not None and made.kind == "library":
-            if not (n.type == "identifier" or loads(n)):
-                raise Unrecognised(f"library {name[:60]}")
-            short = re.sub(r"^(@fastify/|fastify-)", "", made.symbol or "")
-            if short == made.symbol and short[0] != "@":
-                raise Unrecognised(f"library {short}")  # a package of the project, or no plugin
-            short, _, symbol = short.rpartition(".")
-            return None, rel, f"{short}.{symbol}" if symbol == "contentParser" else short
-        if made is None or not made.file_path:
-            raise Unrecognised(f"{name[:60]} in {rel}")
-        what = export(self.root(made.file_path), made.symbol or "default")
-        if made.file_path == rel:
-            what = local(n)
-        elif made.symbol not in {None, "", "default"}:
-            self.fields_kept(made.file_path)
-        return self.stands_for(what, made.file_path, depth + 1)
+        """The function of the project that ``n`` is, with its file; or the name of a library.
 
-    def fields_kept(self, rel: str) -> None:
-        """Refuse a file whose exports are taken by name, when another file holds them whole."""
-        for f in self.files:
-            paths = self.loading(f, rel) if f != rel else set()
-            for s in _walk(self.root(f)) if paths else ():
-                by = s.parent
-                if s.type != "string" or _txt(s) not in paths:
+        A function may come from one other file, which has to hold it itself.
+        """
+        start = rel
+        while n is None or n.type not in _FN:
+            depth += 1
+            if n is None or depth > 8:
+                raise Unrecognised("plugin or helper")
+            name = _txt(n)[:60]
+            self.named.add((rel, n.start_byte))
+            if n.type == "call_expression" and not loads(n):
+                if self.stands_for(_f(n, "function"), rel, depth)[2] != "plugin":
+                    raise Unrecognised(name)
+                n = (args(n) or [None])[0]
+                continue
+            path, taken = self.taken_from(n)
+            if path is None:
+                n = local(n) if n.type in _NAMED else None
+                continue
+            file = self.target(path, rel)
+            if file == "":
+                return None, rel, self.library(n, path, rel)
+            if file is None or rel != start:
+                raise Unrecognised(f"{name} in {rel}")
+            n, rel = self.take(file, taken), file
+        return n, rel, ""
+
+    def library(self, n: Node, path: str, rel: str) -> str:
+        made = self.names(f"require:{path}" if loads(n) else _txt(n), rel)
+        name = made.symbol or "" if made is not None and made.kind == "library" else ""
+        short = re.sub(r"^(@fastify/|fastify-)", "", name)
+        if short == name and short[:1] != "@":
+            raise Unrecognised(f"library {short}")  # a package of the project, or no plugin
+        short, _, symbol = short.rpartition(".")
+        return f"{short}.{symbol}" if symbol == "contentParser" else short
+
+    def taken_from(self, n: Node) -> tuple[str | None, str]:
+        """The path that gives ``n``, and which export: ``*`` for all, ``=`` for the default."""
+        if loads(n):
+            return text((args(n) or [None])[0]) or "", "*"
+        for d in _walk(around(n, set())) if n.type in _NAMED and stable(n) else ():
+            if d.type not in _BOUND or _txt(d) != _txt(n):
+                continue
+            up, by = d.parent, around(d, _LOADERS)
+            path = text(_f(by, "source")) or ""
+            if up.type == "import_clause":
+                return path, "="
+            if up.type == "import_specifier" and (_f(up, "alias") or d) == d:
+                name = _txt(_f(up, "name"))
+                return path, "=" if name == "default" else name
+            value = bare(_f(by, "value"))
+            if loads(value) and up.type == "object_pattern":
+                return self.taken_from(value)[0], _txt(d)
+        return None, ""
+
+    def take(self, rel: str, taken: str) -> Node | None:
+        """What file ``rel`` exports under this name, when no other file can have changed it."""
+        root = self.root(rel)
+        first = (_f((_kids(n) or [None])[0], "left") for n in _kids(root))
+        if taken in {"*", "="} and "module.exports" in map(_txt, first):
+            return export(root, "default")  # the one value of the file: only it can replace that
+        self.seal(rel)
+        return export(root, "default" if taken == "=" else taken)
+
+    def all_mentions(self) -> dict[str, list[tuple[str, Node]]]:
+        """Every path in the project that leads to one of its files; each load must be clear."""
+        if self.mentions is None:
+            found: dict[str, list[tuple[str, Node]]] = {}
+            for f, s in ((rel, s) for rel in self.files for s in _walk(self.root(rel))):
+                if s.type not in {"string", "template_string"}:
                     continue
-                if by.type not in _FROM and _txt(_f(by.parent, "function")) not in _LOADS:
-                    continue  # any other word
-                other = self.names(f"require:{_txt(s)}", f)
-                if other and (other.kind == "library" or other.file_path not in {None, "", rel}):
-                    continue  # a library, or another file with the same name
-                if by.type == "arguments" and by.parent:
-                    by = by.parent.parent
-                    while by.type in _WRAPPERS:
-                        by = by.parent
-                named = {c.type for c in _kids(_kids(by)[0])} if by.type in _LOADERS else set()
-                reexport = (
-                    by.type == "export_statement"
-                    and _f(by, "source") == s
-                    and any(c.type == "export_clause" for c in _kids(by))
-                    and all(
-                        _txt(_f(spec, "name")) != "default"
-                        for clause in _kids(by)
-                        if clause.type == "export_clause"
-                        for spec in _kids(clause)
-                    )
-                )
-                kept = named == {"named_imports"} or reexport
-                if named == {"identifier"}:  # a default import that only types use
-                    kept = all(
-                        x.parent.type in {"import_clause", "type_query"}
-                        for x in _walk(self.root(f))
-                        if x.type in _BOUND and _txt(x) == _txt(_kids(_kids(by)[0])[0])
-                    )
-                kept |= (
-                    by.type == "variable_declarator"
-                    and _f(by, "name").type == "object_pattern"
-                    and by.parent is not None
-                    and by.parent.type == "lexical_declaration"
-                    and _txt(by.parent).startswith("const")
-                )
-                if by.type == "member_expression":
-                    kept = by.parent.type in {"variable_declarator", "arguments"}
-                if not kept:
-                    raise Unrecognised(f"{rel} is held in {f}")
+                by, spec = s.parent, _txt(s)
+                called = _f(by.parent, "function") if by.type == "arguments" else None
+                load = by.type in _FROM or _txt(called) in _LOADS
+                typed = by.type in _FROM and any(c.type == "type" for c in by.children)
+                if typed or not (load or re.search(r"^\.+\w|/.*\w", spec)):
+                    continue  # ``import type``, or no path
+                file = self.target(spec, f)
+                if load and (file is None or (file and file not in self.files)):
+                    raise Unrecognised(f"{spec} loaded in {f}")
+                if file:
+                    found.setdefault(file, []).append((f, s))
+            self.mentions = found
+        return self.mentions
+
+    def seal(self, rel: str) -> None:
+        """Refuse a file unless each mention of it, anywhere, only takes single values from it."""
+        for f, s in self.all_mentions().get(rel, []):
+            if not self.takes_values(s, own_exports(self.root(rel)) > 0):
+                raise Unrecognised(f"{rel} is held in {f}")
+
+    def takes_values(self, s: Node, old_style: bool) -> bool:
+        """``import { x } from``, ``const { x } = require()``, or a load that keeps nothing."""
+        by = s.parent
+        if by.type == "arguments" and loads(by.parent):
+            up = by.parent.parent
+            pattern = _f(up, "name")
+            return up.type == "expression_statement" or (
+                pattern is not None and pattern.type == "object_pattern"
+            )
+        for c in _kids(_kids(by)[0]) if by.type == "import_statement" and _kids(by)[0] != s else ():
+            named = {_txt(_f(x, "name")) for x in _kids(c)} if c.type == "named_imports" else set()
+            if old_style and named & {"default", "module.exports"}:
+                return False
+            if not named and (c.type != "identifier" or (old_style and not only_typed(c))):
+                return False  # all exports under one name
+        return by.type == "import_statement"
 
     def only_named_here(self, scope: Scope) -> bool:
         """Whether every use of the function that sets up ``scope`` is one that was followed."""
