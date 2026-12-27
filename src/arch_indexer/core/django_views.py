@@ -31,6 +31,7 @@ _NO_DISPATCH = re.compile(
 # What an argument of ``as_view()`` could replace.
 _REPLACES = {"*", "dispatch", "handle_no_permission", "has_permission", "permission_required"}
 _REPLACES |= {
+    "setup",
     "get_permission_required",
     "test_func",
     "get_test_func",
@@ -173,8 +174,9 @@ def _refuses(drf: DrfViews, own: list[Cls], mixin: str) -> bool:
 
     try:
         for name in ("handle_no_permission", "no_permissions_fail"):
-            if (hit := first(name)) and not _keeps(drf, hit[0], name, hit[1]):
-                return False
+            for c in own:
+                if (n := drf.own(c, name)) is not None and not _keeps(drf, c, name, n):
+                    return False
         # In django-braces it may be a function that answers.
         if (hit := first("raise_exception")) and _txt(hit[1]) not in {"True", "False"}:
             return False

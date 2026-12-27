@@ -362,6 +362,18 @@ def test_django_guard_that_refuses_a_stranger_is_protected(
             "        return HttpResponse('OPEN')\n" + GET,
             "",
         ),
+        (
+            MIXINS
+            + "class B(LoginRequiredMixin, View):\n"
+            "    def handle_no_permission(self): return HttpResponse('OPEN')\n"
+            "class P(B):\n"
+            "    def handle_no_permission(self): return super().handle_no_permission()\n" + GET,
+            "",
+        ),
+        (
+            LOGIN + GET,
+            "views.P.as_view(setup=lambda r, *a, **k: None)",
+        ),
     ],
 )
 def test_django_guard_that_may_let_a_stranger_in_is_not_determined(
