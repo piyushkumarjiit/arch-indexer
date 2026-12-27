@@ -41,15 +41,31 @@ LIBRARIES = {
     "jwt": "secret cookie sign messages",
 }
 _FASTIFY = {"fastify.default", "fastify.fastify", "fastify.Fastify"}
+_ACTS = {"call_expression", "new_expression", "await_expression", "update_expression"}
+_ACTS |= {"return_statement", "throw_statement", "yield_expression", "spread_element"}
 _LOADS = {"require", "import"}
+_SPEC = re.compile(rb"(\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)?['\"]([^'\"\s]+)['\"]")
 _LOADERS = {"import_statement", "variable_declarator"}
 _IMPORTS = {"import_clause", "import_specifier", "export_specifier", "namespace_import"}
 _OTHER_IMPORTS = {"import_require_clause", "export_statement"}
 _TYPES = {"type_query", "nested_type_identifier"}
-_JWT = {"sign", "verify", "decode"}
+LEVELS = {"trace", "debug", "info", "warn", "error", "fatal"}
+# Objects of an instance that Fastify works with itself: only these calls, and no second name.
+_CALLED = {"log": LEVELS, "jwt": {"sign", "verify", "decode"}}
 _CHANGES = {"update_expression", "unary_expression", "pair_pattern", "array_pattern"}
+_NAMED = {"identifier", "shorthand_property_identifier"}
+_BOUND = _NAMED | {"shorthand_property_identifier_pattern"}
 # Where a name is read, or declared as an import or a parameter.
+_READS = _FN | _IMPORTS | _WRAPPERS | _ACTS - {"update_expression"}
+_READS |= {"arguments", "array", "pair", "object", "member_expression", "variable_declarator"}
+_READS |= {"formal_parameters", "required_parameter", "export_statement", "expression_statement"}
+_READS |= {"assignment_expression", "type_query", "binary_expression", "if_statement"}
 _IMPORT = re.compile(rb"['\"]fastify['\"]")
+# A path written with an escape or as a template: which file it loads is not read.
+_ODD_PATH = re.compile(
+    rb"\b(?:from|import\s*\(?|require\s*\()\s*['\"][^'\"\n]*\\"
+    rb"|\b(?:import|require)\s*\(\s*`[^`$]*`"
+)
 # Words with no recognised use: options that change a request, or where its token is read.
 _NEVER = rb"\b(?:extractToken|serializers|formatters|mixin|require\.cache)\b"
 _WORDS = re.compile(rb"\b(?:addHook|jwtVerify)\b|" + _NEVER)
@@ -81,7 +97,8 @@ def args(call: Node) -> list[Node]:
 
 
 def text(n: Node | None) -> str | None:
-    return _txt(n) if n is not None and n.type == "string" else None
+    """What a string says; none when it is written with an escape."""
+    return _txt(n) if n and n.type == "string" and b"\\" not in (n.text or b"") else None
 
 
 def params(fn: Node) -> list[str]:
@@ -111,6 +128,74 @@ def options(obj: Node | None, allowed: str) -> dict[str, Node]:
     return out
 
 
+def stable(at: Node) -> bool:
+    """Whether the file only declares and reads this name: nothing else may give it a value."""
+    functions = 0
+    for n in _walk(around(at, set())):
+        if n.type not in _BOUND or (_txt(n) != _txt(at) and b"\\" not in (n.text or b"")):
+            continue
+        up = n.parent
+        # ``var``, and a function in a nested block, count for the whole function around them.
+        block = up.parent.parent if up.type == "variable_declarator" else up.parent
+        nested = block and block.type == "statement_block" and block.parent.type not in _FN
+        fine = up.type in _READS and (_f(up, "left") != n or up.type == "binary_expression")
+        if up.type == "object_pattern" and up.parent.type == "variable_declarator":
+            held = up.parent.parent  # ``const { name } = require(...)``
+            fine = held.type == "lexical_declaration" and held.parent.type == "program"
+        elif _f(up, "name") == n and up.type in _FN | {"variable_declarator"}:
+            fine = block.type in {"program", "statement_block", "export_statement"}
+            if up.type == "variable_declarator":
+                fine = fine and up.parent.type == "lexical_declaration"
+            else:
+                fine = fine and up.type == "function_declaration" and not nested
+                functions += 1
+        if not fine or functions > 1 or b"\\" in (n.text or b""):
+            return False
+    return True
+
+
+def loads(call: Node | None) -> bool:
+    """Whether this is a call of the real ``require``: the file gives that name no value."""
+    fn = _f(call, "function")
+    names = (n for n in _walk(around(call, set())) if _txt(n) == "require") if call else ()
+    uses = {n.parent.type for n in names if n.type != "string"}
+    return _txt(fn) == "require" and uses <= {"call_expression", "member_expression"}
+
+
+def local(at: Node) -> Node | None:
+    """The constant or function a plain name stands for, when it can only be that one."""
+    name, n = _txt(at), at.parent
+    while n is not None:
+        if n.type in _FN and name in params(n):
+            return None
+        found = []
+        for c in _kids(n) if n.type in {"statement_block", "program"} else ():
+            c = _f(c, "declaration") or c
+            if c.type == "function_declaration" and _txt(_f(c, "name")) == name:
+                found.append(c)
+            for d in _kids(c) if c.type.endswith("_declaration") else ():
+                if d.type == "variable_declarator" and _txt(_f(d, "name")) == name:
+                    found.append(_f(d, "value") if _txt(c).startswith("const") else None)
+        if found:
+            return bare(found[0]) if len(found) == 1 and stable(at) else None
+        n = n.parent
+    return None
+
+
+def plain(n: Node | None) -> bool:
+    """Code that calls, leaves and waits for nothing."""
+    for c in _walk(n) if n is not None else ():
+        if "assignment" in c.type or c.type in _FN | _ACTS:
+            return False
+    return True
+
+
+def values(n: Node | None, names: list[str]) -> bool:
+    """Plain code that hands on none of ``names`` itself, only what they hold."""
+    whole = (c for c in _walk(n) if c.type in _NAMED and _txt(c) in names) if n else ()
+    return plain(n) and all(_f(c.parent, "object") == c for c in whole)
+
+
 @dataclass
 class FastifyUnit:
     names: NameResolver
@@ -127,6 +212,8 @@ class FastifyUnit:
     def read(self) -> None:
         for rel in self.files:
             src = self.text(rel)
+            if _ODD_PATH.search(src):
+                raise Unrecognised(f"import path in {rel}")
             nodes = list(_walk(self.root(rel))) if _IMPORT.search(src) else []
             loaded = [n for n in nodes if n.type == "string" and _txt(n) == "fastify"]
             names = {_txt(x) for n in loaded for x in _walk(around(n, _LOADERS))}
@@ -193,7 +280,8 @@ class FastifyUnit:
             call, value = n, up
         else:
             return
-        if value.type != "call_expression" or _f(value, "function") != call:
+        sure = stable(call) if call.type == "identifier" else loads(call)
+        if value.type != "call_expression" or _f(value, "function") != call or not sure:
             raise Unrecognised("the fastify import")
         options(args(value)[0] if args(value) else None, _ROOT)
         self.use(value, rel, (rel, value.start_byte, 0))
@@ -221,15 +309,7 @@ class FastifyUnit:
             if n.type in _FN and (name in params(n) or self.at_request(n, name)):
                 continue
             todo.extend(reversed(n.named_children))
-            named = (
-                n.type
-                in {
-                    "identifier",
-                    "shorthand_property_identifier",
-                    "shorthand_property_identifier_pattern",
-                }
-                and _txt(n) == name
-            )
+            named = n.type in _BOUND and _txt(n) == name
             if n.type == "variable_declarator" and _txt(_f(n, "name")) == name and n != own:
                 raise Unrecognised(f"{name} has two values")
             if n.type == "identifier" and _txt(n) == "arguments":
@@ -270,15 +350,37 @@ class FastifyUnit:
         ):
             block = around(up, {"statement_block", "program"})
             self.follow(_txt(_f(up, "name")), block, scope, rel, own=up)
+        elif kind == "export_statement" or _txt(_f(up, "left")) == "module.exports":
+            self.exported(rel)
         else:
             raise Unrecognised(f"instance in a {kind}")
+
+    def exported(self, rel: str) -> None:
+        if any(f != rel and self.loading(f, rel) for f in self.files):
+            raise Unrecognised("instance used from another file")
+
+    def loading(self, f: str, rel: str) -> set[str]:
+        """The strings in file ``f`` that may be a path to ``rel``."""
+        name = re.escape(re.sub(r"(/index)?\.\w+$", "", rel).rpartition("/")[2])
+        folder = r"|^[./]+$|^\./index(?:\.\w+)?$" if re.search(r"/index\.\w+$", rel) else ""
+        path = re.compile(rf"(?:^|/){name}(?:/index)?(?:\.\w+)?$" + folder)
+        found = set()
+        for loads, raw in _SPEC.findall(self.text(f)):
+            spec = raw.decode(errors="replace")
+            if path.search(spec):
+                found.add(spec)
+            elif loads and spec[0] != ".":  # a library, or a name the project maps to a file
+                made = self.names(f"require:{spec}", f)
+                if made is None or made.file_path == rel or spec[0] == "#":
+                    found.add(spec)
+        return found
 
     def library(self, n: Node, rel: str) -> str:
         """The name of the library that ``n`` is, without the usual prefix."""
         name = _txt(n)
-        if n.type == "call_expression" and _txt(_f(n, "function")) == "require":
+        if loads(n):
             name = f"require:{text((args(n) or [None])[0])}"
-        made = self.names(name, rel)
+        made = self.names(name, rel) if n.type != "identifier" or stable(n) else None
         if made is None or made.kind != "library":
             raise Unrecognised(f"{name[:60]} in {rel}")
         pkg = (made.symbol or "").rpartition(".")[0]
@@ -303,7 +405,7 @@ class FastifyUnit:
         elif call and name == "register" and given:
             self.plugin(given[0], given[1] if given[1:] else None, rel)
         elif call and name in {"after", "ready"}:
-            if any(a.type not in _FN or (params(a) and name == "after") for a in given):
+            if any(a.type not in _FN or len(params(a)) > (name == "ready") for a in given):
                 raise Unrecognised(name)
         elif not call or name not in _PLAIN | _CHAINED:
             self.held.add(name)
@@ -312,8 +414,9 @@ class FastifyUnit:
             if _f(top.parent, "left") == top or top.parent.type in _CHANGES:
                 raise Unrecognised(f"{name} is changed")
             use = m.parent if m.parent and _f(m.parent, "object") == m else None
-            if name == "jwt" and (not use or _txt(_f(use, "property")) not in _JWT):
-                raise Unrecognised("the jwt object")
+            called = use is not None and _f(use.parent, "function") == use
+            if name in _CALLED and not (called and _txt(_f(use, "property")) in _CALLED[name]):
+                raise Unrecognised(f"{name} is not only called")
             return
         if name in {"ready", "listen", "inject"}:
             self.started[scope] = min(self.started.get(scope, m.start_byte), m.start_byte)
@@ -323,6 +426,8 @@ class FastifyUnit:
     def plugin(self, t: Node, opts: Node | None, rel: str) -> None:
         """``register(t, opts)``: a function of the project, or a library that is on the list."""
         if t.type in _FN:
+            if opts is not None and opts.type != "object":
+                raise Unrecognised("options")
             self.given(t, 0, rel)
         elif (library := self.library(t, rel)) in LIBRARIES:
             options(opts, LIBRARIES[library])
