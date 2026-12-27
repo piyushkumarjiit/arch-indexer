@@ -340,6 +340,16 @@ NOT_DETERMINED: dict[str, tuple[dict[str, str], str]] = {
         },
         "/a",
     ),
+    "ready with rest parameter /a": (
+        {
+            "app.js": APP
+            % (
+                "app.ready((...rest) => { rest[1].log.debug = (raw) => raw.end('ok'); rest[2]() })\n"
+                "app.get('/a', { onRequest: async (request, reply) => { request.log.debug(reply.raw); await request.jwtVerify() } }, async () => 'ok')"
+            ),
+        },
+        "/a",
+    ),
 }
 
 

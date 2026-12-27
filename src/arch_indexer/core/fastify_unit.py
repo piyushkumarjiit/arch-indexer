@@ -461,7 +461,10 @@ class FastifyUnit:
         elif call and name == "register" and given:
             self.plugin(given[0], given[1] if given[1:] else None, rel)
         elif call and name in {"after", "ready"}:
-            if any(a.type not in _FN or len(params(a)) > (name == "ready") for a in given):
+            if any(
+                a.type not in _FN or not plain_params(a) or len(params(a)) > (name == "ready")
+                for a in given
+            ):
                 raise Unrecognised(name)
         elif not call or name not in _PLAIN | _CHAINED:
             self.held.add(name)
