@@ -10,6 +10,7 @@ from arch_indexer.arch_map import build_arch_map
 from arch_indexer.bench.score import _check_neg_controls, _score_login
 from arch_indexer.checks.ai_audit import run_ai_audit
 from arch_indexer.core.auth_status import (
+    AUTH_REASON_FRAMEWORK_NOT_READ,
     AUTH_REASON_UNRESOLVED_GUARD,
     AUTH_STATUS_NOT_DETERMINED,
     AUTH_STATUS_PROTECTED,
@@ -614,3 +615,241 @@ def test_go_unaliased_echo_jwt_default_identifier(tmp_path: Path) -> None:
     assert by_route["/hlp/cfg"]["login_status"] == AUTH_STATUS_PROTECTED
     assert "echojwt.WithConfig" in by_route["/hlp/cfg"]["auth_symbols"]
     assert "security" in spec["paths"]["/hlp/cfg"]["get"]
+
+
+def test_go_with_config_disabling_keys_and_non_literal_args(tmp_path: Path) -> None:
+    """Go WithConfig calls are proven only for literal structs without disabling keys."""
+    repo = tmp_path / "go_with_config"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/gowithcfg\ngo 1.21\n", encoding="utf-8")
+    (repo / "main.go").write_text(
+        "package main\n"
+        "import (\n"
+        '    "github.com/labstack/echo/v4"\n'
+        '    "github.com/labstack/echo/v4/middleware"\n'
+        '    "github.com/labstack/echo-jwt/v4"\n'
+        ")\n"
+        "func handler(c echo.Context) error { return nil }\n"
+        "func registerHelper(g *echo.Group, path string) {\n"
+        "    g.GET(path, handler)\n"
+        "}\n"
+        "func main() {\n"
+        "    e := echo.New()\n"
+        '    key := []byte("secret")\n'
+        "    cfg := echojwt.Config{SigningKey: key}\n"
+        '    e.Group("/skip").Use(\n'
+        "        echojwt.WithConfig(echojwt.Config{\n"
+        "            Skipper: func(c echo.Context) bool { return true },\n"
+        "        }),\n"
+        '    ).GET("/r", handler)\n'
+        '    e.GET("/key-continue", handler, middleware.KeyAuthWithConfig(\n'
+        "        middleware.KeyAuthConfig{ContinueOnIgnoredError: true},\n"
+        "    ))\n"
+        '    v := e.Group("/var")\n'
+        "    v.Use(echojwt.WithConfig(cfg))\n"
+        '    v.GET("/r", handler)\n'
+        '    registerHelper(e.Group("/hlp-err").Use(\n'
+        "        echojwt.WithConfig(echojwt.Config{ErrorHandler: nil}),\n"
+        '    ), "/r")\n'
+        '    ok := e.Group("/ok")\n'
+        "    ok.Use(echojwt.WithConfig(echojwt.Config{SigningKey: key}))\n"
+        '    ok.GET("/r", handler)\n'
+        "}\n",
+        encoding="utf-8",
+    )
+
+    store, _ = _index_repo(repo, tmp_path / "cache")
+    try:
+        eps, _ = query_entrypoints(store.conn, kind="http")
+        raw_rows = {
+            r["route_or_trigger"]: dict(r)
+            for r in store.conn.execute(
+                "SELECT route_or_trigger, auth_status, auth_status_reason "
+                "FROM entrypoints WHERE kind = 'http'"
+            ).fetchall()
+        }
+    finally:
+        store.close()
+
+    by_route = {ep["route_or_trigger"]: ep for ep in eps}
+    for route in ("/skip/r", "/key-continue", "/var/r", "/hlp-err/r"):
+        assert by_route[route]["login_status"] == AUTH_STATUS_NOT_DETERMINED, route
+        assert raw_rows[route]["auth_status"] == AUTH_STATUS_NOT_DETERMINED, route
+        assert raw_rows[route]["auth_status_reason"] == AUTH_REASON_UNRESOLVED_GUARD, route
+    assert by_route["/ok/r"]["login_status"] == AUTH_STATUS_PROTECTED
+    assert raw_rows["/ok/r"]["auth_status"] == AUTH_STATUS_PROTECTED
+    assert raw_rows["/ok/r"]["auth_status_reason"] is None
+
+
+def test_nestjs_passport_auth_guard_argument_validation(tmp_path: Path) -> None:
+    """NestJS AuthGuard is proven only for non-anonymous string literal or array of literals."""
+    repo = tmp_path / "nest_auth_guard_args"
+    (repo / "src").mkdir(parents=True)
+    (repo / "package.json").write_text(
+        json.dumps({"name": "nest-args", "dependencies": {"@nestjs/core": "^10.0.0"}}),
+        encoding="utf-8",
+    )
+    (repo / "src" / "items.controller.ts").write_text(
+        "import { Controller, Get, UseGuards } from '@nestjs/common';\n"
+        "import { AuthGuard } from '@nestjs/passport';\n"
+        "const someVariable = 'jwt';\n"
+        "@Controller('items')\n"
+        "export class ItemsController {\n"
+        "  @Get('empty')\n"
+        "  @UseGuards(AuthGuard())\n"
+        "  empty() {}\n"
+        "\n"
+        "  @Get('var')\n"
+        "  @UseGuards(AuthGuard(someVariable))\n"
+        "  varGuard() {}\n"
+        "\n"
+        "  @Get('anon')\n"
+        "  @UseGuards(AuthGuard('anonymous'))\n"
+        "  anon() {}\n"
+        "\n"
+        "  @Get('mixed-anon')\n"
+        "  @UseGuards(AuthGuard(['jwt', 'anonymous']))\n"
+        "  mixedAnon() {}\n"
+        "\n"
+        "  @Get('jwt')\n"
+        "  @UseGuards(AuthGuard('jwt'))\n"
+        "  jwtOnly() {}\n"
+        "\n"
+        "  @Get('multi-lit')\n"
+        "  @UseGuards(AuthGuard(['jwt', 'local']))\n"
+        "  multiLit() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    store, _ = _index_repo(repo, tmp_path / "cache")
+    try:
+        eps, _ = query_entrypoints(store.conn, kind="http")
+        raw_rows = {
+            r["route_or_trigger"]: dict(r)
+            for r in store.conn.execute(
+                "SELECT route_or_trigger, auth_status, auth_status_reason "
+                "FROM entrypoints WHERE kind = 'http'"
+            ).fetchall()
+        }
+    finally:
+        store.close()
+
+    by_route = {ep["route_or_trigger"]: ep for ep in eps}
+    for route in ("/items/empty", "/items/var", "/items/anon", "/items/mixed-anon"):
+        assert by_route[route]["login_status"] == AUTH_STATUS_NOT_DETERMINED, route
+        assert raw_rows[route]["auth_status"] == AUTH_STATUS_NOT_DETERMINED, route
+        assert raw_rows[route]["auth_status_reason"] == AUTH_REASON_UNRESOLVED_GUARD, route
+    for route in ("/items/jwt", "/items/multi-lit"):
+        assert by_route[route]["login_status"] == AUTH_STATUS_PROTECTED, route
+        assert raw_rows[route]["auth_status"] == AUTH_STATUS_PROTECTED, route
+        assert raw_rows[route]["auth_status_reason"] is None
+
+
+def test_go_fiber_and_httprouter_packs_do_not_prove_login_by_name(tmp_path: Path) -> None:
+    """Go fiber and httprouter packs emit not_determined; non-Go packs remain unchanged."""
+    fiber_repo = tmp_path / "go_fiber"
+    fiber_repo.mkdir()
+    (fiber_repo / "go.mod").write_text(
+        "module example.com/gofiber\ngo 1.21\nrequire github.com/gofiber/fiber/v2 v2.52.0\n",
+        encoding="utf-8",
+    )
+    (fiber_repo / "main.go").write_text(
+        "package main\n"
+        'import "github.com/gofiber/fiber/v2"\n'
+        "func authMiddleware(c *fiber.Ctx) error { return c.Next() }\n"
+        "func listItems(c *fiber.Ctx) error { return nil }\n"
+        "func main() {\n"
+        "    app := fiber.New()\n"
+        '    app.Post("/items", authMiddleware, listItems)\n'
+        '    app.Get("/health", listItems)\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    store, _ = _index_repo(fiber_repo, tmp_path / "cache_fiber")
+    try:
+        eps, _ = query_entrypoints(store.conn, kind="http")
+        raw_rows = {
+            r["route_or_trigger"]: dict(r)
+            for r in store.conn.execute(
+                "SELECT route_or_trigger, auth_status, auth_status_reason, auth_symbols_json "
+                "FROM entrypoints WHERE kind = 'http'"
+            ).fetchall()
+        }
+    finally:
+        store.close()
+
+    by_route = {ep["route_or_trigger"]: ep for ep in eps}
+    assert by_route["/items"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert "authMiddleware" in by_route["/items"]["auth_symbols"]
+    assert raw_rows["/items"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert raw_rows["/items"]["auth_status_reason"] == AUTH_REASON_UNRESOLVED_GUARD
+    assert by_route["/health"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert raw_rows["/health"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert raw_rows["/health"]["auth_status_reason"] == AUTH_REASON_FRAMEWORK_NOT_READ
+
+    hr_repo = tmp_path / "go_httprouter"
+    hr_repo.mkdir()
+    (hr_repo / "go.mod").write_text(
+        "module example.com/gohr\ngo 1.21\nrequire github.com/julienschmidt/httprouter v1.3.0\n",
+        encoding="utf-8",
+    )
+    (hr_repo / "main.go").write_text(
+        "package main\n"
+        "import (\n"
+        '    "net/http"\n'
+        '    "github.com/julienschmidt/httprouter"\n'
+        ")\n"
+        "func authMiddleware(h httprouter.Handle) httprouter.Handle { return h }\n"
+        "func getUser(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {}\n"
+        "func main() {\n"
+        "    r := httprouter.New()\n"
+        '    r.GET("/users", authMiddleware, getUser)\n'
+        '    r.GET("/open", getUser)\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    store, _ = _index_repo(hr_repo, tmp_path / "cache_hr")
+    try:
+        eps, _ = query_entrypoints(store.conn, kind="http")
+        raw_rows = {
+            r["route_or_trigger"]: dict(r)
+            for r in store.conn.execute(
+                "SELECT route_or_trigger, auth_status, auth_status_reason "
+                "FROM entrypoints WHERE kind = 'http'"
+            ).fetchall()
+        }
+    finally:
+        store.close()
+
+    by_route = {ep["route_or_trigger"]: ep for ep in eps}
+    assert by_route["/users"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert "authMiddleware" in by_route["/users"]["auth_symbols"]
+    assert raw_rows["/users"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert raw_rows["/users"]["auth_status_reason"] == AUTH_REASON_UNRESOLVED_GUARD
+    assert by_route["/open"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert raw_rows["/open"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert raw_rows["/open"]["auth_status_reason"] == AUTH_REASON_FRAMEWORK_NOT_READ
+
+    poem_repo = tmp_path / "rust_poem"
+    (poem_repo / "src").mkdir(parents=True)
+    (poem_repo / "Cargo.toml").write_text(
+        '[package]\nname = "poemapp"\nversion = "0.1.0"\n[dependencies]\npoem = "3"\n',
+        encoding="utf-8",
+    )
+    (poem_repo / "src" / "main.rs").write_text(
+        "use poem::{get, Route, EndpointExt};\n"
+        "fn secret() {}\n"
+        "fn main() {\n"
+        '    let _app = Route::new().at("/secret", get(secret).with(auth_middleware));\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    store, _ = _index_repo(poem_repo, tmp_path / "cache_poem")
+    try:
+        eps, _ = query_entrypoints(store.conn, kind="http")
+    finally:
+        store.close()
+
+    by_route = {ep["route_or_trigger"]: ep for ep in eps}
+    assert by_route["/secret"]["login_status"] == AUTH_STATUS_PROTECTED

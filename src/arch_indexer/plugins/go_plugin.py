@@ -554,14 +554,21 @@ _PROVEN_GO_AUTH_MIDDLEWARE: frozenset[tuple[str, str]] = frozenset(
         ("github.com/labstack/echo/v4/middleware", "BasicAuthWithConfig"),
         ("github.com/labstack/echo/v4/middleware", "KeyAuth"),
         ("github.com/labstack/echo/v4/middleware", "KeyAuthWithConfig"),
-        ("github.com/gofiber/fiber/v2/middleware/basicauth", "New"),
-        ("github.com/gofiber/fiber/v3/middleware/basicauth", "New"),
-        ("github.com/gofiber/fiber/v2/middleware/keyauth", "New"),
-        ("github.com/gofiber/fiber/v3/middleware/keyauth", "New"),
-        ("github.com/gofiber/contrib/jwt", "New"),
         ("github.com/pocketbase/pocketbase/apis", "RequireAuth"),
         ("github.com/pocketbase/pocketbase/apis", "RequireSuperuserAuth"),
         ("github.com/pocketbase/pocketbase/apis", "RequireAdminAuth"),
+    }
+)
+
+_GO_CONFIG_DISABLING_KEYS: frozenset[str] = frozenset(
+    {
+        "Skipper",
+        "Next",
+        "ContinueOnIgnoredError",
+        "ErrorHandler",
+        "ErrorHandlerWithContext",
+        "Unauthorized",
+        "SuccessHandler",
     }
 )
 
@@ -578,6 +585,27 @@ def _is_proven_go_middleware(name: str, raw_imports: Mapping[str, str] | None) -
     return bool(import_path and (import_path, func_name) in _PROVEN_GO_AUTH_MIDDLEWARE)
 
 
+def _is_safe_go_with_config_call(node: Node, source_bytes: bytes) -> bool:
+    if node.type != "call_expression":
+        return False
+    args = _arg_nodes(node.child_by_field_name("arguments"))
+    if len(args) != 1 or args[0].type != "composite_literal":
+        return False
+    body = args[0].child_by_field_name("body")
+    if body is None or body.type != "literal_value":
+        return False
+    for elem in body.named_children:
+        if elem.type == "comment":
+            continue
+        if elem.type != "keyed_element":
+            return False
+        key_node = elem.named_children[0] if elem.named_children else None
+        key_name = _get_node_text(key_node, source_bytes).strip() if key_node else ""
+        if not key_name or key_name in _GO_CONFIG_DISABLING_KEYS:
+            return False
+    return True
+
+
 def _proven_middleware_names(
     nodes: list[Node], source_bytes: bytes, raw_imports: Mapping[str, str] | None
 ) -> list[str]:
@@ -589,8 +617,14 @@ def _proven_middleware_names(
         if node.type == "call_expression":
             fn = node.child_by_field_name("function")
             txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes)) if fn else txt
-        if txt and _is_proven_go_middleware(txt, raw_imports) and txt not in proven:
-            proven.append(txt)
+        if not txt or not _is_proven_go_middleware(txt, raw_imports) or txt in proven:
+            continue
+        _, func_name = txt.split(".", 1)
+        if func_name.endswith("WithConfig") and not _is_safe_go_with_config_call(
+            node, source_bytes
+        ):
+            continue
+        proven.append(txt)
     return proven
 
 
@@ -2824,12 +2858,17 @@ class GoPlugin(LanguagePlugin):
             return tuple(_join_route(mount_prefix[0], p) if p else mount_prefix[0] for p in local)
 
         def resolve_chain(
-            node: Node | None, routers: dict[str, Router], auth: dict[str, list[str]]
-        ) -> tuple[str, tuple[str, ...], list[str]] | None:
-            """Resolve a ``r.Group(p).Use(mw)`` chain to ``(fw, prefixes, auth)``."""
+            node: Node | None,
+            routers: dict[str, Router],
+            auth: dict[str, tuple[list[str], list[str]]],
+        ) -> tuple[str, tuple[str, ...], list[str], list[str]] | None:
+            """Resolve a ``r.Group(p).Use(mw)`` chain to ``(fw, prefixes, auth, proven)``."""
             if node is None or node.type != "call_expression":
                 txt = re.sub(r"\s+", "", _get_node_text(node, source_bytes)) if node else ""
-                return (*routers[txt], list(auth.get(txt, ()))) if txt in routers else None
+                if txt not in routers:
+                    return None
+                mws, pmws = auth.get(txt, ([], []))
+                return (*routers[txt], list(mws), list(pmws))
             fn = node.child_by_field_name("function")
             if fn is None or fn.type != "selector_expression":
                 return None
@@ -2841,7 +2880,7 @@ class GoPlugin(LanguagePlugin):
                 and not (base[0] == "pocketbase" and mname in ("BindFunc", "Bind"))
             ):
                 return None
-            fw, pfxs, mws = base
+            fw, pfxs, mws, pmws = base
             if mname == "Group":
                 sub = (eval_str(args[0]) if args else "") or ""
                 pfxs, args = tuple(_join_route(p, sub) for p in pfxs), args[1:]
@@ -2853,6 +2892,12 @@ class GoPlugin(LanguagePlugin):
                     m
                     for m in _middleware_names(args, source_bytes, raw_imports_by_local)
                     if m not in mws
+                ],
+                pmws
+                + [
+                    m
+                    for m in _proven_middleware_names(args, source_bytes, raw_imports_by_local)
+                    if m not in pmws
                 ],
             )
 
@@ -3158,7 +3203,7 @@ class GoPlugin(LanguagePlugin):
             params_node: Node | None,
             local_types: dict[str, str],
             routers: dict[str, Router],
-            router_auth: dict[str, list[str]] | None = None,
+            router_auth: dict[str, tuple[list[str], list[str]]] | None = None,
             cobra_cmd_runs: dict[str, str] | None = None,
         ) -> None:
             if params_node is None:
@@ -3191,7 +3236,7 @@ class GoPlugin(LanguagePlugin):
                             if is_pb_serve_event:
                                 routers[f"{pname}.Router"] = ("pocketbase", ("",))
                                 if router_auth is not None:
-                                    router_auth[f"{pname}.Router"] = []
+                                    router_auth[f"{pname}.Router"] = ([], [])
 
         def instantiate_route_helper(
             helper: _RouteHelper,
@@ -3201,14 +3246,14 @@ class GoPlugin(LanguagePlugin):
             local_types: dict[str, str],
             recv_struct_fq: str | None,
             routers: dict[str, Router],
-            router_auth: dict[str, list[str]],
+            router_auth: dict[str, tuple[list[str], list[str]]],
         ) -> None:
             if helper.router_param >= len(args):
                 return
             chain = resolve_chain(args[helper.router_param], routers, router_auth)
             if chain is None:
                 return
-            _, base_prefixes, base_auth = chain
+            _, base_prefixes, base_auth, base_proven = chain
             line, col = call_node.start_point[0] + 1, call_node.start_point[1]
             for e in helper.entries:
                 if e.cond is not None:
@@ -3252,9 +3297,10 @@ class GoPlugin(LanguagePlugin):
                 for m in (*e.auth_mw, *e.proven_mw):
                     if m not in auth_syms:
                         auth_syms.append(m)
-                proven_syms = [
-                    m for m in base_auth if _is_proven_go_middleware(m, raw_imports_by_local)
-                ] + [m for m in e.proven_mw]
+                proven_syms = list(base_proven)
+                for m in e.proven_mw:
+                    if m not in proven_syms:
+                        proven_syms.append(m)
                 ep_auth_status, ep_auth_reason = _go_auth_status_and_reason(auth_syms, proven_syms)
                 methods = e.method.split(",") if e.split_methods else [e.method]
                 for subs in subs_list:
@@ -3288,7 +3334,7 @@ class GoPlugin(LanguagePlugin):
             recv_struct_fq: str | None,
             local_types: dict[str, str],
             routers: dict[str, Router],
-            router_auth: dict[str, list[str]],
+            router_auth: dict[str, tuple[list[str], list[str]]],
             cobra_cmd_runs: dict[str, str],
         ) -> None:
             # Statements in a block are visited in source order so `v1 := r.Group(...)`
@@ -3297,7 +3343,7 @@ class GoPlugin(LanguagePlugin):
                 routers, local_types = dict(routers), dict(local_types)
                 cobra_cmd_runs = dict(cobra_cmd_runs)
             if node.type == "func_literal":
-                router_auth = {k: list(v) for k, v in router_auth.items()}
+                router_auth = {k: (list(m), list(p)) for k, (m, p) in router_auth.items()}
                 seed_param_types(
                     node.child_by_field_name("parameters"),
                     local_types,
@@ -3324,7 +3370,7 @@ class GoPlugin(LanguagePlugin):
                         if rnode is None:
                             continue
                         if (chain := resolve_chain(rnode, routers, router_auth)) is not None:
-                            routers[lname], router_auth[lname] = chain[:2], chain[2]
+                            routers[lname], router_auth[lname] = chain[:2], (chain[2], chain[3])
                         elif (r_fw := router_info_from_rhs(rnode)) is not None:
                             key = f"{lname}@{lnode.start_byte}"
                             routers[lname] = (
@@ -3491,11 +3537,15 @@ class GoPlugin(LanguagePlugin):
                         )
                     ) and recv in routers:
                         mw = _middleware_names(args, source_bytes, raw_imports_by_local)
-                        if mw:
-                            existing = router_auth.setdefault(recv, [])
+                        pmw = _proven_middleware_names(args, source_bytes, raw_imports_by_local)
+                        if mw or pmw:
+                            existing_mw, existing_pmw = router_auth.setdefault(recv, ([], []))
                             for m_item in mw:
-                                if m_item not in existing:
-                                    existing.append(m_item)
+                                if m_item not in existing_mw:
+                                    existing_mw.append(m_item)
+                            for p_item in pmw:
+                                if p_item not in existing_pmw:
+                                    existing_pmw.append(p_item)
 
                     # Handle chi `r.Route("/prefix", func(sub chi.Router) { ... })`
                     # and `r.Group(func(sub chi.Router) { ... })`
@@ -3509,15 +3559,15 @@ class GoPlugin(LanguagePlugin):
                         and args[-1].type == "func_literal"
                     ):
                         fn_lit = args[-1]
-                        base_fw, base_prefixes, base_auth = resolve_chain(
+                        base_fw, base_prefixes, base_auth, base_proven = resolve_chain(
                             fn_node.child_by_field_name("operand"), routers, router_auth
-                        ) or ("chi", ("",), [])
+                        ) or ("chi", ("",), [], [])
                         sub_prefix = (
                             eval_str(args[0]) if method_name == "Route" and len(args) >= 2 else ""
                         )
                         joined = tuple(_join_route(b, sub_prefix or "") for b in base_prefixes)
                         sub_routers = dict(routers)
-                        sub_auth = {k: list(v) for k, v in router_auth.items()}
+                        sub_auth = {k: (list(m), list(p)) for k, (m, p) in router_auth.items()}
                         sub_types = dict(local_types)
                         sub_cobra = dict(cobra_cmd_runs)
                         sub_params = fn_lit.child_by_field_name("parameters")
@@ -3531,7 +3581,10 @@ class GoPlugin(LanguagePlugin):
                                         sub_name = _get_node_text(sub, source_bytes).strip()
                                         if sub_name:
                                             sub_routers[sub_name] = (base_fw, joined)
-                                            sub_auth[sub_name] = list(base_auth)
+                                            sub_auth[sub_name] = (
+                                                list(base_auth),
+                                                list(base_proven),
+                                            )
                         body = fn_lit.child_by_field_name("body")
                         if body is not None:
                             visit_block(
@@ -3550,7 +3603,7 @@ class GoPlugin(LanguagePlugin):
                     )
                     if fn_node.type == "selector_expression" and chain is not None:
                         routers = {**routers, recv: chain[:2]}
-                        router_auth = {**router_auth, recv: chain[2]}
+                        router_auth = {**router_auth, recv: (chain[2], chain[3])}
                     if (rel_path, node.start_byte, node.end_byte) in suppressed_calls:
                         for a in args:
                             hk = (rel_path, a.start_byte, a.end_byte)
@@ -3621,7 +3674,7 @@ class GoPlugin(LanguagePlugin):
                     for mount_prefix[0] in fn_mounts.get(child_fq or "", [""]):
                         fn_types = dict(local_types)
                         fn_routers = dict(routers)
-                        fn_auth = {k: list(v) for k, v in router_auth.items()}
+                        fn_auth = {k: (list(m), list(p)) for k, (m, p) in router_auth.items()}
                         fn_cobra = dict(cobra_cmd_runs)
                         seed_param_types(
                             child.child_by_field_name("receiver"),
@@ -3689,7 +3742,7 @@ class GoPlugin(LanguagePlugin):
         local_types: dict[str, str],
         recv_struct_fq: str | None,
         routers: dict[str, Router],
-        router_auth: dict[str, list[str]],
+        router_auth: dict[str, tuple[list[str], list[str]]],
         has_gin: bool,
         has_echo: bool,
         has_chi: bool,
@@ -3706,7 +3759,9 @@ class GoPlugin(LanguagePlugin):
         line = node.start_point[0] + 1
         col = node.start_point[1]
         fw, prefixes = routers.get(recv, ("", ("",)))
-        auth_syms = list(router_auth.get(recv, ()))
+        base_mw, base_pmw = router_auth.get(recv, ([], []))
+        auth_syms = list(base_mw)
+        proven_syms = list(base_pmw)
 
         if method_name in ("HandleFunc", "Handle") and (
             fw in ("net_http", "chi")
@@ -3757,7 +3812,9 @@ class GoPlugin(LanguagePlugin):
         for m_item in _middleware_names(extra_mw_nodes, source_bytes, raw_imports_by_local):
             if m_item not in auth_syms:
                 auth_syms.append(m_item)
-        proven_syms = [m for m in auth_syms if _is_proven_go_middleware(m, raw_imports_by_local)]
+        for p_item in _proven_middleware_names(extra_mw_nodes, source_bytes, raw_imports_by_local):
+            if p_item not in proven_syms:
+                proven_syms.append(p_item)
         ep_auth_status, ep_auth_reason = _go_auth_status_and_reason(auth_syms, proven_syms)
 
         for pfx, method in (

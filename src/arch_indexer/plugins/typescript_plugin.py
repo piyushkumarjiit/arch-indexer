@@ -992,6 +992,52 @@ def _nestjs_class_has_extends(class_node: Node) -> bool:
     return False
 
 
+def _extract_ts_string_literal(node: Node, source_bytes: bytes) -> str | None:
+    if node.type == "string":
+        raw = _get_node_text(node, source_bytes).strip()
+        if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
+            return raw[1:-1]
+    elif node.type == "template_string" and not any(
+        c.type == "template_substitution" for c in node.children
+    ):
+        raw = _get_node_text(node, source_bytes).strip()
+        if len(raw) >= 2 and raw[0] == raw[-1] == "`":
+            return raw[1:-1]
+    return None
+
+
+def _is_proven_nestjs_passport_guard(
+    arg: Node,
+    source_bytes: bytes,
+    passport_guards: set[str],
+) -> bool:
+    if arg.type != "call_expression":
+        return False
+    target = arg.child_by_field_name("function")
+    callee = _get_node_text(target, source_bytes).strip() if target else ""
+    if not callee or callee not in passport_guards:
+        return False
+    args_node = arg.child_by_field_name("arguments")
+    if args_node is None:
+        return False
+    call_args = [c for c in args_node.named_children if c.type != "comment"]
+    if len(call_args) != 1:
+        return False
+    only_arg = call_args[0]
+    if (lit := _extract_ts_string_literal(only_arg, source_bytes)) is not None:
+        return bool(lit) and lit != "anonymous"
+    if only_arg.type == "array":
+        elems = [c for c in only_arg.children if c.type not in ("[", "]", ",", "comment")]
+        if not elems:
+            return False
+        for elem in elems:
+            lit = _extract_ts_string_literal(elem, source_bytes)
+            if lit is None or not lit or lit == "anonymous":
+                return False
+        return True
+    return False
+
+
 def _inspect_nestjs_decorators(
     dec_nodes: list[Node],
     source_bytes: bytes,
@@ -1007,11 +1053,7 @@ def _inspect_nestjs_decorators(
             if not args:
                 has_unproven = True
             for arg in args:
-                target = (
-                    arg.child_by_field_name("function") if arg.type == "call_expression" else None
-                )
-                callee = _get_node_text(target, source_bytes).strip() if target else ""
-                if callee and callee in passport_guards:
+                if _is_proven_nestjs_passport_guard(arg, source_bytes, passport_guards):
                     has_proven = True
                 else:
                     has_unproven = True
