@@ -301,3 +301,209 @@ def test_refusing_middleware_and_safe_middleware(tmp_path: Path) -> None:
     )
     s2 = _index_statuses(repo2, tmp_path / "c2")
     assert s2[("GET", "/health")] == "public"
+
+
+def test_auth_builder_fluent_chain_and_helper_lambda_not_public(tmp_path: Path) -> None:
+    repo1 = tmp_path / "builder_default"
+    repo1.mkdir()
+    (repo1 / "App.csproj").write_text(_WEB_CSPROJ, encoding="utf-8")
+    (repo1 / "Program.cs").write_text(
+        "using Microsoft.AspNetCore.Authorization;\n"
+        "var builder = WebApplication.CreateBuilder(args);\n"
+        "builder.Services.AddAuthorizationBuilder()\n"
+        "    .SetDefaultPolicy(new AuthorizationPolicyBuilder()\n"
+        "        .RequireAuthenticatedUser().Build());\n"
+        "builder.Services.AddControllers();\n"
+        "var app = builder.Build();\n"
+        "app.MapControllers();\n"
+        "app.Run();\n",
+        encoding="utf-8",
+    )
+    (repo1 / "OrdersController.cs").write_text(
+        "using Microsoft.AspNetCore.Authorization;\n"
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace App.Controllers;\n"
+        '[Route("orders")]\n'
+        "public class OrdersController : ControllerBase {\n"
+        "    [HttpGet]\n"
+        "    public IActionResult List() => Ok();\n"
+        '    [HttpGet("open")]\n'
+        "    [AllowAnonymous]\n"
+        "    public IActionResult Open() => Ok();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    s1 = _index_statuses(repo1, tmp_path / "c1")
+    assert s1[("GET", "/orders")] == "not_determined"
+    assert s1[("GET", "/orders/open")] == "public"
+
+    repo2 = tmp_path / "helper_lambda"
+    repo2.mkdir()
+    (repo2 / "App.csproj").write_text(_WEB_CSPROJ, encoding="utf-8")
+    (repo2 / "Program.cs").write_text(
+        "var builder = WebApplication.CreateBuilder(args);\n"
+        "builder.Services.AddAuthorization(opt => ConfigureAuth(opt));\n"
+        "builder.Services.AddControllers();\n"
+        "var app = builder.Build();\n"
+        "app.MapControllers();\n"
+        "app.Run();\n"
+        "static void ConfigureAuth(object opt) {}\n",
+        encoding="utf-8",
+    )
+    (repo2 / "OrdersController.cs").write_text(
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace App.Controllers;\n"
+        '[Route("orders")]\n'
+        "public class OrdersController : ControllerBase {\n"
+        "    [HttpGet]\n"
+        "    public IActionResult List() => Ok();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    s2 = _index_statuses(repo2, tmp_path / "c2")
+    assert s2[("GET", "/orders")] == "not_determined"
+
+
+def test_refusal_result_constructors_and_status_code_calls_not_public(tmp_path: Path) -> None:
+    repo = tmp_path / "refusal_results"
+    repo.mkdir()
+    (repo / "App.csproj").write_text(_WEB_CSPROJ, encoding="utf-8")
+    (repo / "ApiKeyActionFilter.cs").write_text(
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "using Microsoft.AspNetCore.Mvc.Filters;\n"
+        "namespace App;\n"
+        "public class ApiKeyActionFilter : IActionFilter {\n"
+        "    public void OnActionExecuting(ActionExecutingContext ctx) {\n"
+        "        ctx.Result = new UnauthorizedResult();\n"
+        "    }\n"
+        "    public void OnActionExecuted(ActionExecutedContext ctx) {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "Program.cs").write_text(
+        "using App;\n"
+        "var builder = WebApplication.CreateBuilder(args);\n"
+        "builder.Services.AddControllers(opt => opt.Filters.Add<ApiKeyActionFilter>());\n"
+        "var app = builder.Build();\n"
+        "app.MapControllers();\n"
+        "app.Run();\n",
+        encoding="utf-8",
+    )
+    (repo / "ItemsController.cs").write_text(
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace App.Controllers;\n"
+        '[Route("items")]\n'
+        "public class ItemsController : ControllerBase {\n"
+        "    [HttpGet]\n"
+        "    public IActionResult List() => Ok();\n"
+        '    [HttpGet("forbid")]\n'
+        "    public IActionResult ForbidItem() => new ForbidResult();\n"
+        '    [HttpGet("sc403")]\n'
+        "    public IActionResult Denied() => StatusCode(403);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    s = _index_statuses(repo, tmp_path / "c1")
+    assert s[("GET", "/items")] == "not_determined"
+    assert s[("GET", "/items/forbid")] == "not_determined"
+    assert s[("GET", "/items/sc403")] == "not_determined"
+
+    repo2 = tmp_path / "min_results"
+    repo2.mkdir()
+    (repo2 / "App.csproj").write_text(_WEB_CSPROJ, encoding="utf-8")
+    (repo2 / "Program.cs").write_text(
+        "var builder = WebApplication.CreateBuilder(args);\n"
+        "var app = builder.Build();\n"
+        'app.MapGet("/min-401", () => Results.StatusCode(401));\n'
+        'app.MapGet("/min-ok", () => Results.Ok());\n'
+        "app.Run();\n",
+        encoding="utf-8",
+    )
+    s2 = _index_statuses(repo2, tmp_path / "c2")
+    assert s2[("GET", "/min-401")] == "not_determined"
+    assert s2[("GET", "/min-ok")] == "public"
+
+
+def test_partial_reindex_widens_on_middleware_and_filter_files(tmp_path: Path) -> None:
+    from arch_indexer.plugins.csharp_plugin import CSharpPlugin
+
+    repo = tmp_path / "widening"
+    repo.mkdir()
+    (repo / "App.csproj").write_text(_WEB_CSPROJ, encoding="utf-8")
+    mw = repo / "TimingMiddleware.cs"
+    mw.write_text(
+        "using Microsoft.AspNetCore.Http;\n"
+        "namespace App.Middleware;\n"
+        "public class TimingMiddleware(RequestDelegate next) {\n"
+        "    public async Task InvokeAsync(HttpContext ctx) => await next(ctx);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    flt = repo / "CustomFilter.cs"
+    flt.write_text(
+        "using Microsoft.AspNetCore.Mvc.Filters;\n"
+        "namespace App.Filters;\n"
+        "public class CustomFilter : ActionFilterAttribute {}\n",
+        encoding="utf-8",
+    )
+    ctrl = repo / "PublicController.cs"
+    ctrl.write_text(
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace App.Controllers;\n"
+        '[Route("pub")]\n'
+        "public class PublicController : ControllerBase {\n"
+        "    [HttpGet]\n"
+        "    public IActionResult Get() => Ok();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    plugin = CSharpPlugin()
+    path_by_rel = {
+        "App.csproj": repo / "App.csproj",
+        "TimingMiddleware.cs": mw,
+        "CustomFilter.cs": flt,
+        "PublicController.cs": ctrl,
+    }
+    assert "PublicController.cs" in plugin.partial_reindex_paths(
+        path_by_rel, ["TimingMiddleware.cs"]
+    )
+    assert "PublicController.cs" in plugin.partial_reindex_paths(path_by_rel, ["CustomFilter.cs"])
+
+
+def test_domain_use_calls_do_not_invalidate_public_routes(tmp_path: Path) -> None:
+    repo = tmp_path / "domain_use"
+    repo.mkdir()
+    (repo / "App.csproj").write_text(_WEB_CSPROJ, encoding="utf-8")
+    (repo / "DomainService.cs").write_text(
+        "namespace App.Domain;\n"
+        "public class DomainService {\n"
+        "    public void Run(dynamic item, dynamic client,\n"
+        "        System.Collections.Generic.List<int> xs) {\n"
+        "        item.Use();\n"
+        "        client.Use(item);\n"
+        "        xs.ForEach(x => item.Use(x));\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "Program.cs").write_text(
+        "var builder = WebApplication.CreateBuilder(args);\n"
+        "builder.Services.AddControllers();\n"
+        "var app = builder.Build();\n"
+        "app.Use(async (ctx, next) => { await next(); });\n"
+        "app.MapControllers();\n"
+        "app.Run();\n",
+        encoding="utf-8",
+    )
+    (repo / "HealthController.cs").write_text(
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace App.Controllers;\n"
+        '[Route("health")]\n'
+        "public class HealthController : ControllerBase {\n"
+        "    [HttpGet]\n"
+        "    public IActionResult Get() => Ok();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    s = _index_statuses(repo, tmp_path / "c1")
+    assert s[("GET", "/health")] == "public"

@@ -350,13 +350,23 @@ class CSharpPlugin(LanguagePlugin):
                         "SetDefaultPolicy",
                         "AddAuthorization",
                         "AddControllers",
+                        "AddMvc",
+                        "AddRazorPages",
                         "MapControllers",
                         "MapControllerRoute",
                         "MapDefaultControllerRoute",
                         "UseMiddleware",
+                        "UseWhen",
+                        "MapWhen",
+                        "InvokeAsync",
+                        "Invoke",
                         "AuthorizeFilter",
                         "IAuthorizationFilter",
                         "IAsyncAuthorizationFilter",
+                        "IApplicationModelConvention",
+                        "IActionFilter",
+                        "IAsyncActionFilter",
+                        "ActionFilterAttribute",
                     )
                 )
             ):
@@ -1150,7 +1160,6 @@ class CSharpPlugin(LanguagePlugin):
                 for rel_path, src, root_node, *_ in [*parsed_files, *sibling_parsed]
                 if not is_test_path(rel_path)
             ],
-            self,
         )
         method_nodes_by_fq: dict[str, tuple[Node, bytes]] = {}
         for rel_path, src, root_node, *_ in [*parsed_files, *sibling_parsed]:
@@ -2095,6 +2104,10 @@ _REFUSAL_CALL_NAMES: frozenset[str] = frozenset(
 
 _REFUSAL_MEMBER_NAMES: frozenset[str] = frozenset({"Status401Unauthorized", "Status403Forbidden"})
 
+_REFUSAL_RESULT_TYPES: frozenset[str] = frozenset(
+    {"UnauthorizedResult", "UnauthorizedObjectResult", "ForbidResult", "ChallengeResult"}
+)
+
 
 def _has_refusal_pattern(node: Node, src: bytes) -> bool:
     """Return whether ``node`` contains an explicit HTTP 401/403 or auth refusal call."""
@@ -2108,6 +2121,18 @@ def _has_refusal_pattern(node: Node, src: bytes) -> bool:
                     else _strip_generics(_text(fn, src).strip())
                 )
                 if cname in _REFUSAL_CALL_NAMES:
+                    return True
+                if cname == "StatusCode":
+                    args = _call_args(n)
+                    if args and _text(args[0], src).strip() in ("401", "403"):
+                        return True
+        elif n.type == "object_creation_expression":
+            tname = _strip_generics(_text(n.child_by_field_name("type"), src)).rsplit(".", 1)[-1]
+            if tname in _REFUSAL_RESULT_TYPES:
+                return True
+            if tname == "StatusCodeResult":
+                args = _call_args(n)
+                if args and _text(args[0], src).strip() in ("401", "403"):
                     return True
         elif n.type == "member_access_expression":
             mname = _text(n.child_by_field_name("name"), src).strip()
@@ -2147,7 +2172,6 @@ class _UnitAuthView:
     has_startup: bool = False
     has_fallback_policy: bool = False
     has_unknown_auth_config: bool = False
-    has_controller_mapping: bool = False
     controllers_require_auth: bool = False
     has_unproven_conventions_or_filters: bool = False
     has_global_authorize_filter: bool = False
@@ -2240,6 +2264,65 @@ def _check_mvc_options_lambda(
             view.has_unproven_conventions_or_filters = True
 
 
+_POLICY_CONFIG_METHODS: frozenset[str] = frozenset(
+    {"SetFallbackPolicy", "SetDefaultPolicy", "AddFallbackPolicy", "AddDefaultPolicy"}
+)
+
+
+def _outward_fluent_call_names(node: Node, src: bytes) -> list[str]:
+    names: list[str] = []
+    cur: Node | None = node
+    while cur is not None and cur.parent is not None:
+        if (
+            cur.parent.type == "member_access_expression"
+            and cur.parent.parent is not None
+            and cur.parent.parent.type == "invocation_expression"
+        ):
+            names.append(_strip_generics(_text(cur.parent.child_by_field_name("name"), src)))
+            cur = cur.parent.parent
+        else:
+            break
+    return names
+
+
+def _in_add_policy_call(node: Node, stop_at: Node, src: bytes) -> bool:
+    parent = node.parent
+    while parent is not None and parent != stop_at:
+        if parent.type == "invocation_expression":
+            pfn = parent.child_by_field_name("function")
+            if (
+                pfn is not None
+                and pfn.type == "member_access_expression"
+                and _strip_generics(_text(pfn.child_by_field_name("name"), src)) == "AddPolicy"
+            ):
+                return True
+        parent = parent.parent
+    return False
+
+
+def _is_two_param_lambda(node: Node) -> bool:
+    if node.type != "parenthesized_lambda_expression":
+        return False
+    plist = next((c for c in node.children if c.type == "parameter_list"), None)
+    if plist is None:
+        return False
+    return sum(1 for c in plist.children if c.type == "parameter") == 2
+
+
+def _looks_like_app_builder_receiver(fn: Node, src: bytes, is_startup_file: bool) -> bool:
+    if is_startup_file or b"IApplicationBuilder" in src or b"WebApplication" in src:
+        return True
+    if fn.type != "member_access_expression":
+        return False
+    recv = fn.child_by_field_name("expression")
+    if recv is None:
+        return False
+    if recv.type == "invocation_expression":
+        return True
+    rname = _text(recv, src).strip().lower()
+    return any(tok in rname for tok in ("app", "builder", "pipeline", "branch", "host"))
+
+
 def _check_auth_config_lambda(arg: Node | None, src: bytes, view: _UnitAuthView) -> None:
     if arg is None or arg.type not in ("lambda_expression", "parenthesized_lambda_expression"):
         view.has_unknown_auth_config = True
@@ -2249,31 +2332,16 @@ def _check_auth_config_lambda(arg: Node | None, src: bytes, view: _UnitAuthView)
             fn = n.child_by_field_name("function")
             if fn is not None and fn.type == "member_access_expression":
                 mname = _strip_generics(_text(fn.child_by_field_name("name"), src))
-                if mname in ("SetFallbackPolicy", "SetDefaultPolicy"):
+                if mname in _POLICY_CONFIG_METHODS:
                     view.has_fallback_policy = True
-                elif mname != "AddPolicy":
-                    # Nested calls inside AddPolicy(..., policy => ...) are fine.
-                    parent = n.parent
-                    in_add_policy = False
-                    while parent is not None and parent != arg:
-                        if parent.type == "invocation_expression":
-                            pfn = parent.child_by_field_name("function")
-                            if (
-                                pfn is not None
-                                and pfn.type == "member_access_expression"
-                                and _strip_generics(_text(pfn.child_by_field_name("name"), src))
-                                == "AddPolicy"
-                            ):
-                                in_add_policy = True
-                                break
-                        parent = parent.parent
-                    if not in_add_policy:
-                        view.has_unknown_auth_config = True
+                elif mname != "AddPolicy" and not _in_add_policy_call(n, arg, src):
+                    view.has_unknown_auth_config = True
+            elif not _in_add_policy_call(n, arg, src):
+                view.has_unknown_auth_config = True
 
 
 def _analyze_unit_auth(
     non_test_files: list[tuple[str, bytes, Node]],
-    plugin: CSharpPlugin,
 ) -> _UnitAuthView:
     """Assess whether this unit has a complete, non-refusing view of host auth & middleware."""
     view = _UnitAuthView()
@@ -2307,12 +2375,13 @@ def _analyze_unit_auth(
 
     for rel, src, root in non_test_files:
         fname = PurePosixPath(rel).name.lower()
-        if fname in ("program.cs", "startup.cs"):
+        is_startup_file = fname in ("program.cs", "startup.cs")
+        if is_startup_file:
             view.has_startup = True
         for n in _iter_nodes(root):
             if n.type == "member_access_expression":
                 mname = _text(n.child_by_field_name("name"), src).strip()
-                if mname in ("FallbackPolicy", "SetFallbackPolicy") or (
+                if mname in ("FallbackPolicy", *_POLICY_CONFIG_METHODS) or (
                     mname == "DefaultPolicy"
                     and n.parent is not None
                     and n.parent.type == "assignment_expression"
@@ -2338,14 +2407,10 @@ def _analyze_unit_auth(
                     elif len(args) > 1:
                         view.has_unknown_auth_config = True
                 elif mname == "AddAuthorizationBuilder":
-                    target_node = (
-                        n.parent if n.parent and n.parent.type == "member_access_expression" else n
-                    )
-                    _, chain = _unwrap_fluent_chain(target_node, src)
-                    for _, cm, _ in chain:
-                        if cm in ("SetFallbackPolicy", "SetDefaultPolicy"):
+                    for cm in _outward_fluent_call_names(n, src):
+                        if cm in _POLICY_CONFIG_METHODS:
                             view.has_fallback_policy = True
-                        elif cm not in ("AddAuthorizationBuilder", "AddPolicy"):
+                        elif cm != "AddPolicy":
                             view.has_unknown_auth_config = True
                 elif mname in mvc_setup_calls:
                     if len(args) == 1:
@@ -2353,32 +2418,20 @@ def _analyze_unit_auth(
                     elif len(args) > 1:
                         view.has_unproven_conventions_or_filters = True
                 elif mname in ("MapControllers", "MapControllerRoute", "MapDefaultControllerRoute"):
-                    view.has_controller_mapping = True
-                    # Walk outward fluent calls chained onto MapControllers()
-                    cur: Node | None = n
-                    while cur is not None and cur.parent is not None:
-                        if (
-                            cur.parent.type == "member_access_expression"
-                            and cur.parent.parent is not None
-                            and cur.parent.parent.type == "invocation_expression"
-                        ):
-                            inv = cur.parent.parent
-                            cname = _strip_generics(
-                                _text(cur.parent.child_by_field_name("name"), src)
-                            )
-                            if cname == "RequireAuthorization":
-                                view.controllers_require_auth = True
-                            cur = inv
-                        else:
-                            break
+                    if "RequireAuthorization" in _outward_fluent_call_names(n, src):
+                        view.controllers_require_auth = True
                 elif mname == "Use":
-                    arg = args[0] if args else None
-                    if (
-                        arg is None
-                        or arg.type not in ("lambda_expression", "parenthesized_lambda_expression")
-                        or _has_refusal_pattern(arg, src)
-                        or any(c.type == "return_statement" for c in _iter_nodes(arg))
-                    ):
+                    if len(args) != 1:
+                        continue
+                    arg = args[0]
+                    if arg.type in ("lambda_expression", "parenthesized_lambda_expression"):
+                        if not _is_two_param_lambda(arg):
+                            continue
+                        if _has_refusal_pattern(arg, src) or any(
+                            c.type == "return_statement" for c in _iter_nodes(arg)
+                        ):
+                            view.has_refusing_or_unreadable_middleware = True
+                    elif _looks_like_app_builder_receiver(fn, src, is_startup_file):
                         view.has_refusing_or_unreadable_middleware = True
                 elif mname == "UseMiddleware":
                     tname = ""
