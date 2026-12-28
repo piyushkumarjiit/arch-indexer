@@ -25,7 +25,7 @@ EXCLUDED_NAME_KEYWORDS = (
     "demo",
 )
 _KEYWORD_RE = re.compile(
-    r"(?:^|[^a-z0-9])(" + "|".join(EXCLUDED_NAME_KEYWORDS) + r")(?:[^a-z0-9]|$)",
+    r"(?:^|[^a-z0-9])(" + "|".join(EXCLUDED_NAME_KEYWORDS) + r")s?(?:[^a-z0-9]|$)",
     re.IGNORECASE,
 )
 
@@ -54,15 +54,18 @@ def load_exclusions(
     exclude_file: Path | None = None,
 ) -> frozenset[str]:
     """Load excluded owner/name slugs from corpus.toml and an optional exclude file."""
+    if not corpus_path.exists():
+        raise FileNotFoundError(f"Corpus file not found: {corpus_path}")
     excluded: set[str] = set()
-    if corpus_path.exists():
-        raw = tomllib.loads(corpus_path.read_text(encoding="utf-8"))
-        for entry in raw.get("repos") or ():
-            if isinstance(entry, Mapping):
-                repo = str(entry.get("repo") or "").strip().lower()
-                if repo:
-                    excluded.add(repo)
-    if exclude_file is not None and exclude_file.exists():
+    raw = tomllib.loads(corpus_path.read_text(encoding="utf-8"))
+    for entry in raw.get("repos") or ():
+        if isinstance(entry, Mapping):
+            repo = str(entry.get("repo") or "").strip().lower()
+            if repo:
+                excluded.add(repo)
+    if exclude_file is not None:
+        if not exclude_file.exists():
+            raise FileNotFoundError(f"Exclude file not found: {exclude_file}")
         for line in exclude_file.read_text(encoding="utf-8").splitlines():
             cleaned = line.split("#", 1)[0].strip().lower()
             if cleaned:

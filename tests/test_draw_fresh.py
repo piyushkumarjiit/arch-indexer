@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from arch_indexer.bench.draw_fresh import (
     candidate_hash,
@@ -30,8 +33,11 @@ def _fake_fetcher(repos: list[dict[str, Any]], commits: dict[str, str]):
 
 def test_template_and_example_exclusions() -> None:
     assert is_template_or_example({"name": "hono-starter", "full_name": "a/hono-starter"})
+    assert is_template_or_example({"name": "hono-examples", "full_name": "a/hono-examples"})
     assert is_template_or_example({"name": "app", "full_name": "a/app", "description": "Demo app"})
-    assert is_template_or_example({"name": "app", "full_name": "a/app", "topics": ["boilerplate"]})
+    assert is_template_or_example(
+        {"name": "app", "full_name": "a/app", "topics": ["boilerplate", "templates"]}
+    )
     assert is_template_or_example({"name": "app", "full_name": "a/app", "is_template": True})
     assert is_template_or_example({"name": "app", "full_name": "a/app", "archived": True})
     assert not is_template_or_example(
@@ -87,11 +93,16 @@ def test_draw_fresh_deterministic_hash_sort_and_exclusions(tmp_path: Path, capsy
     assert res["date"] == "2026-12-27"
     expected_order = sorted(
         ["acme/alpha", "acme/beta", "acme/gamma"],
-        key=lambda n: candidate_hash("seed-2026", n),
+        key=lambda n: hashlib.sha256(f"seed-2026:{n}".encode()).hexdigest(),
     )[:2]
     assert [c["full_name"] for c in res["candidates"]] == expected_order
     for c in res["candidates"]:
         assert c["commit_sha"] == commits[c["full_name"]]
+        assert (
+            c["hash"]
+            == hashlib.sha256(f"seed-2026:{c['full_name']}".encode()).hexdigest()
+        )
+    assert candidate_hash("seed-2026", "acme/alpha") != candidate_hash("seed-2027", "acme/alpha")
 
     # CLI must never print excluded repo names or exclusion counts
     with _patch_fetch(repos, commits):
@@ -137,3 +148,15 @@ def test_load_exclusions_parses_corpus_and_file(tmp_path: Path) -> None:
     ex = tmp_path / "ex.txt"
     ex.write_text("# comment\n\nOrg/Two # inline\n", encoding="utf-8")
     assert load_exclusions(corpus, ex) == frozenset({"org/one", "org/two"})
+
+
+def test_load_exclusions_raises_on_missing_paths(tmp_path: Path) -> None:
+    corpus = tmp_path / "corpus.toml"
+    corpus.write_text('[[repos]]\nrepo = "Org/One"\n', encoding="utf-8")
+    missing_corpus = tmp_path / "missing-corpus.toml"
+    missing_exclude = tmp_path / "missing-exclude.txt"
+
+    with pytest.raises(FileNotFoundError):
+        load_exclusions(missing_corpus)
+    with pytest.raises(FileNotFoundError):
+        load_exclusions(corpus, missing_exclude)

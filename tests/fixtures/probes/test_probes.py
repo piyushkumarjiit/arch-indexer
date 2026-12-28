@@ -153,11 +153,14 @@ def _index_probe(
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         run_index(repo, cache_dir=cache, offline=True)
     store = IndexStore.from_repo(repo, cache_dir_override=cache)
-    rows = store.conn.execute(
-        "SELECT kind, method, route_or_trigger, auth_status, auth_symbols_json FROM entrypoints"
-    ).fetchall()
-    graph = build_graph(store, repo)
-    return [dict(r) for r in rows], graph
+    try:
+        rows = store.conn.execute(
+            "SELECT kind, method, route_or_trigger, auth_status, auth_symbols_json FROM entrypoints"
+        ).fetchall()
+        graph = build_graph(store, repo)
+        return [dict(r) for r in rows], graph
+    finally:
+        store.close()
 
 
 def _param(name: str, val: Any, xfails: dict[str, str]):

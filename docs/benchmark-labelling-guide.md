@@ -9,12 +9,12 @@ This one-page rubric governs how ground-truth blind keys are labelled for fresh 
 3. **Disagreement stop rule:** Compare the two passes on login (`auth`) and outside-service (`external_sinks`) rows. If they disagree on **more than 10%** of rows in either category, stop, resolve the ambiguity in this rubric, and re-label before scoring.
 4. **Exhaustive outside calls:** Set `"exhaustive": {"external_sinks": true}` on fresh-project keys so the scorer reports false-positive counts and FP rates alongside recall.
 
-## 2. Route Login Labels (`required`, `public`, `optional`)
+## 2. Route Login Labels (`required`, `none`, `optional`)
 
 Label every in-scope HTTP route by what the server code enforces at runtime:
 
 - **`required`**: The route rejects unauthenticated requests (401/403/redirect to login) via a **verified** identity check (e.g., JWT signature verification, session store lookup, framework/library auth middleware, or `auth()`/`getUser()` guard). An unverified cookie/header presence check (e.g. `if (!req.cookies.get('session'))` with no verification) is **not** `required`.
-- **`public`**: The route is intentionally open to unauthenticated callers (no auth check, or explicitly opted out with `@Public()` / `[AllowAnonymous]` / `Security(scopes=[])`).
+- **`none`** (public): The route is intentionally open to unauthenticated callers (no auth check, or explicitly opted out with `@Public()` / `[AllowAnonymous]` / `Security(scopes=[])`).
 - **`optional`**: The route reads session/auth state when present (e.g. `session?.user?.name ?? null` or `jwtauth.Verifier` without `Authenticator`) and still serves a normal response when unauthenticated.
 
 ## 3. Store vs. Outside Service (`data_stores` vs. `external_sinks`)
