@@ -267,7 +267,7 @@ class FastifyLogin:
                             s,
                             route,
                             (*seen, scope),
-                            at_pos=self.unit.mount_pos.get((s, scope)),
+                            at_pos=self.unit.mount_pos.get((s, scope), -1),
                         )
                         for s in any_of
                     ),

@@ -670,3 +670,80 @@ def test_fastify_conditional_fp_does_not_escape(tmp_path: Path) -> None:
     )
     assert got.get("/items") != "protected"
     assert got.get("/parent") != "protected"
+
+
+def test_fastify_helper_mount_respects_fp_order(tmp_path: Path) -> None:
+    got = _fastify(
+        tmp_path,
+        {
+            "src/auth.js": (
+                'const fp = require("fastify-plugin");\n'
+                "module.exports = fp(async function (fastify) {\n"
+                f'  fastify.addHook("onRequest", {FASTIFY_GUARD});\n'
+                "});\n"
+            ),
+            "src/before.js": (
+                "module.exports = async function (fastify) {\n"
+                '  fastify.get("/before-helper", async () => []);\n'
+                "};\n"
+            ),
+            "src/after.js": (
+                "module.exports = async function (fastify) {\n"
+                '  fastify.get("/after-helper", async () => []);\n'
+                "};\n"
+            ),
+            "src/app.js": (
+                'const Fastify = require("fastify");\n'
+                'const auth = require("./auth");\n'
+                'const before = require("./before");\n'
+                'const after = require("./after");\n'
+                "function mountBefore(f) { f.register(before); }\n"
+                "function mountAfter(f) { f.register(after); }\n"
+                "const app = Fastify();\n"
+                'app.register(require("@fastify/jwt"), { secret: "s" });\n'
+                "mountBefore(app);\n"
+                "app.register(auth);\n"
+                "mountAfter(app);\n"
+                "module.exports = app;\n"
+            ),
+        },
+    )
+    assert got.get("/before-helper") != "protected"
+    assert got.get("/after-helper") == "protected"
+
+
+def test_fastify_fp_encapsulate_true_does_not_escape(tmp_path: Path) -> None:
+    got = _fastify(
+        tmp_path,
+        {
+            "src/auth.js": (
+                'const fp = require("fastify-plugin");\n'
+                "module.exports = fp(\n"
+                "  async function (fastify) {\n"
+                f'    fastify.addHook("onRequest", {FASTIFY_GUARD});\n'
+                '    fastify.get("/plugin-route", async () => []);\n'
+                "  },\n"
+                "  { encapsulate: true }\n"
+                ");\n"
+            ),
+            "src/sub.js": (
+                "module.exports = async function (fastify) {\n"
+                '  fastify.get("/items", async () => []);\n'
+                "};\n"
+            ),
+            "src/app.js": (
+                'const Fastify = require("fastify");\n'
+                'const auth = require("./auth");\n'
+                'const sub = require("./sub");\n'
+                "const app = Fastify();\n"
+                'app.register(require("@fastify/jwt"), { secret: "s" });\n'
+                "app.register(auth);\n"
+                "app.register(sub);\n"
+                'app.get("/parent", async () => ({ ok: true }));\n'
+                "module.exports = app;\n"
+            ),
+        },
+    )
+    assert got.get("/plugin-route") == "protected"
+    assert got.get("/items") != "protected"
+    assert got.get("/parent") != "protected"

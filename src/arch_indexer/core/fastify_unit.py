@@ -913,6 +913,10 @@ class FastifyUnit:
             if any(a.type == "spread_element" for a in _kids(up)):
                 raise Unrecognised("spread argument")
             i = [a.id for a in _kids(up)].index(n.id)
+            child_scope: Scope = (where, fn.start_byte, i)
+            pos = up.parent.start_byte
+            prev = self.mount_pos.get((scope, child_scope))
+            self.mount_pos[(scope, child_scope)] = pos if prev is None else min(prev, pos)
             self.given(fn, i, where, {scope})
             if (where, fn.start_byte, i) in self.started:
                 self.started[scope] = min(self.started.get(scope, n.start_byte), n.start_byte)
@@ -1033,9 +1037,20 @@ class FastifyUnit:
             if n.type == "call_expression" and not loads(n):
                 if self.stands_for(_f(n, "function"), rel, depth)[2] != "plugin":
                     raise Unrecognised(name)
-                if fp_out is not None:
+                fp_args = args(n)
+                fp_opts = fp_args[1] if len(fp_args) == 2 else None
+                no_encap = len(fp_args) == 1 or (
+                    fp_opts is not None
+                    and fp_opts.type == "object"
+                    and plain_keys(fp_opts)
+                    and all(
+                        _txt(_f(c, "key") or _f(c, "name") or c) != "encapsulate"
+                        for c in _kids(fp_opts)
+                    )
+                )
+                if fp_out is not None and no_encap:
                     fp_out.append(True)
-                n = (args(n) or [None])[0]
+                n = (fp_args or [None])[0]
                 continue
             path, taken = self.taken_from(n)
             if path is None:
