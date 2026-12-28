@@ -3838,6 +3838,17 @@ class GoPlugin(LanguagePlugin):
                     fn_txt, local_types or {}, recv_struct_fq, allow_known_names=False
                 )
                 if fq in known_fqnames and fq not in non_callable_fqnames:
+                    if mname not in (
+                        "Group",
+                        "Use",
+                        "With",
+                        "PathPrefix",
+                        "Subrouter",
+                        "Methods",
+                        "BindFunc",
+                        "Bind",
+                    ):
+                        return None
                     sub_pfx = ""
                     if mname in ("Group", "PathPrefix") and args:
                         sub_pfx = eval_str(args[0]) or ""

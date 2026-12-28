@@ -569,6 +569,8 @@ def test_untyped_route_receiver_filtering(tmp_path: Path, name: str, files: dict
     eps = _index_go_eps(tmp_path, name, files)
     routes = [(ep["method"], ep["route_or_trigger"]) for ep in eps]
     assert routes == [("GET", "/ok")]
+    if name == "own_module_factory_chained_get":
+        assert eps[0]["confidence"] == "exact"
 
 
 def test_project_group_keeps_prefix_as_partial(tmp_path: Path) -> None:
