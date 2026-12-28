@@ -4870,7 +4870,6 @@ def _literal_path(node: Node, src: bytes) -> str | None:
 
 def _resolve_hono_handler(
     handler_node: Node | None,
-    call_node: Node,
     rel: str,
     src: bytes,
     names: _GuardNames,
@@ -4916,8 +4915,7 @@ def _resolve_hono_handler(
     if cb is not None:
         cb_name_node = cb.child_by_field_name("name")
         h_name = _get_node_text(cb_name_node, src) if cb_name_node is not None else ""
-        line = call_node.start_point[0] + 1
-        return h_name or None, f"{mod_name}.<module>#L{line}"
+        return h_name or None, f"{mod_name}.<module>#L{cb.start_point[0] + 1}"
     return None, None
 
 
@@ -5208,7 +5206,7 @@ class _HonoApps:
             if path is None:
                 return
             trailing_slash = len(path) > 1 and path.endswith("/")
-            h_name, h_fq = _resolve_hono_handler(args[-1], n, rel, src, names, self.module_names)
+            h_name, h_fq = _resolve_hono_handler(args[-1], rel, src, names, self.module_names)
             if prop == "on":
                 u0 = _unwrap_ts_value(args[0]) or args[0]
                 if u0.type == "array":
