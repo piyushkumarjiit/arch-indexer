@@ -1,6 +1,6 @@
 type: fixed
 
-Added dual `stores_data` and `leaves_system` properties to S3-like stores, Kafka, and MQTT
+Added dual `stores_data` and `leaves_system` properties to cloud file/object stores and message queues (excluding local filesystem)
 with a secondary score printed beside the official `external_sinks` score, treated `svc:<name>`
 external sinks as unknown-host outside calls in scoring, stopped suppressing non-frontend
 `fetch(<variable>)` calls while keeping relative URLs and shadowed `fetch` symbols/parameters

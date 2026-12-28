@@ -748,6 +748,28 @@ def _analyze_go_new_request_sites(
     return proved_sites, suppressed_do_sites, hosts_by_site
 
 
+def _is_shadowed_fetch_call(
+    fact: dict[str, Any],
+    symbols_by_fqname: dict[str, dict[str, Any]],
+) -> bool:
+    """Return True when a bare ``fetch(...)`` call is shadowed by a local or module binding."""
+    extra = _json_dict_safe(fact.get("extra_json"))
+    params = extra.get("enclosing_params")
+    if isinstance(params, list) and "fetch" in params:
+        return True
+    name_fq = str(fact.get("name_fqname") or "")
+    sym = symbols_by_fqname.get(name_fq)
+    if sym is None:
+        return False
+    if sym.get("kind") == "method":
+        return False
+    if "." in name_fq:
+        parent = symbols_by_fqname.get(name_fq.rsplit(".", 1)[0])
+        if parent is not None and parent.get("kind") == "class":
+            return False
+    return True
+
+
 def _collect_boundaries(
     ref_rows: list[dict[str, Any]],
     unresolved_rows: list[dict[str, Any]],
@@ -786,15 +808,13 @@ def _collect_boundaries(
         for row in ref_rows
         if row.get("ref_kind") in ("type", "import")
     }
-    shadowed_fetch_sites: set[tuple[str, int]] = set()
-    for fact in fact_rows or ():
-        if fact.get("kind") != "call" or str(fact.get("name_text") or "").strip() != "fetch":
-            continue
-        name_fq = str(fact.get("name_fqname") or "")
-        extra = _json_dict_safe(fact.get("extra_json"))
-        params = extra.get("enclosing_params")
-        if name_fq in symbols_by_fqname or (isinstance(params, list) and "fetch" in params):
-            shadowed_fetch_sites.add((str(fact["file_path"]), int(fact["line"])))
+    shadowed_fetch_sites = {
+        (str(fact["file_path"]), int(fact["line"]))
+        for fact in (fact_rows or ())
+        if fact.get("kind") == "call"
+        and str(fact.get("name_text") or "").strip() == "fetch"
+        and _is_shadowed_fetch_call(fact, symbols_by_fqname)
+    }
 
     def consider(
         token: str,

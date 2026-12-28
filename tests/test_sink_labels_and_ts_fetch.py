@@ -288,10 +288,46 @@ def test_ts_fetch_param_and_project_function_not_global_fetch(tmp_path: Path) ->
             "}\n"
         ),
     )
+    _write(
+        repo / "helper.ts",
+        "export function fetch(u: string) { return u; }\n",
+    )
+    _write(
+        repo / "import_shadow.ts",
+        (
+            "import { fetch } from './helper';\n"
+            "export function runWithImport() {\n"
+            "  return fetch('https://api.acmebilling.io/pay');\n"
+            "}\n"
+        ),
+    )
     graph = _index_and_graph(repo, tmp_path)
     sink_ids = {s["id"] for s in graph["external_sinks"] + graph["unlinked_external_sinks"]}
     assert "ext:http" not in sink_ids
     assert "ext:host:api.acmebilling.io" not in sink_ids
+
+
+def test_ts_class_method_named_fetch_keeps_global_fetch_http_edge(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "tsconfig.json", "{}\n")
+    _write(
+        repo / "ibpt-api.client.ts",
+        (
+            "export class IbptApiClient {\n"
+            "  async fetch(cnpj: string) {\n"
+            "    const url = `https://apidoni.ibpt.org.br/api/v1/produtos?cnpj=${cnpj}`;\n"
+            "    return fetch(url);\n"
+            "  }\n"
+            "}\n"
+        ),
+    )
+    graph = _index_and_graph(repo, tmp_path)
+    sink_ids = {s["id"] for s in graph["external_sinks"] + graph["unlinked_external_sinks"]}
+    assert "ext:host:apidoni.ibpt.org.br" in sink_ids
+    assert any(
+        e.get("target") == "ext:host:apidoni.ibpt.org.br" and e.get("kind") == "http_request"
+        for e in graph["edges"]
+    ), f"missing http_request edge in {graph['edges']}"
 
 
 def test_ts_fetch_param_shadow_with_repo_external_fetch(tmp_path: Path) -> None:

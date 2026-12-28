@@ -29,6 +29,7 @@ from arch_indexer.core.boundaries import (  # noqa: F401
     _external_root,
     _extract_vector_tables_from_sql,
     _graph_token_classifier,
+    _is_shadowed_fetch_call,
     _java_send_wrapper_candidates,
     _propagate_configured_sql_dialect,
     _repository_stores,
@@ -374,13 +375,10 @@ def _relative_fetch_sites(
         name_text = str(fact.get("name_text") or "").strip()
         if name_text not in fetch_callees:
             continue
+        if name_text == "fetch" and _is_shadowed_fetch_call(fact, symbols_by_fqname):
+            continue
         extra = _json_obj(fact.get("extra_json"))
         params = extra.get("enclosing_params") if isinstance(extra, dict) else None
-        if name_text == "fetch":
-            if str(fact.get("name_fqname") or "") in symbols_by_fqname:
-                continue
-            if isinstance(params, list) and "fetch" in params:
-                continue
         args = _json_list(fact.get("args_json"))
         arg0 = next((a for a in args if isinstance(a, dict) and a.get("pos") == 0), None)
         if not arg0:
