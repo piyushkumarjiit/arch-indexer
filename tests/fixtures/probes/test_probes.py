@@ -86,19 +86,10 @@ LOGIN_XFAILS: dict[str, str] = {
     "nest-6-useGlobalGuards": "NestJS app.useGlobalGuards() not propagated to controller routes",
     "nest-7-composed-decorator": "NestJS applyDecorators() composed auth decorator reads public",
     "nest-8-base-controller": "NestJS base controller @UseGuards() not inherited by subclass",
-    "nest-x-open-throttler": (
-        "NestJS non-auth ThrottlerGuard falsely flagged protected by guard pattern"
-    ),
-    "nest-x-open-named-guard": "NestJS no-op AuthGuard falsely flagged protected by guard name",
-    "go-3-gin-oddname": "Go Gin middleware without auth-like name not inspected for 401 abort",
     "go-5-chi-custom": "Go Chi custom middleware body not inspected for 401 response",
     "go-6-chi-with": "Go Chi r.With(mw) inline middleware not tracked",
     "go-7-std-wrap-route": "Go net/http handler wrapper LoggedIn(...) not inspected",
     "go-8-std-wrap-server": "Go net/http server wrapper LoggedIn(mux) not inspected",
-    "go-x-open-verifier-only": (
-        "Go chi jwtauth.Verifier without Authenticator falsely flagged protected"
-    ),
-    "go-x-open-session-loader": "Go Gin SessionLoader middleware falsely flagged protected by name",
 }
 
 NEXT2_XFAILS: dict[str, str] = {
