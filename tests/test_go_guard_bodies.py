@@ -924,3 +924,40 @@ def test_go_bare_return_makes_router_factory_ambiguous(tmp_path: Path) -> None:
         },
     )
     assert statuses["/here"] == [AUTH_STATUS_NOT_DETERMINED]
+
+
+@pytest.mark.parametrize(
+    ("helper", "call"),
+    [
+        (
+            "func logging(h http.Handler) http.Handler { return h }\n",
+            '\tgo http.ListenAndServe(":81", logging(mux))\n',
+        ),
+        (
+            'func admin(m *http.ServeMux) { go http.ListenAndServe(":81", m) }\n',
+            "\tadmin(mux)\n",
+        ),
+    ],
+)
+def test_go_server_wrapper_is_no_proof_beside_a_second_server(
+    tmp_path: Path, helper: str, call: str
+) -> None:
+    """A second server reached through a helper serves the same mux without the login."""
+    statuses = _index_go(
+        tmp_path,
+        "second_server",
+        {
+            "go.mod": "module ex.com/a\n\ngo 1.22\n",
+            "auth/a.go": _LOGIN_PKG,
+            "main.go": (
+                'package main\n\nimport (\n\t"net/http"\n\n\t"ex.com/a/auth"\n)\n\n'
+                + _LIST
+                + helper
+                + "\nfunc main() {\n\tmux := http.NewServeMux()\n"
+                + '\tmux.HandleFunc("/here", list)\n'
+                + call
+                + '\thttp.ListenAndServe(":80", auth.Login(mux))\n}\n'
+            ),
+        },
+    )
+    assert statuses["/here"] == [AUTH_STATUS_NOT_DETERMINED]

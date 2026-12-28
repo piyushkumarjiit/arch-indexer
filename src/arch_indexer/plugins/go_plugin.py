@@ -642,6 +642,12 @@ _GO_LOGIN_SET = re.compile(
     rb"\b(?:Request|r)(?:\(\))?\.Header(?:\.(?:Set|Add)\(\s*|\[\s*)[\"`]authorization[\"`]", re.I
 )
 
+# Every way to start a server, by name alone: ``cmd.Run`` also counts, which only loses proof.
+_GO_SERVER_START = re.compile(
+    rb"\b(?:ListenAndServe(?:TLS|TLSKeyPair)?|Serve(?:TLS)?|Run(?:TLS|Unix|Fd|Listener|QUIC)?"
+    rb"|Start(?:TLS|AutoTLS|Server|H2CServer|WithContext)?)\b|\bhttp\.Server\b"
+)
+
 
 def _go_steps(block: Node | None) -> list[Node]:
     return [c for c in flat_children(block) if c.is_named and c.type != "comment"] if block else []
@@ -697,44 +703,6 @@ def _go_server_runs_always(call: Node) -> bool:
             and block.parent.type in ("function_declaration", "method_declaration")
         )
     return False
-
-
-def _go_only_served_by(decl: Node, served: Node, is_own_fn: Callable[[Node], bool]) -> bool:
-    """Whether the router variable ``served`` reaches no server but the call it is an argument of.
-
-    Every other mention must register routes on it (``mux.Handle(...)``), be its declaration, or
-    hand it to a function of this project. Anything else, such as ``&http.Server{Handler: mux}``
-    or a second ``http.ListenAndServe``, may serve it without the wrapper.
-    """
-    if served.type != "identifier":
-        return False
-    stack = [decl]
-    while stack:
-        n = stack.pop()
-        stack.extend(n.named_children)
-        if n.type != "identifier" or n.text != served.text or n.start_byte == served.start_byte:
-            continue
-        up = n.parent
-        above = up.parent if up is not None else None
-        if up is None or above is None:
-            return False
-        if up.type == "selector_expression":
-            field = up.child_by_field_name("field")
-            ok = (
-                above.type == "call_expression"
-                and above.child_by_field_name("function") == up
-                and field is not None
-                and field.text != b"ServeHTTP"
-            )
-        elif up.type == "argument_list":
-            ok = is_own_fn(above)
-        elif up.type == "expression_list":
-            ok = above.type == "short_var_declaration" and above.child_by_field_name("left") == up
-        else:
-            ok = up.type == "var_spec" and up.child_by_field_name("name") == n
-        if not ok:
-            return False
-    return True
 
 
 def _go_header_var_copy(stmt: Node, hdrs: set[str], src: bytes) -> str | None:
@@ -2388,9 +2356,12 @@ class GoPlugin(LanguagePlugin):
         """Build a shared ``MountGraph`` for Go routers, mounts, groups, and ordered guards."""
         fns: list[tuple[str, str, Node, bytes, str, dict[str, str], dict[str, str], bool]] = []
         ret_types: dict[str, str] = {}
+        # A login wrapped round one server proves nothing for a router another server may serve.
+        server_starts = 0
         for rel_path, src, root, mod in parsed_files:
             if not include_tests and is_test_path(rel_path):
                 continue
+            server_starts += len(_GO_SERVER_START.findall(src))
             imports: dict[str, str] = {}
             raw_imps: dict[str, str] = {}
             has_pb = False
@@ -2567,15 +2538,6 @@ class GoPlugin(LanguagePlugin):
             ]
             while pending:
                 action, node, scope, ltypes = pending.pop()
-
-                def own_call(
-                    call: Node,
-                    src: bytes = src,
-                    mod: str = mod,
-                    imports: dict[str, str] = imports,
-                    ltypes: dict[str, str] = ltypes,
-                ) -> bool:
-                    return callee(call, src, mod, imports, ltypes) in fn_fqs
 
                 def bind(
                     ident: Node,
@@ -2847,7 +2809,6 @@ class GoPlugin(LanguagePlugin):
                             inner_h, srv_wrappers = _unwrap_net_http_handler(args[h_idx], src)
                             if (
                                 srv_wrappers
-                                and inner_h is not None
                                 and (mux_nid := router_of(inner_h)) is not None
                                 and (
                                     g := guard_from_nodes(
@@ -2863,9 +2824,7 @@ class GoPlugin(LanguagePlugin):
                                             not saw_return
                                             and _go_server_runs_always(node)
                                             and mux_nid not in tainted_nids
-                                            and mux_nid not in has_parent
-                                            and mux_nid in local_vars.get(fq, ())
-                                            and _go_only_served_by(decl, inner_h, own_call)
+                                            and server_starts == 1
                                         ),
                                     )
                                 )
