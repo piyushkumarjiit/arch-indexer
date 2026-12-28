@@ -7,6 +7,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from arch_indexer.config import RepoCachePaths
 from arch_indexer.core.store import IndexStore
 from arch_indexer.indexer import run_index
@@ -252,3 +254,56 @@ def test_ts_type_assertion_inline_fluent_handler_reaches(tmp_path: Path) -> None
         c.get("entrypoint", {}).get("route_or_trigger") == "/asserted"
         for c in reach["src.handlers.runAsserted"]["chains"]
     )
+
+
+@pytest.mark.parametrize(
+    ("load", "make"),
+    [
+        ("import { Hono } from 'hono';", "new Hono()"),
+        ("import { createFactory } from 'hono/factory';", "createFactory().createApp()"),
+    ],
+)
+def test_hono_mounted_chained_inline_handlers_keep_their_own_symbols(
+    tmp_path: Path, load: str, make: str
+) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "package.json", '{"name": "demo", "dependencies": {"hono": "^4.0.0"}}\n')
+    _write(
+        repo / "src" / "service.js",
+        "export function listItems() { return []; }\nexport function addItem(x) { return x; }\n",
+    )
+    _write(
+        repo / "src" / "items.js",
+        f"{load}\n"
+        "import { listItems, addItem } from './service';\n"
+        f"const items = {make}\n"
+        "  .get('/list', (c) => c.json(listItems()))\n"
+        "  .post('/add', (c) => c.json(addItem(1)));\n"
+        "export default items;\n",
+    )
+    _write(
+        repo / "src" / "app.js",
+        "import { Hono } from 'hono';\n"
+        "import items from './items';\n"
+        "const app = new Hono();\n"
+        "app.route('/api', items);\n"
+        "export default app;\n",
+    )
+    eps, reach = _index_and_query(
+        repo, tmp_path / "cache", ["src.service.listItems", "src.service.addItem"]
+    )
+    symbols = {
+        ep["route_or_trigger"]: (ep["line"], ep["symbol_fqname"])
+        for ep in eps
+        if ep["kind"] == "http"
+    }
+    assert symbols == {
+        "/api/list": (4, "src.items.<module>#L4"),
+        "/api/add": (5, "src.items.<module>#L5"),
+    }
+    for fq, route in (("listItems", "/api/list"), ("addItem", "/api/add")):
+        triggers = {
+            c.get("entrypoint", {}).get("route_or_trigger")
+            for c in reach[f"src.service.{fq}"]["chains"]
+        }
+        assert triggers == {route}

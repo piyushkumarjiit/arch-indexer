@@ -5207,6 +5207,8 @@ class _HonoApps:
                 return
             trailing_slash = len(path) > 1 and path.endswith("/")
             h_name, h_fq = _resolve_hono_handler(args[-1], rel, src, names, self.module_names)
+            cb = _inline_callback_node(_unwrap_ts_value(args[-1]))
+            span = cb if cb is not None else n
             if prop == "on":
                 u0 = _unwrap_ts_value(args[0]) or args[0]
                 if u0.type == "array":
@@ -5229,9 +5231,9 @@ class _HonoApps:
                 self.routes.append(
                     {
                         "file_path": rel,
-                        "line": n.start_point[0] + 1,
-                        "col": n.start_point[1],
-                        "block_end_line": n.end_point[0] + 1,
+                        "line": span.start_point[0] + 1,
+                        "col": span.start_point[1],
+                        "block_end_line": span.end_point[0] + 1,
                         "method": method,
                         "name": h_name or "",
                         "symbol_fqname": h_fq,

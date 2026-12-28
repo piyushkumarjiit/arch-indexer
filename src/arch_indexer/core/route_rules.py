@@ -2325,7 +2325,8 @@ def _extract_fluent_builder_pack(
                 item = dict(r)
                 item["route_or_trigger"] = entry["path"]
                 item["confidence"] = entry["confidence"]
-                if entry.get("handler_fq"):
+                # The pack already names an inline callback; its name is unique across files.
+                if entry.get("handler_fq") and "#L" not in (r.get("symbol_fqname") or ""):
                     item["symbol_fqname"] = entry["handler_fq"]
                 if entry.get("handler_name"):
                     item["name"] = entry["handler_name"]
@@ -2348,9 +2349,13 @@ def _extract_fluent_builder_pack(
                 continue
             if fp in excluded_files or _is_excluded_path(fp, pack.exclude_dir_segments):
                 continue
+            suffix = f"@{fp}" if file_modules.get(fp) in shared_mods else ""
             for entry in entries:
                 if not entry.get("method") or not entry.get("verified"):
                     continue
+                handler_fq = entry.get("handler_fq")
+                if handler_fq and "#L" in handler_fq:
+                    handler_fq += suffix
                 expanded.append(
                     {
                         "kind": pack.kind,
@@ -2361,7 +2366,7 @@ def _extract_fluent_builder_pack(
                         "line": entry["line"],
                         "col": entry.get("col", 0),
                         "block_end_line": entry.get("block_end_line", entry["line"]),
-                        "symbol_fqname": entry.get("handler_fq"),
+                        "symbol_fqname": handler_fq,
                         "auth_symbols_json": entry["auth_symbols_json"],
                         "auth_status": entry["auth_status"],
                         "auth_status_reason": entry["auth_status_reason"],
