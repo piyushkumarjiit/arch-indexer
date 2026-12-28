@@ -478,8 +478,8 @@ def _decode_route_call(
                 m_args = _arg_nodes(grand.child_by_field_name("arguments"))
                 methods = [m.upper() for a in m_args if (m := _unquote_go_string(a, src))]
                 override = ",".join(methods) if methods else None
-        handler_node, wrappers = _unwrap_net_http_handler(args[1], src)
-        return _RouteCall(override, False, args[0], "", handler_node, wrappers)
+        _, wrappers = _unwrap_net_http_handler(args[1], src)
+        return _RouteCall(override, False, args[0], "", args[1], wrappers)
     if kind == "gin":
         if method_name in _GIN_VERBS or method_name == "Any":
             if n < 2 and not explicit:
@@ -680,6 +680,8 @@ def _go_server_runs_always(call: Node) -> bool:
     if _go_runs_always(call):
         return True
     p = call.parent
+    if p is not None and p.type == "expression_list":
+        p = p.parent
     # Allow `if err := http.ListenAndServe(...); err != nil { ... }` when the `if` is top-level.
     if (
         p is not None
@@ -692,7 +694,7 @@ def _go_server_runs_always(call: Node) -> bool:
         return (
             block is not None
             and block.parent is not None
-            and block.parent.type in ("function_declaration", "method_declaration", "func_literal")
+            and block.parent.type in ("function_declaration", "method_declaration")
         )
     return False
 
@@ -2485,7 +2487,7 @@ class GoPlugin(LanguagePlugin):
                     if not txt:
                         continue
                     head, _, rest = txt.partition(".")
-                    if not rest and head in local_names:
+                    if head in local_names and (not rest or head not in ltypes):
                         continue
                     if head in ltypes:
                         cand = f"{ltypes[head]}.{rest}" if rest else ltypes[head]
@@ -2780,6 +2782,7 @@ class GoPlugin(LanguagePlugin):
                         raw_imps.get("http") == "net/http"
                         and ft_call
                         in ("http.ListenAndServe", "http.ListenAndServeTLS", "http.Serve")
+                        and not saw_return
                         and _go_server_runs_always(node)
                     ):
                         h_idx = 3 if ft_call == "http.ListenAndServeTLS" else 1
@@ -3602,9 +3605,10 @@ class GoPlugin(LanguagePlugin):
                 txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
                 if not txt or txt in names:
                     continue
-                if "." not in txt and txt in fn_locals[0]:
+                head, _, rest = txt.partition(".")
+                if head in fn_locals[0] and (not rest or head not in lt):
                     continue
-                fq, is_int = resolve_callee(txt, lt, recv_struct)
+                fq, is_int = resolve_callee(txt, lt, recv_struct, allow_known_names=False)
                 if is_int and fq in own_guards:
                     names.append(txt)
             return names
@@ -3715,6 +3719,8 @@ class GoPlugin(LanguagePlugin):
             fn_text: str,
             local_types: dict[str, str],
             recv_struct_fq: str | None,
+            *,
+            allow_known_names: bool = True,
         ) -> tuple[str, bool]:
             """Return ``(resolved_fqname, is_internal)``."""
             parts = fn_text.split(".")
@@ -3755,7 +3761,7 @@ class GoPlugin(LanguagePlugin):
             same_pkg = f"{module_name}.{fn_text}" if module_name else fn_text
             if same_pkg in known_fqnames:
                 return same_pkg, True
-            if "." not in fn_text and fn_text in known_names:
+            if allow_known_names and "." not in fn_text and fn_text in known_names:
                 return known_names[fn_text], True
             return fn_text, False
 

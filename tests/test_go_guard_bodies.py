@@ -436,6 +436,133 @@ def test_go_conditional_mount_keeps_prior_guards(tmp_path: Path) -> None:
             },
             "/open",
         ),
+        (
+            "package-var-not-cross-package-guard",
+            {
+                "go.mod": "module example.com/app\n\ngo 1.22\n",
+                "auth/guard.go": (
+                    "package auth\n"
+                    'import "net/http"\n'
+                    "func RequireLogin(next http.Handler) http.Handler {\n"
+                    "\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n"
+                    '\t\tif r.Header.Get("Authorization") == "" {\n'
+                    '\t\t\thttp.Error(w, "no", 401)\n'
+                    "\t\t\treturn\n"
+                    "\t\t}\n"
+                    "\t\tnext.ServeHTTP(w, r)\n"
+                    "\t})\n"
+                    "}\n"
+                ),
+                "main.go": (
+                    "package main\n"
+                    'import (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+                    "var RequireLogin = func(next http.Handler) http.Handler { return next }\n"
+                    "func list(w http.ResponseWriter, r *http.Request) {}\n"
+                    "func main() {\n"
+                    "\tr := chi.NewRouter()\n"
+                    "\tr.Use(RequireLogin)\n"
+                    '\tr.Get("/open", list)\n'
+                    "}\n"
+                ),
+            },
+            "/open",
+        ),
+        (
+            "local-var-shadows-imported-guard-pkg",
+            {
+                "go.mod": "module example.com/app\n\ngo 1.22\n",
+                "auth/guard.go": (
+                    "package auth\n"
+                    'import "net/http"\n'
+                    "func RequireLogin(next http.Handler) http.Handler {\n"
+                    "\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n"
+                    '\t\tif r.Header.Get("Authorization") == "" {\n'
+                    '\t\t\thttp.Error(w, "no", 401)\n'
+                    "\t\t\treturn\n"
+                    "\t\t}\n"
+                    "\t\tnext.ServeHTTP(w, r)\n"
+                    "\t})\n"
+                    "}\n"
+                ),
+                "main.go": (
+                    "package main\n"
+                    "import (\n"
+                    '\t"net/http"\n'
+                    '\t"github.com/go-chi/chi/v5"\n'
+                    '\t"example.com/app/auth"\n'
+                    '\t"example.com/ext"\n'
+                    ")\n"
+                    "func list(w http.ResponseWriter, r *http.Request) {}\n"
+                    "func main() {\n"
+                    "\t_ = auth.RequireLogin\n"
+                    "\tauth := ext.NewNoopAuth()\n"
+                    "\tr := chi.NewRouter()\n"
+                    "\tr.Use(auth.RequireLogin)\n"
+                    '\tr.Get("/open", list)\n'
+                    "}\n"
+                ),
+            },
+            "/open",
+        ),
+        (
+            "early-return-before-listen-and-serve",
+            {
+                "go.mod": "module example.com/app\n\ngo 1.22\n",
+                "main.go": (
+                    "package main\n"
+                    'import "net/http"\n'
+                    "func LoggedIn(next http.Handler) http.Handler {\n"
+                    "\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n"
+                    '\t\tif r.Header.Get("Authorization") == "" {\n'
+                    '\t\t\thttp.Error(w, "no", 401)\n'
+                    "\t\t\treturn\n"
+                    "\t\t}\n"
+                    "\t\tnext.ServeHTTP(w, r)\n"
+                    "\t})\n"
+                    "}\n"
+                    "func list(w http.ResponseWriter, r *http.Request) {}\n"
+                    "func main() {\n"
+                    "\tmux := http.NewServeMux()\n"
+                    '\tmux.HandleFunc("GET /open", list)\n'
+                    "\tdevMode := true\n"
+                    "\tif devMode {\n"
+                    '\t\thttp.ListenAndServe(":8080", mux)\n'
+                    "\t\treturn\n"
+                    "\t}\n"
+                    '\thttp.ListenAndServe(":8080", LoggedIn(mux))\n'
+                    "}\n"
+                ),
+            },
+            "/open",
+        ),
+        (
+            "if-err-listen-and-serve-inside-closure",
+            {
+                "go.mod": "module example.com/app\n\ngo 1.22\n",
+                "main.go": (
+                    "package main\n"
+                    'import "net/http"\n'
+                    "func LoggedIn(next http.Handler) http.Handler {\n"
+                    "\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n"
+                    '\t\tif r.Header.Get("Authorization") == "" {\n'
+                    '\t\t\thttp.Error(w, "no", 401)\n'
+                    "\t\t\treturn\n"
+                    "\t\t}\n"
+                    "\t\tnext.ServeHTTP(w, r)\n"
+                    "\t})\n"
+                    "}\n"
+                    "func list(w http.ResponseWriter, r *http.Request) {}\n"
+                    "func main() {\n"
+                    "\tmux := http.NewServeMux()\n"
+                    '\tmux.HandleFunc("GET /open", list)\n'
+                    "\t_ = func() {\n"
+                    '\t\tif err := http.ListenAndServe(":8080", LoggedIn(mux)); err != nil {}\n'
+                    "\t}\n"
+                    "}\n"
+                ),
+            },
+            "/open",
+        ),
     ],
 )
 def test_go_open_shapes_never_protected(
@@ -483,3 +610,65 @@ def test_go_two_parents_only_one_guarded(tmp_path: Path) -> None:
     )
     assert statuses["/priv/items"] == [AUTH_STATUS_PROTECTED]
     assert statuses["/pub/items"] == [AUTH_STATUS_NOT_DETERMINED]
+
+
+def test_go_if_err_listen_and_serve_protects_top_level(tmp_path: Path) -> None:
+    """Top-level `if err := http.ListenAndServe(..., LoggedIn(mux)); err != nil` protects mux."""
+    statuses = _index_go(
+        tmp_path,
+        "if_err_listen",
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": (
+                "package main\n"
+                'import "net/http"\n'
+                "func LoggedIn(next http.Handler) http.Handler {\n"
+                "\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n"
+                '\t\tif r.Header.Get("Authorization") == "" {\n'
+                '\t\t\thttp.Error(w, "no", 401)\n'
+                "\t\t\treturn\n"
+                "\t\t}\n"
+                "\t\tnext.ServeHTTP(w, r)\n"
+                "\t})\n"
+                "}\n"
+                "func list(w http.ResponseWriter, r *http.Request) {}\n"
+                "func main() {\n"
+                "\tmux := http.NewServeMux()\n"
+                '\tmux.HandleFunc("GET /items", list)\n'
+                '\tif err := http.ListenAndServe(":8080", LoggedIn(mux)); err != nil {}\n'
+                "}\n"
+            ),
+        },
+    )
+    assert statuses["/items"] == [AUTH_STATUS_PROTECTED]
+
+
+def test_go_net_http_handler_factory_preserved(tmp_path: Path) -> None:
+    """Handler factory call `mux.HandleFunc("GET /items", makeHandler(db))` resolves to makeHandler."""
+    repo = tmp_path / "factory"
+    cache = tmp_path / "cache_factory"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n\ngo 1.22\n", encoding="utf-8")
+    (repo / "main.go").write_text(
+        "package main\n"
+        'import "net/http"\n'
+        "func makeHandler(db any) http.HandlerFunc {\n"
+        "\treturn func(w http.ResponseWriter, r *http.Request) {}\n"
+        "}\n"
+        "func main() {\n"
+        "\tvar db any\n"
+        "\tmux := http.NewServeMux()\n"
+        '\tmux.HandleFunc("GET /items", makeHandler(db))\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        run_index(repo, cache_dir=cache, offline=True)
+    store = IndexStore.from_repo(repo, cache_dir_override=cache)
+    try:
+        eps, _ = query_entrypoints(store.conn, kind="http")
+    finally:
+        store.close()
+    assert len(eps) == 1
+    assert eps[0]["route_or_trigger"] == "/items"
+    assert eps[0]["name"] == "makeHandler"
