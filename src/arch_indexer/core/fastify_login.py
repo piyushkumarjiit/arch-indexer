@@ -258,9 +258,7 @@ class FastifyLogin:
                 found.append((KINDS.index(hook.kind), _label(hook.code)))
         for fp_child, fp_pos in self.unit.fp_mounts.get(scope, ()):
             if fp_child not in seen and (at_pos is None or fp_pos < at_pos):
-                found.append(
-                    self.refusal(fp_child, route, (*seen, scope), at_pos=None, up=False)
-                )
+                found.append(self.refusal(fp_child, route, (*seen, scope), at_pos=None, up=False))
         mounts = self.unit.mounts.get(scope, [])
         if up and mounts and scope not in seen:
             above = [
@@ -318,7 +316,7 @@ class FastifyLogin:
         once = all(len(m) == 1 for m in self.unit.mounts.values())
         sure = once and self.unit.apps > 0 and not self.unit.prefixed and fixed
         route = Route(path, method, sure)
-        refused, by = self.refusal(scope, route, at_pos=at)
+        refused, by = self.refusal(scope, route, at_pos=self.unit.placed(call, scope))
         for i, kind in enumerate(KINDS):
             if kind == "preHandler" and not _keeps_headers(own.get("schema")):
                 return []

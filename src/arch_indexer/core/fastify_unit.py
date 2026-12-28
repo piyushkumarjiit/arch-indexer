@@ -892,6 +892,27 @@ class FastifyUnit:
             on = _f(on, "object") or _f(on, "function")
         return bool(name) and _txt(on) == name
 
+    def placed(self, call: Node, scope: Scope) -> int:
+        """Where a call runs among the statements that set up an instance, or -1.
+
+        A call that is not a direct statement may run earlier than it is written (a
+        hoisted helper), so no fp() hook counts as placed before it.
+        """
+        cur, up = call, call.parent
+        while up is not None and (
+            (up.type == "member_expression" and _f(up, "object") == cur)
+            or (up.type == "call_expression" and _f(up, "function") == cur)
+            or up.type == "await_expression"
+        ):
+            cur, up = up, up.parent
+        direct = (
+            up is not None
+            and up.type == "expression_statement"
+            and up.parent is not None
+            and up.parent.start_byte == self.blocks.get(scope)
+        )
+        return call.start_byte if direct else -1
+
     def use(self, n: Node, rel: str, scope: Scope) -> None:
         """One use of an instance, or of a call that gives it back."""
         up = n.parent
@@ -914,7 +935,7 @@ class FastifyUnit:
                 raise Unrecognised("spread argument")
             i = [a.id for a in _kids(up)].index(n.id)
             child_scope: Scope = (where, fn.start_byte, i)
-            pos = up.parent.start_byte
+            pos = self.placed(up.parent, scope)
             prev = self.mount_pos.get((scope, child_scope))
             self.mount_pos[(scope, child_scope)] = pos if prev is None else min(prev, pos)
             self.given(fn, i, where, {scope})
@@ -1253,29 +1274,14 @@ class FastifyUnit:
                 raise Unrecognised(f"hook {kind}")
             self.hooks.append(Hook(kind or "", cb, rel, scope, call))
         elif call and name == "register" and given:
-            cur = call
-            up = cur.parent
-            while up is not None and (
-                (up.type == "member_expression" and _f(up, "object") == cur)
-                or (up.type == "call_expression" and _f(up, "function") == cur)
-                or up.type == "await_expression"
-            ):
-                cur, up = up, up.parent
-            unconditional = (
-                up is not None
-                and up.type == "expression_statement"
-                and up.parent is not None
-                and up.parent.start_byte == self.blocks.get(scope)
-            )
+            placed = self.placed(call, scope)
             self.plugin(
                 given[0],
                 given[1] if given[1:] else None,
                 rel,
                 {scope},
-                # A register that is not a direct statement may run earlier than it is
-                # written (a hoisted helper), so no fp() hook counts as placed before it.
-                reg_pos=(scope, call.start_byte if unconditional else -1),
-                sure=unconditional,
+                reg_pos=(scope, placed),
+                sure=placed >= 0,
             )
         elif call and name == "setErrorHandler" and len(given) == 1:
             logs: list[Node] = []
