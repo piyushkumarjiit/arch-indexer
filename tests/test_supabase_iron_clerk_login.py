@@ -574,6 +574,28 @@ OPEN_TWINS: dict[str, tuple[dict[str, str], str, str | None]] = {
         "app/api/items/route.ts",
         "not_determined",
     ),
+    "iron_views": (
+        _next_iron(
+            "export async function GET() {\n"
+            "  const session = await getIronSession(await cookies(), { password: 'x', cookieName: 'y' })\n"
+            "  if (!session.views) return new Response('no', { status: 401 })\n"
+            "  return NextResponse.json([])\n"
+            "}\n"
+        ),
+        "app/api/items/route.ts",
+        "not_determined",
+    ),
+    "iron_onboarded": (
+        _next_iron(
+            "export async function GET() {\n"
+            "  const session = await getIronSession(await cookies(), { password: 'x', cookieName: 'y' })\n"
+            "  if (!session.onboarded) return new Response('no', { status: 401 })\n"
+            "  return NextResponse.json([])\n"
+            "}\n"
+        ),
+        "app/api/items/route.ts",
+        "not_determined",
+    ),
     "iron_spread_cart_id": (
         _next_iron(
             "export async function GET() {\n"
