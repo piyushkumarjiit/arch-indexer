@@ -293,7 +293,11 @@ def _forward_simulate_acyclic(
             if gn == node and (limit_pos is None or gpos < limit_pos):
                 timeline.append((gpos, 0, gname))
         for e in edges:
-            if e.parent == node and e.escape_guards and (limit_pos is None or e.order_pos < limit_pos):
+            if (
+                e.parent == node
+                and e.escape_guards
+                and (limit_pos is None or e.order_pos < limit_pos)
+            ):
                 timeline.append((e.order_pos, 1, e.child))
         timeline.sort()
 
@@ -466,7 +470,7 @@ def test_randomised_graph_and_ordering_invariants_fixed_seed() -> None:
         for p in paths:
             assert p.node_path[-1] == target
             assert len(p.node_path) == len(set(p.node_path))
-            for u, v in zip(p.node_path, p.node_path[1:]):
+            for u, v in zip(p.node_path, p.node_path[1:], strict=False):
                 assert (u, v) in edge_pairs
             assert p.full_path.startswith("/")
             assert p.full_path.endswith("/target")
@@ -506,6 +510,9 @@ def test_randomised_graph_and_ordering_invariants_fixed_seed() -> None:
             )
         for gn, gpos, gname in shuffled_guards:
             g2.add_guard(gn, order_pos=gpos, guard=gname)
-        assert g2.compose_route(
-            target, path=route_path, order_pos=route_pos, route_guards=route_guards
-        ) == paths
+        assert (
+            g2.compose_route(
+                target, path=route_path, order_pos=route_pos, route_guards=route_guards
+            )
+            == paths
+        )
