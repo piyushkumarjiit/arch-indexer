@@ -2447,20 +2447,22 @@ class _Resolver:
     def login_guards(self, module: str, decorators: list[str], flask: bool = False) -> list[str]:
         """The decorators among ``decorators`` that always refuse an anonymous caller."""
         self._guard_reader.vet = self.hooks.harmless if flask and decorators else None
-        guards, known = [], []
-        for text in decorators:
-            head = re.split(r"[(#]", text, maxsplit=1)[0]
-            name = re.sub(r"\s+", "", head)
-            called = text[len(head) :].lstrip().startswith("(")
-            lib = self.library_login(module, name)
-            guard = GuardRef(name, module, text if called else None)
-            if lib is None:
-                guards.append(guard)
-            elif lib in LIBRARY_LOGINS or self._asks(lib, guard):
-                known.append(lib.rpartition(".")[2])
-        read = resolve_guards(guards, self.guard_target, reader=self._guard_reader).auth_symbols
-        self._guard_reader.vet = None
-        return list(dict.fromkeys([*read, *known]))
+        try:
+            guards, known = [], []
+            for text in decorators:
+                head = re.split(r"[(#]", text, maxsplit=1)[0]
+                name = re.sub(r"\s+", "", head)
+                called = text[len(head) :].lstrip().startswith("(")
+                lib = self.library_login(module, name)
+                guard = GuardRef(name, module, text if called else None)
+                if lib is None:
+                    guards.append(guard)
+                elif lib in LIBRARY_LOGINS or self._asks(lib, guard):
+                    known.append(lib.rpartition(".")[2])
+            read = resolve_guards(guards, self.guard_target, reader=self._guard_reader).auth_symbols
+            return list(dict.fromkeys([*read, *known]))
+        finally:
+            self._guard_reader.vet = None
 
     def _asks(self, lib: str, guard: GuardRef) -> bool:
         """Whether the argument of a library decorator refuses a stranger."""

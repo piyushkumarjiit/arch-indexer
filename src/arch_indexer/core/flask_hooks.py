@@ -85,7 +85,9 @@ def _around(n: Node, kind: str = "function_definition") -> Node | None:
 
 
 def _login_key(key: Node | None) -> bool:
-    return bool(ar._PY_IDENTITY.match(f"session.{_txt(key)}")) or _txt(key) == "_user_id"
+    raw = (key.text or b"").decode("utf-8", "replace") if key else ""
+    text = re.sub(r"^[rRuUfFbB]+(?=['\"])", "", raw).strip("\"'")
+    return bool(ar._PY_IDENTITY.match(f"session.{text}")) or text == "_user_id"
 
 
 def _stored(n: Node) -> bool:
@@ -106,7 +108,8 @@ def _bound(fn: Node | None) -> dict[str, list[tuple[Node, Node | None]]]:
             if kind != "nonlocal_statement" and (not kind or _around(n) != fn):
                 continue
             plain = kind == "assignment" and _f(n.parent, "left") == n
-            if plain or _stored(n) or re.search("parameter|pattern|target|nonlocal", kind):
+            walrus = kind == "named_expression" and _f(n.parent, "name") == n
+            if plain or walrus or _stored(n) or re.search("parameter|pattern|target|nonlocal", kind):
                 found.setdefault(_txt(n), []).append((n, _f(n.parent, "right") if plain else None))
         fn = _around(fn)
     return found
@@ -301,7 +304,7 @@ class HookReader:
         try:
             while self.todo:
                 self.module, n, self.every = self.todo.pop()
-                if n is None or len(seen) > _MAX_STEPS:
+                if n is None or self.module not in self.texts or len(seen) > _MAX_STEPS:
                     return False
                 if (at := (self.module, n.start_byte, n.end_byte, self.every)) not in seen:
                     seen.add(at)
@@ -538,11 +541,18 @@ class HookReader:
         key = _f(p, "subscript") if p.type == "subscript" else None
         if attr == "setdefault":
             key = next(iter(_kids(_f(p.parent, "arguments"))), None)
-        elif attr in {"sid", "new"} and _stored(p):
+        elif attr and _stored(p) and attr not in {"permanent", "modified"}:
             raise _Exit("unresolved")
         elif _SESSION_USES.match(attr) or (key and _f(p, "value") == n and not _stored(p)):
             return
-        if key is None or key.type != "string" or re.search(r"[{\\]", _txt(key)) or _login_key(key):
+        prefixed = bool(key and not (key.text or b"").startswith((b'"', b"'")))
+        if (
+            key is None
+            or key.type != "string"
+            or prefixed
+            or re.search(r"[{\\]", _txt(key))
+            or _login_key(key)
+        ):
             raise _Exit("unresolved")
 
     def follow(self, name: str, found: list[tuple[str, Node]]) -> None:

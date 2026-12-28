@@ -569,3 +569,45 @@ def test_django_answers_are_not_used_for_a_flask_user(tmp_path: Path, ask: str) 
         '            return redirect("/login")\n        return f(*a, **k)\n    return w\n'
     )
     assert not _protected(tmp_path, {"app.py": TOP + guard + ROUTE})
+
+
+@pytest.mark.parametrize(
+    "hook",
+    [
+        HOOK + 'session[r"user_id"] = 1',
+        HOOK + 'session[f"user_id"] = 1',
+        HOOK + 'session[u"user_id"] = 1',
+        HOOK + 'session.setdefault(f"user_id", 1)',
+        f'{SESSIONS}class S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return {{f"user_id": 1}}\napp.session_interface = S()',
+        HOOK + 'tok = request.headers.get("X-Token")\n    if (tok := "guest"):\n        ' + SIGN,
+        HOOK + "session.get = lambda *a: 1",
+    ],
+    ids=[
+        "raw_string_key",
+        "f_string_key",
+        "unicode_string_key",
+        "setdefault_f_string_key",
+        "session_interface_f_string_pair",
+        "walrus_rebind",
+        "session_attr_write",
+    ],
+)
+def test_open_app_review_bypasses_closed(tmp_path: Path, hook: str) -> None:
+    assert not _protected(tmp_path, {"app.py": TOP + GUARD + hook + ROUTE})
+
+
+def test_login_guards_on_test_module_does_not_keyerror(tmp_path: Path) -> None:
+    test_file = tmp_path / "tests" / "test_app.py"
+    test_file.parent.mkdir(parents=True)
+    helper_guard = (
+        "def check():\n    return True\n"
+        "def login_required(f):\n    @wraps(f)\n    def inner(*a, **k):\n"
+        '        if not check():\n            return redirect("/login")\n'
+        "        return f(*a, **k)\n    return inner\n"
+    )
+    test_file.write_text(TOP + helper_guard + ROUTE, encoding="utf-8")
+    records = [{"module": "tests.test_app", "path": "tests/test_app.py"}]
+    parser = Parser(Language(tspython.language()))
+    names = _Resolver(parser, tmp_path, records, lambda name, _project, _path: name, {})
+    assert names.login_guards("tests.test_app", ["login_required"], flask=True) == []
+    assert names._guard_reader.vet is None
