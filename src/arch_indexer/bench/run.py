@@ -25,6 +25,7 @@ from arch_indexer.bench.reach_bench import benchmark_reach
 from arch_indexer.bench.score import (
     compute_totals,
     format_login_summary,
+    format_totals_summary,
     score_repo,
     verify_key_sha256,
 )
@@ -772,6 +773,9 @@ def main(argv: list[str] | None = None) -> int:
     login_summary = format_login_summary(payload)
     if login_summary:
         print(login_summary)
+    totals_summary = format_totals_summary(payload)
+    if totals_summary:
+        print(totals_summary)
     return 0 if payload["summary"]["failed"] == 0 else 1
 
 
