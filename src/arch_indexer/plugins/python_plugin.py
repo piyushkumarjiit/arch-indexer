@@ -25,6 +25,7 @@ from arch_indexer.core.ast_roles import (
     collect_imported_packages,
 )
 from arch_indexer.core.auth_resolver import (
+    LIBRARY_ASKS,
     LIBRARY_LOGINS,
     GuardRef,
     PythonReader,
@@ -44,6 +45,7 @@ from arch_indexer.core.config import (
     get_node_heap_mb,
 )
 from arch_indexer.core.django_orm import OrmBinding, resolve_django_orm_rhs
+from arch_indexer.core.django_views import class_logins
 from arch_indexer.core.drf_permissions import DrfReader
 from arch_indexer.core.drf_views import PATCHES, Cls, Given
 from arch_indexer.core.receiver_types import python_target_names, unwrap_python_type
@@ -995,7 +997,7 @@ _DJANGO_BASE_COMMAND_TARGETS = frozenset(
     }
 )
 _DJANGO_AUTH_WRAPPERS = frozenset(
-    {"permission_required", "staff_member_required", "user_passes_test"}
+    {"login_required", "permission_required", "staff_member_required", "user_passes_test"}
 )
 _PY_IMPORT_RE = re.compile(
     r"^\s*(?:from\s+([\w.]+\s+import\s+(?:\([^)]*\)|.*))|import\s+(.+))", re.MULTILINE
@@ -1003,9 +1005,6 @@ _PY_IMPORT_RE = re.compile(
 # A route in a file without any of these cannot depend on another file's guards.
 _ROUTE_MARKER_RE = re.compile(r"^\s*@|urlpatterns|add_url_rule", re.MULTILINE)
 _DJANGO_REFUSALS = {"HttpResponseNotAllowed", "HttpResponseBadRequest", "HttpResponseNotFound"}
-_DJANGO_AUTH_MIXINS = frozenset(
-    {"LoginRequiredMixin", "PermissionRequiredMixin", "UserPassesTestMixin"}
-)
 _DJANGO_CONVERTER_RE = re.compile(r"<(?:[A-Za-z_][A-Za-z0-9_]*:)?([A-Za-z_][A-Za-z0-9_]*)>")
 _DJANGO_NAMED_GROUP_RE = re.compile(r"\(\?P<([A-Za-z_][A-Za-z0-9_]*)>")
 
@@ -1872,7 +1871,7 @@ def _gather_module_facts(
                     _record_rebinds(facts, node.named_children[-1], source_bytes)
             for local, target in _import_bindings(node, source_bytes, importable, is_package):
                 if (
-                    local in facts.bindings
+                    facts.bindings.get(local, target) != target  # the same import binds the same
                     or local in facts.variables
                     or local in facts.functions
                     or local in facts.classes
@@ -2416,29 +2415,26 @@ class _Resolver:
                 return self.login_target(beside, symbol, depth + 1)
         return target
 
-    def library_login(self, module: str, name: str) -> bool:
-        """Whether ``name`` is surely a library's ``login_required``, not the project's own."""
+    def library_login(self, module: str, name: str) -> str | None:
+        """The library login decorator that ``name`` surely is, not one of the project's own."""
         facts = self.facts(module)
         if facts is None or self.replaced(module, name):
-            return False
+            return None
         head = _head(name)
         if re.search(rb"\b(globals|locals|exec)\s*\(", facts.source_bytes) or re.search(
             rf"\bsetattr\s*\(\s*{re.escape(head)}\b".encode(), facts.source_bytes
         ):
-            return False
+            return None
+        known = LIBRARY_LOGINS | LIBRARY_ASKS.keys()
         target = self.login_target(module, name)
-        if target is not None or name != "login_required":
-            return target is not None and target[0] == "external" and target[1] in LIBRARY_LOGINS
-        if facts.star_imports:
-            pkg = module.split(".")[:-1]
-            mods = facts.star_imports - {"flask"}
-            if any(m in self.paths or ".".join([*pkg, m]) in self.paths for m in mods):
-                return False
-            stars = {f"{m}.login_required" for m in mods}
-            return bool(stars) and stars <= LIBRARY_LOGINS
-        # Bound nowhere in the file: importing it fails, so it serves no route at all.
-        text = re.sub(rb"(?m)^\s*@\s*login_required\b", b"", facts.source_bytes)
-        return b"login_required" not in text
+        if target is not None:
+            return target[1] if target[0] == "external" and target[1] in known else None
+        pkg = module.split(".")[:-1]
+        mods = facts.star_imports - {"flask"}
+        if any(m in self.paths or ".".join([*pkg, m]) in self.paths for m in mods):
+            return None
+        stars = {f"{m}.{name}" for m in mods}
+        return min(stars) if stars and stars <= known else None
 
     def login_guards(self, module: str, decorators: list[str]) -> list[str]:
         """The decorators among ``decorators`` that always refuse an anonymous caller."""
@@ -2447,12 +2443,33 @@ class _Resolver:
             head = re.split(r"[(#]", text, maxsplit=1)[0]
             name = re.sub(r"\s+", "", head)
             called = text[len(head) :].lstrip().startswith("(")
-            if self.library_login(module, name):
-                known.append("login_required")
-            else:
-                guards.append(GuardRef(name, module, text if called else None))
+            lib = self.library_login(module, name)
+            guard = GuardRef(name, module, text if called else None)
+            if lib is None:
+                guards.append(guard)
+            elif lib in LIBRARY_LOGINS or self._asks(lib, guard):
+                known.append(lib.rpartition(".")[2])
         read = resolve_guards(guards, self.guard_target, reader=self._guard_reader).auth_symbols
         return list(dict.fromkeys([*read, *known]))
+
+    def _asks(self, lib: str, guard: GuardRef) -> bool:
+        """Whether the argument of a library decorator refuses a stranger."""
+
+        def target(name: str, module: str) -> ResolvedTarget | None:
+            if name == guard.name:
+                return ResolvedTarget("library", library_name=lib, options={})
+            return self.guard_target(name, module)
+
+        return bool(resolve_guards([guard], target, reader=self._guard_reader).auth_symbols)
+
+    def class_guards(self, cls: Cls, only: str = "") -> list[str]:
+        """Login decorators on a Django view class or its ``dispatch``, or the one called so."""
+        facts = self.facts(cls[0])
+        texts = facts.class_decorators.get(cls[1], []) if facts else []
+        name = re.compile(rf"([\w.]+\.)?({'|'.join(_DJANGO_AUTH_WRAPPERS)})\b")
+        return self.login_guards(
+            cls[0], [t for t in texts if name.match(t) and only in {"", re.sub(r"\s+", "", t)}]
+        )
 
     def bound_locally(self, module: str, node: Node, name: str) -> bool:
         """Whether a function or class around ``node`` has its own ``name``."""
@@ -2472,8 +2489,7 @@ class _Resolver:
         facts = self.facts(module)
         if facts is None or name in facts.rebound or (fn := facts.functions.get(name)) is None:
             return []
-        known = [attr for _, attr in fn.decorators if attr in _DJANGO_AUTH_WRAPPERS]
-        return list(dict.fromkeys([*known, *self.login_guards(module, fn.decorator_texts)]))
+        return self.login_guards(module, fn.decorator_texts)
 
     def drf_reader(self) -> DrfReader:
         """The reader for Django REST views, with the project's settings files loaded."""
@@ -3769,23 +3785,14 @@ def _resolve_django_view(
             break
         if _django_as_view_target(curr, source_bytes) is not None:
             break
-        name_node = fn_node
-        if fn_node.type == "call":
-            name_node = fn_node.child_by_field_name("function")
-            if name_node is None:
-                break
-        fn_short = _get_node_text(name_node, source_bytes).rsplit(".", 1)[-1]
         args_node = curr.child_by_field_name("arguments")
         call_args = (
             [c for c in args_node.named_children if c.type != "comment"] if args_node else []
         )
         if len(call_args) != 1 or call_args[0].type == "keyword_argument":
             break
-        if fn_short in _DJANGO_AUTH_WRAPPERS and fn_short not in auth_symbols:
-            auth_symbols.append(fn_short)
-        else:
-            text = _get_node_text(fn_node, source_bytes)
-            auth_symbols += resolver.login_guards(module_name, [text])
+        text = _get_node_text(fn_node, source_bytes)
+        auth_symbols += resolver.login_guards(module_name, [text])
         if not wrapper_methods:
             wrapper_methods = _extract_django_decorator_methods(fn_node, source_bytes)
         curr = call_args[0]
@@ -3836,29 +3843,11 @@ def _resolve_django_view(
             found = [resolver.django_view_guards(v[1], v[2]) if v else [] for v in views]
             guards = [s for syms in found for s in syms] if all(found) else []
         auth_symbols = list(dict.fromkeys([*auth_symbols, *guards]))
-    class_stack = [(target_mod, target_name)] if trusted else []
-    seen_classes: set[tuple[str, str]] = set()
-    while class_stack:
-        cls_key = class_stack.pop()
-        cls_facts = resolver.facts(cls_key[0])
-        if cls_key in seen_classes or cls_facts is None:
-            continue
-        seen_classes.add(cls_key)
-        for dec in cls_facts.class_decorators.get(cls_key[1], ()):
-            short = re.split(r"[(#]", dec, maxsplit=1)[0].strip().rsplit(".", 1)[-1]
-            named = [short] if short in _DJANGO_AUTH_WRAPPERS else []
-            if short == "login_required":
-                named = resolver.login_guards(cls_key[0], [dec])
-            auth_symbols += [n for n in named if n not in auth_symbols]
-        for base in cls_facts.classes.get(cls_key[1], ()):
-            base_short = base.rsplit(".", 1)[-1]
-            if base_short in _DJANGO_AUTH_MIXINS:
-                if base_short not in auth_symbols:
-                    auth_symbols.append(base_short)
-                continue
-            base_target = resolver.resolve_django_symbol(cls_key[0], base)
-            if base_target is not None and base_target[0] == "internal":
-                class_stack.append((base_target[1], base_target[2]))
+    if is_cbv and trusted:
+        given = {k for k, _ in _as_view_call(view_node, source_bytes)}
+        view = target_mod, target_name
+        logins = class_logins(resolver.drf_reader(), view, resolver.class_guards, given)
+        auth_symbols = list(dict.fromkeys([*auth_symbols, *logins]))
     if as_view_actions:
         methods = as_view_actions
     elif wrapper_methods:

@@ -193,6 +193,7 @@ def test_indirect_resource_subclass_and_login_required(tmp_path: Path) -> None:
         {
             "app.py": (
                 "from flask import Flask\n"
+                "from flask_login import login_required\n"
                 "from flask_restx import Api, Namespace, Resource\n"
                 "\n"
                 "app = Flask(__name__)\n"

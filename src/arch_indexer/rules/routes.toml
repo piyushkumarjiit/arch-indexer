@@ -12,7 +12,6 @@ import_prefixes = ["litestar", "litestar_security"]
 controller_bases = ["Controller", "SecureController", "PublicController"]
 class_path_attr = "path"
 function_decorators = true
-auth_decorators = ["protected", "authorized", "requires_auth"]
 auth_kwargs = ["guards", "opt"]
 
 [pack.method_decorators]
@@ -361,7 +360,7 @@ import_prefixes = ["sanic"]
 require_file_import = true
 builder_constructors = ["Sanic", "Blueprint"]
 mount_methods = ["blueprint"]
-auth_decorators = ["protected", "authorized", "login_required"]
+auth_decorators = ["login_required"]
 auth_middleware_patterns = ["auth", "jwt", "bearer", "guard", "protect", "session", "rbac", "acl", "verify"]
 route_methods = { get = "GET", post = "POST", put = "PUT", patch = "PATCH", delete = "DELETE", head = "HEAD", options = "OPTIONS", route = "ANY", add_route = "ANY" }
 examples = { positive = ["""sanic::bp = Blueprint("users", url_prefix="/users")
@@ -384,7 +383,7 @@ require_file_import = true
 builder_constructors = ["Quart", "Blueprint"]
 mount_methods = ["register_blueprint"]
 mount_overrides_prefix = true
-auth_decorators = ["login_required", "auth_required", "roles_required", "protected", "authorized"]
+auth_decorators = ["login_required"]
 route_methods = { get = "GET", post = "POST", put = "PUT", patch = "PATCH", delete = "DELETE", head = "HEAD", options = "OPTIONS", route = "ANY" }
 examples = { positive = ["""quart::bp = Blueprint("api", __name__, url_prefix="/api")
 @bp.get("/health")
@@ -405,7 +404,7 @@ import_prefixes = ["aiohttp"]
 require_file_import = true
 builder_constructors = ["web.RouteTableDef", "RouteTableDef", "web.Application", "Application"]
 mount_methods = ["add_routes"]
-auth_decorators = ["login_required", "protected", "authorized"]
+auth_decorators = ["login_required"]
 auth_middleware_patterns = ["auth", "jwt", "bearer", "guard", "protect", "session", "rbac", "acl", "verify"]
 route_methods = { get = "GET", post = "POST", put = "PUT", patch = "PATCH", delete = "DELETE", head = "HEAD", options = "OPTIONS", add_get = "GET", add_post = "POST", add_put = "PUT", add_patch = "PATCH", add_delete = "DELETE", add_head = "HEAD", add_options = "OPTIONS", add_route = "METHOD_ARG" }
 examples = { positive = ["""aiohttp::routes = web.RouteTableDef()

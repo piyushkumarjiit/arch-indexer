@@ -652,6 +652,7 @@ public class SecuredController {
 def test_python_main_single_quotes_and_login_required():
     code = b"""
 from flask import Flask
+from flask_login import login_required
 app = Flask(__name__)
 
 @app.route("/secure")
