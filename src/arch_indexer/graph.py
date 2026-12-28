@@ -1583,10 +1583,33 @@ def _collect_infra_boundaries(
                             symbol_host_bindings.setdefault(enc["fqname"], []).append(
                                 (host_l, {"path": rel, "line": idx})
                             )
+                            # When BaseAddress is set on a client field in a C# constructor,
+                            # also bind the client identifier at file scope so sibling methods
+                            # using the same client field inherit its BaseAddress host.
+                            if rel.endswith(".cs"):
+                                m_ba = re.search(
+                                    r"\b([A-Za-z_]\w*)\s*\.\s*BaseAddress\s*=",
+                                    line[: um.start()],
+                                )
+                                if m_ba:
+                                    client_ident = m_ba.group(1)
+                                    file_host_bindings.setdefault(rel, []).append(
+                                        (host_l, um.group(0), idx, rel)
+                                    )
+                                    file_host_idents.setdefault((rel, idx, host_l), set()).add(
+                                        client_ident
+                                    )
                         else:
                             file_host_bindings.setdefault(rel, []).append(
                                 (host_l, um.group(0), idx, rel)
                             )
+                            if rel.endswith(".cs") and not ident:
+                                m_init = re.search(
+                                    r"\b([A-Za-z_]\w*)\s*=\s*new(?:\s+HttpClient)?\s*\{[^}]*\bBaseAddress\s*=",
+                                    line[: um.start()],
+                                )
+                                if m_init:
+                                    ident = m_init.group(1)
                             if not ident:
                                 depth = 0
                                 for back in range(idx - 2, max(-1, idx - 12), -1):
