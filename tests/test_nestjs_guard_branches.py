@@ -607,6 +607,26 @@ _OPEN_TWIN_CASES = [
     ),
     pytest.param(
         {
+            "ctrl_src": _ctrl(
+                "@UseGuards(GuestSetter, Multi)",
+                extra_imports="import { GuestSetter } from './gs';\n",
+            ),
+            "extra": {
+                "gs.ts": (
+                    "import { ExecutionContext, Injectable, CanActivate } from '@nestjs/common';\n"
+                    "@Injectable()\nexport class GuestSetter implements CanActivate {\n"
+                    "  canActivate(ctx: ExecutionContext) {\n"
+                    "    ctx.switchToHttp().getRequest<Request>().headers.authorization = 'Bearer guest';\n"
+                    "    return true;\n"
+                    "  }\n"
+                    "}\n"
+                ),
+            },
+        },
+        id="guard-sets-auth-header-via-generic-getrequest",
+    ),
+    pytest.param(
+        {
             "decs": "@Auth()",
             "guard": _sub(
                 _MULTI_GUARD,

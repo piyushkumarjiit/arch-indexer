@@ -5063,7 +5063,7 @@ _NEST_PATCH = re.compile(
     rb"|(?:assign|definePropert\w+|Reflect\.set)\s*\([^;]{0,300}?(?:canActivate|handleRequest)"
 )
 _NEST_LOGIN_SET = re.compile(
-    rb"(?:\breq(?:uest)?|getRequest\([^)]*\))\.headers(?:\.|\[\s*['\"])"
+    rb"(?:\breq(?:uest)?|getRequest(?:<[^<>()]*>)?\([^)]*\))\.headers(?:\.|\[\s*['\"])"
     rb"authorization(?:['\"]\s*\])?\s*(?:\|\||\?\?)?=[^=]",
     re.I,
 )
