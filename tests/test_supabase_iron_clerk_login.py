@@ -197,6 +197,16 @@ PROTECTED_CASES: dict[str, tuple[dict[str, str], str]] = {
         ),
         "app/api/items/route.ts",
     ),
+    "iron_isLoggedIn": (
+        _next_iron(
+            "export async function GET() {\n"
+            "  const session = await getIronSession(await cookies(), { password: 'x', cookieName: 'y' })\n"
+            "  if (!session.isLoggedIn) return new Response('no', { status: 401 })\n"
+            "  return NextResponse.json([])\n"
+            "}\n"
+        ),
+        "app/api/items/route.ts",
+    ),
     "hono_clerk_getAuth": (
         _hono_clerk(
             "app.use('/items', async (c, next) => {\n"
@@ -541,6 +551,50 @@ OPEN_TWINS: dict[str, tuple[dict[str, str], str, str | None]] = {
         ),
         "app/api/items/route.ts",
         None,
+    ),
+    "iron_captcha_passed": (
+        _next_iron(
+            "export async function GET() {\n"
+            "  const session = await getIronSession(await cookies(), { password: 'x', cookieName: 'y' })\n"
+            "  if (!session.captchaPassed) return new Response('no', { status: 403 })\n"
+            "  return NextResponse.json([])\n"
+            "}\n"
+        ),
+        "app/api/items/route.ts",
+        "not_determined",
+    ),
+    "iron_cart_id": (
+        _next_iron(
+            "export async function GET() {\n"
+            "  const session = await getIronSession(await cookies(), { password: 'x', cookieName: 'y' })\n"
+            "  if (!session.cartId) return new Response('no', { status: 401 })\n"
+            "  return NextResponse.json([])\n"
+            "}\n"
+        ),
+        "app/api/items/route.ts",
+        "not_determined",
+    ),
+    "iron_spread_cart_id": (
+        _next_iron(
+            "export async function GET() {\n"
+            "  const session = { ...(await getIronSession(await cookies(), { password: 'x', cookieName: 'y' })) }\n"
+            "  if (!session.cartId) return new Response('no', { status: 401 })\n"
+            "  return NextResponse.json([])\n"
+            "}\n"
+        ),
+        "app/api/items/route.ts",
+        "not_determined",
+    ),
+    "iron_destructured_cart_id": (
+        _next_iron(
+            "export async function GET() {\n"
+            "  const { cartId } = await getIronSession(await cookies(), { password: 'x', cookieName: 'y' })\n"
+            "  if (!cartId) return new Response('no', { status: 401 })\n"
+            "  return NextResponse.json([])\n"
+            "}\n"
+        ),
+        "app/api/items/route.ts",
+        "not_determined",
     ),
 }
 

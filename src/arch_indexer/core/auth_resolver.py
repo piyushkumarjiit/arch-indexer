@@ -110,7 +110,6 @@ SESSION_CALLS: dict[str, tuple[str, ...]] = {
     "@clerk/nextjs/server.currentUser": (),
     "@clerk/nextjs/server.auth": ("userId", "sessionId", "orgId"),
     "@hono/clerk-auth.getAuth": ("userId", "sessionId", "orgId"),
-    "iron-session.getIronSession": ("...",),
 }
 SYNC_SESSION_CALLS = {"@hono/clerk-auth.getAuth"}
 # Library factories, and the member of their result that looks up the session.
@@ -146,6 +145,19 @@ NON_LOGIN_LIBRARIES |= {
     + ("compress", "body-limit", "csrf", "cache", "timeout", "context-storage", "powered-by")
 }
 _CONTEXT_IDENTITY = {"user", "userId", "auth", "session", "currentUser", "account", "jwtPayload"}
+_SESSION_IDENTITY = {
+    "user",
+    "userId",
+    "user_id",
+    "auth",
+    "isLoggedIn",
+    "loggedIn",
+    "isAuthenticated",
+    "authenticated",
+    "currentUser",
+    "account",
+    "principal",
+}
 _ANSWERS = {"json", "text", "html", "body", "newResponse", "notFound", "redirect"}
 
 
@@ -237,6 +249,7 @@ SENT = Val("unknown", "sent")
 UNREAD = Val("unread")
 # One cookie or session value whose name is known and may be a login.
 TOKEN = Val("unread", "token")
+_IRON_SESSION = Val("unread", "session")
 ID = Val("id")
 CMP = Val("cmp")
 MIXED = Val("cmp", "sent")  # a login value together with something from the body or the query
@@ -715,7 +728,18 @@ class TypeScriptReader:
         if v.kind == "supabase":
             return Val("supabase", "auth") if v.data == "client" and key == "auth" else UNKNOWN
         if v.kind == "obj":
-            return v.data.get(key, v.data.get("...", UNDEF))
+            if key in v.data:
+                return v.data[key]
+            if (default := v.data.get("...", UNDEF)) != _IRON_SESSION:
+                return default
+            if key == "?":
+                return UNREAD
+            if _NOT_IDENTITY.match(key) or _NOT_LOGIN_HEADER.search(key):
+                return UNKNOWN
+            if key in _SESSION_IDENTITY:
+                self.reads_identity = True
+                return Val("id", ("lit", None))
+            return TOKEN
         if v.kind in {"req", "res"}:
             norm = key.lower() if v.data == "headers" else key
             if (known := self.env.get(f"{v.kind}:{v.data}.{norm}")) is not None:
@@ -1084,6 +1108,8 @@ class TypeScriptReader:
                 return None
             if target.kind == "library":
                 sym = target.symbol or ""
+                if sym == "iron-session.getIronSession":
+                    return Val("promise", (True, Val("obj", {"...": _IRON_SESSION})))
                 if (fields := SESSION_CALLS.get(sym)) is None:
                     return None
                 val = (
