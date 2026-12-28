@@ -726,7 +726,9 @@ class TypeScriptReader:
         if v in (UNDEF, Val("lit", None)):
             return UNDEF
         if v.kind == "supabase":
-            return Val("supabase", "auth") if v.data == "client" and key == "auth" else UNKNOWN
+            if v.data[0] == "client" and v.data[1][0] and key == "auth":
+                return Val("supabase", ("auth", v.data[1]))
+            return UNKNOWN
         if v.kind == "obj":
             if key in v.data:
                 return v.data[key]
@@ -1007,11 +1009,14 @@ class TypeScriptReader:
                     return self.settle(lambda: self.invoke(args[0], [obj.data[1]]))
                 return obj
             raise _Exit("unresolved", UNDEF)
-        if obj and obj.kind == "supabase" and obj.data == "auth" and prop == "getUser":
-            self.reads_identity = True
-            user_null = Val("id", ("lit", None))
-            res = Val("obj", {"data": Val("obj", {"user": user_null}), "error": UNKNOWN})
-            return Val("promise", (True, res))
+        if obj and obj.kind == "supabase" and obj.data[0] == "auth":
+            if prop == "getUser" and obj.data[1][0]:
+                self.reads_identity = True
+                user_null = Val("id", ("lit", None))
+                res = Val("obj", {"data": Val("obj", {"user": user_null}), "error": UNKNOWN})
+                return Val("promise", (True, res))
+            if prop not in {"getUser", "getSession", "getClaims"}:
+                obj.data[1][0] = False
         if obj and obj.kind == "err" and prop.lower().endswith("response"):
             return Val("resp", obj.data)
         if target and target.kind == "library":
@@ -1019,7 +1024,7 @@ class TypeScriptReader:
                 args_node = _f(n, "arguments")
                 raw_args = (args_node.text or b"").decode("utf-8", "replace") if args_node else ""
                 if not re.search(r"service[_-]?role", raw_args, re.IGNORECASE):
-                    return Val("supabase", "client")
+                    return Val("supabase", ("client", [True]))
                 return UNKNOWN
             if target.symbol in TOKEN_CHECKS and args and self.from_caller(args[0]):
                 self.seen.add("id")
@@ -1041,7 +1046,9 @@ class TypeScriptReader:
             return self.unread(name, prop, args, obj)
         if callee.kind != "function" or {a.kind for a in args} - {"lit", "unknown"}:
             try:
-                return self.summary(callee, args)
+                out = self.summary(callee, args)
+                self._taint_escaped(args)
+                return out
             except _Exit as left:
                 if left.args[0] != "unread":
                     raise
@@ -1372,7 +1379,24 @@ class TypeScriptReader:
         if self.ctx.framework.nest_guard:
             raise _Exit("unresolved", UNDEF)
 
+    def _taint_escaped(self, args: list[Val]) -> None:
+        pending = deque(args)
+        seen: set[int] = set()
+        while pending:
+            v = pending.popleft()
+            if id(v) in seen:
+                continue
+            seen.add(id(v))
+            if v.kind == "obj":
+                pending.extend(v.data.values())
+                if v.data.get("...") == _IRON_SESSION:
+                    v.data.clear()
+                    v.data["..."] = UNREAD
+            elif v.kind == "supabase":
+                v.data[1][0] = False
+
     def unread(self, name: str, prop: str, args: list[Val], obj: Val | None = None) -> Val:
+        self._taint_escaped(args)
         if obj is not None and obj == Val("req", "") and prop in _BODY_METHODS | {"clone"}:
             return obj if prop == "clone" else SENT
         lits = [a.data for a in args if a.kind == "lit"]

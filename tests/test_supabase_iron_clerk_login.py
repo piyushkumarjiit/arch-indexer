@@ -641,6 +641,70 @@ OPEN_TWINS: dict[str, tuple[dict[str, str], str, str | None]] = {
         "app/api/items/route.ts",
         None,
     ),
+    "iron_local_helper_login": (
+        _next_iron(
+            "async function signIn(s: any, body: any) {\n"
+            "  s.user = { email: body.email }\n"
+            "  await s.save()\n"
+            "}\n"
+            "export async function POST(req: Request) {\n"
+            "  const body = await req.json()\n"
+            "  const session = await getIronSession(await cookies(), { password: 'x', cookieName: 'y' })\n"
+            "  await signIn(session, body)\n"
+            "  if (!session.user) return NextResponse.json({ error: 'no' }, { status: 401 })\n"
+            "  return NextResponse.json(session.user)\n"
+            "}\n"
+        ),
+        "app/api/items/route.ts",
+        "not_determined",
+    ),
+    "iron_imported_helper_login": (
+        {
+            **_next_iron(
+                "import { signIn } from '../../../lib/auth'\n"
+                "export async function POST(req: Request) {\n"
+                "  const body = await req.json()\n"
+                "  const session = await getIronSession(await cookies(), { password: 'x', cookieName: 'y' })\n"
+                "  await signIn(session, body)\n"
+                "  if (!session.user) return NextResponse.json({ error: 'no' }, { status: 401 })\n"
+                "  return NextResponse.json(session.user)\n"
+                "}\n"
+            ),
+            "lib/auth.ts": (
+                "export async function signIn(s: any, body: any) {\n"
+                "  s.user = { email: body.email }\n"
+                "  await s.save()\n"
+                "}\n"
+            ),
+        },
+        "app/api/items/route.ts",
+        "not_determined",
+    ),
+    "iron_object_assign": (
+        _next_iron(
+            "export async function POST() {\n"
+            "  const session = await getIronSession(await cookies(), { password: 'x', cookieName: 'y' })\n"
+            "  Object.assign(session, { user: { id: 1 } })\n"
+            "  if (!session.user) return NextResponse.json({ error: 'no' }, { status: 401 })\n"
+            "  return NextResponse.json(session.user)\n"
+            "}\n"
+        ),
+        "app/api/items/route.ts",
+        "not_determined",
+    ),
+    "supabase_signin_then_getuser": (
+        _next_supabase(
+            "export async function POST() {\n"
+            "  const supabase = await createClient()\n"
+            "  await supabase.auth.signInAnonymously()\n"
+            "  const { data: { user } } = await supabase.auth.getUser()\n"
+            "  if (!user) return NextResponse.json({ error: 'no' }, { status: 401 })\n"
+            "  return NextResponse.json(user)\n"
+            "}\n"
+        ),
+        "app/api/items/route.ts",
+        "not_determined",
+    ),
 }
 
 
