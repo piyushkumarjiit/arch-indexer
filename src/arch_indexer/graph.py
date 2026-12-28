@@ -374,11 +374,11 @@ def _relative_fetch_sites(
         name_text = str(fact.get("name_text") or "").strip()
         if name_text not in fetch_callees:
             continue
+        extra = _json_obj(fact.get("extra_json"))
+        params = extra.get("enclosing_params") if isinstance(extra, dict) else None
         if name_text == "fetch":
             if str(fact.get("name_fqname") or "") in symbols_by_fqname:
                 continue
-            extra = _json_obj(fact.get("extra_json"))
-            params = extra.get("enclosing_params") if isinstance(extra, dict) else None
             if isinstance(params, list) and "fetch" in params:
                 continue
         args = _json_list(fact.get("args_json"))
@@ -393,23 +393,25 @@ def _relative_fetch_sites(
             continue
         if arg0.get("kind") != "ref" or not arg0_text:
             continue
-        const_val = literal_consts_by_file.get(fp, {}).get(arg0_text)
-        if _is_rel(const_val):
-            sites.add((fp, line_no))
+        if isinstance(params, list) and arg0_text in params:
             continue
         enc = _enclosing_symbol(symbols_by_file, fp, line_no)
         start_line = enc.get("start_line") if enc else None
-        if start_line is None:
-            continue
-        if fp not in file_lines_cache:
-            try:
-                file_lines_cache[fp] = (
-                    (repo / fp).read_text(encoding="utf-8", errors="replace").splitlines()
-                )
-            except OSError:
-                file_lines_cache[fp] = []
-        rhs = _extract_local_var_rhs(file_lines_cache[fp], int(start_line), line_no, arg0_text)
-        if _is_rel(_unquote_arg(rhs or "")):
+        if start_line is not None:
+            if fp not in file_lines_cache:
+                try:
+                    file_lines_cache[fp] = (
+                        (repo / fp).read_text(encoding="utf-8", errors="replace").splitlines()
+                    )
+                except OSError:
+                    file_lines_cache[fp] = []
+            rhs = _extract_local_var_rhs(file_lines_cache[fp], int(start_line), line_no, arg0_text)
+            if rhs is not None:
+                if _is_rel(_unquote_arg(rhs)):
+                    sites.add((fp, line_no))
+                continue
+        const_val = literal_consts_by_file.get(fp, {}).get(arg0_text)
+        if _is_rel(const_val):
             sites.add((fp, line_no))
     return sites
 

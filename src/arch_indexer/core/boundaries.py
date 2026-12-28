@@ -915,6 +915,8 @@ def _collect_boundaries(
             continue
         fp = row["file_path"]
         line_no = int(row["line"])
+        if fqname == "fetch" and (fp, line_no) in shadowed_fetch_sites:
+            continue
         if fp.endswith(".go") and (
             (
                 (fp, line_no) in go_suppressed_do_sites
@@ -932,7 +934,6 @@ def _collect_boundaries(
             if (
                 _is_js_ts_file(fp, ecos)
                 and (fqname in _GLOBAL_HTTP_CALLEES or fqname in _GLOBAL_JS_FS_CALLEES)
-                and not (fqname == "fetch" and (fp, line_no) in shadowed_fetch_sites)
             ):
                 should_consider = True
             elif _is_js_ts_file(fp, ecos) and fp in node_fs_files and fqname in _NODE_FS_CALLS:

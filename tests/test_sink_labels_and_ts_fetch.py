@@ -151,18 +151,29 @@ def test_svc_canonical_counts_as_unknown_host_outside_call(tmp_path: Path) -> No
         ],
     }
     graph = {
-        "files": [{"path": "src/Client.java", "module_id": "src"}],
-        "nodes": [],
-        "edges": [],
-        "external_sinks": [],
-        "unlinked_external_sinks": [
-            {
-                "id": "svc:billing-service",
-                "kind": "http_api",
-                "label": "billing-service",
-                "evidence": ["src/Client.java:5"],
-            }
+        "files": [
+            {"path": "src/Client.java", "module_id": "src"},
+            {"path": "docker-compose.yml", "module_id": ""},
         ],
+        "nodes": [],
+        "edges": [
+            {
+                "source": "mod:src",
+                "target": "svc:billing-service",
+                "kind": "http_request",
+                "file": "src/Client.java",
+                "line": 5,
+            },
+            {
+                "source": "file:docker-compose.yml",
+                "target": "svc:billing-service",
+                "kind": "depends_on",
+                "file": "docker-compose.yml",
+                "line": 10,
+            },
+        ],
+        "external_sinks": [],
+        "unlinked_external_sinks": [],
     }
     res = score_repo(key_data, graph=graph, db_path=tmp_path / "missing.db")
     ext = res["scores"]["external_sinks"]
@@ -244,6 +255,51 @@ def test_ts_fetch_param_and_project_function_not_global_fetch(tmp_path: Path) ->
     sink_ids = {s["id"] for s in graph["external_sinks"] + graph["unlinked_external_sinks"]}
     assert "ext:http" not in sink_ids
     assert "ext:host:api.acmebilling.io" not in sink_ids
+
+
+def test_ts_fetch_param_shadow_with_repo_external_fetch(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "tsconfig.json", "{}\n")
+    _write(
+        repo / "param_shadow.ts",
+        (
+            "export function runWithParam(fetch: (u: string) => unknown) {\n"
+            "  return fetch('https://api.acmebilling.io/pay');\n"
+            "}\n"
+        ),
+    )
+    _write(
+        repo / "global_fetch.ts",
+        "export function runGlobal(url: string) { return fetch(url); }\n",
+    )
+    graph = _index_and_graph(repo, tmp_path)
+    sink_ids = {s["id"] for s in graph["external_sinks"] + graph["unlinked_external_sinks"]}
+    assert "ext:http" in sink_ids
+    assert "ext:host:api.acmebilling.io" not in sink_ids
+    for sink in graph["external_sinks"] + graph["unlinked_external_sinks"]:
+        ev_files = {ev.split(":", 1)[0] for ev in sink.get("evidence", ())}
+        assert "param_shadow.ts" not in ev_files
+
+
+def test_ts_relative_module_const_does_not_shadow_param_or_local(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "tsconfig.json", "{}\n")
+    _write(
+        repo / "shadow.ts",
+        (
+            "const url = '/api/items';\n"
+            "export function callParam(url: string) { return fetch(url); }\n"
+            "export function callLocal() {\n"
+            "  const url = 'https://api.acmebilling.io/pay';\n"
+            "  return fetch(url);\n"
+            "}\n"
+            "export function callMod() { return fetch(url); }\n"
+        ),
+    )
+    graph = _index_and_graph(repo, tmp_path)
+    sink_ids = {s["id"] for s in graph["external_sinks"] + graph["unlinked_external_sinks"]}
+    assert "ext:http" in sink_ids
+    assert "ext:host:api.acmebilling.io" in sink_ids
 
 
 def test_ts_frontend_component_fetch_var_unchanged(tmp_path: Path) -> None:

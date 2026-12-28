@@ -598,12 +598,22 @@ def _extract_boundaries(
     }
     out: list[tuple[str, str, str]] = []
     for edge in graph.get("edges", ()):
-        if isinstance(edge, dict) and str(edge.get("target") or "").lower().startswith(prefix):
-            tgt = str(edge["target"]).lower()
+        if not isinstance(edge, dict):
+            continue
+        tgt = str(edge.get("target") or "").lower()
+        if tgt.startswith(prefix):
             canon = tgt[len(prefix) :] if not tgt.startswith("ext:host:") else tgt
-            nmod, nfile = nmap.get(str(edge.get("source") or ""), ("", ""))
-            fp = _norm_file(edge.get("file")) or nfile
-            out.append((canon, fp, f2m.get(fp, "") or nmod))
+        elif (
+            prefix == "ext:"
+            and tgt.startswith("svc:")
+            and str(edge.get("kind") or "").lower() == "http_request"
+        ):
+            canon = "http"
+        else:
+            continue
+        nmod, nfile = nmap.get(str(edge.get("source") or ""), ("", ""))
+        fp = _norm_file(edge.get("file")) or nfile
+        out.append((canon, fp, f2m.get(fp, "") or nmod))
     located = {(c, f) for c, f, _ in out}
     for gk in graph_keys:
         for rec in graph.get(gk, ()):
