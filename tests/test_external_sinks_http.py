@@ -519,3 +519,37 @@ def test_go_newrequest_reads_a_url_variable_that_is_set_once(tmp_path: Path) -> 
         "Other": "ext:http",
         "Local": "ext:http",
     }
+
+
+def test_go_newrequest_returned_straight_into_do_keeps_builder_host(tmp_path: Path) -> None:
+    # Go sends the request that buildB returns: c.Do(buildB()) is the same send as
+    # req := buildB(); c.Do(req), so the builder's literal host must be recorded.
+    graph = _index_and_build_go(
+        tmp_path,
+        {
+            "ret.go": (
+                'package svc\n\nimport "net/http"\n\n'
+                "func buildB() *http.Request {\n"
+                '    req, _ := http.NewRequest("GET", "https://api.retinline.example.com/b", nil)\n'
+                "    return req\n"
+                "}\n\n"
+                "func SendInline(c *http.Client) {\n"
+                "    c.Do(buildB())\n"
+                "}\n\n"
+                "func buildUnsent() *http.Request {\n"
+                '    req, _ := http.NewRequest("GET", "https://api.unsent.example.com/u", nil)\n'
+                "    return req\n"
+                "}\n\n"
+                "func SendOther(c *http.Client) {\n"
+                "    _ = buildUnsent()\n"
+                "    c.Do(buildB())\n"
+                "}\n"
+            )
+        },
+    )
+    targets = {
+        e["source"].rsplit(".", 1)[-1]: e["target"]
+        for e in graph.get("edges", [])
+        if e.get("kind") == "http_request" and e["source"].rsplit(".", 1)[-1].startswith("build")
+    }
+    assert targets == {"buildB": "ext:host:api.retinline.example.com"}

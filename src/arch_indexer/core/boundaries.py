@@ -609,6 +609,18 @@ def _analyze_go_new_request_sites(
             return False
         return str(arg.get("text") or "") not in enclosing_params
 
+    def _is_call_arg_of(arg: Any, send_call: dict[str, Any], callee_call: dict[str, Any]) -> bool:
+        """True when ``arg`` is the very call ``callee_call``, e.g. ``c.Do(build())``."""
+        if not isinstance(arg, dict) or arg.get("kind") != "other":
+            return False
+        if send_call["file_path"] != callee_call["file_path"]:
+            return False
+        if callee_call["line"] < send_call["line"]:
+            return False
+        short = re.escape(callee_call["callee"].rsplit(".", 1)[-1])
+        text = str(arg.get("text") or "")
+        return re.fullmatch(rf"(?:[\w.]*\.)?{short}\s*\(.*\)", text, re.S) is not None
+
     # 2. Identify functions that send a request returned from a callee (transitively).
     def _func_sends_callee_return(callee_fq: str, seen: set[str] | None = None) -> bool:
         visited = seen or set()
@@ -631,6 +643,7 @@ def _analyze_go_new_request_sites(
                         and isinstance(o_args[0], dict)
                         and (
                             o_args[0].get("ref_fqname") == callee_fq
+                            or _is_call_arg_of(o_args[0], other, call)
                             or (
                                 other["line"] >= call["line"]
                                 and _is_local_newreq_arg(o_args[0], call["params"])
@@ -646,6 +659,7 @@ def _analyze_go_new_request_sites(
                         )
                         if arg and (
                             arg.get("ref_fqname") == callee_fq
+                            or _is_call_arg_of(arg, other, call)
                             or (
                                 other["line"] >= call["line"]
                                 and _is_local_newreq_arg(arg, call["params"])
