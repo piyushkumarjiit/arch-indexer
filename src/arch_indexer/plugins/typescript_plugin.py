@@ -1087,12 +1087,201 @@ def _inspect_nestjs_use_guards_args(
     return has_proven, has_unproven
 
 
+_META_UNKNOWN = object()
+_META_UNDEFINED = object()
+
+
+@dataclass(frozen=True)
+class _NestRouteMeta:
+    """Resolved NestJS metadata on a route (method overrides class)."""
+
+    class_meta: dict[str, Any]
+    method_meta: dict[str, Any]
+    tainted: bool = False
+
+    def lookup(self, key: str, allow_class: bool) -> Any:
+        if self.tainted:
+            return _META_UNKNOWN
+        if key in self.method_meta:
+            return self.method_meta[key]
+        if allow_class and key in self.class_meta:
+            return self.class_meta[key]
+        return _META_UNDEFINED
+
+
+def _extract_ts_literal(node: Node | None, source_bytes: bytes) -> Any:
+    """Extract a literal ``bool``, ``str``, or ``int``/``float``, or ``_META_UNKNOWN``."""
+    node = _unwrap_ts_value(node)
+    if node is None:
+        return _META_UNKNOWN
+    if node.type == "true":
+        return True
+    if node.type == "false":
+        return False
+    if (s := _extract_ts_string_literal(node, source_bytes)) is not None:
+        return s
+    if node.type == "number":
+        raw = _get_node_text(node, source_bytes).strip().replace("_", "")
+        try:
+            return float(raw) if any(c in raw for c in ".eE") else int(raw, 0)
+        except ValueError:
+            return _META_UNKNOWN
+    if node.type == "unary_expression":
+        op = next((c for c in node.children if not c.is_named), None)
+        op_txt = _get_node_text(op, source_bytes).strip() if op else ""
+        arg = _unwrap_ts_value(node.child_by_field_name("argument"))
+        if op_txt in ("-", "+") and arg is not None and arg.type == "number":
+            val = _extract_ts_literal(arg, source_bytes)
+            if val is not _META_UNKNOWN:
+                return -val if op_txt == "-" else val
+    return _META_UNKNOWN
+
+
+def _resolve_nest_const_str(
+    node: Node | None,
+    fp: str,
+    root: Node,
+    src: bytes,
+    guards: _GuardNames | None,
+    local_consts: dict[str, str],
+) -> str | None:
+    """Resolve a constant string literal or local/imported module ``const``."""
+    node = _unwrap_ts_value(node)
+    if node is None:
+        return None
+    if (lit := _extract_ts_string_literal(node, src)) is not None:
+        return lit
+    if node.type == "identifier":
+        name = _get_node_text(node, src).strip()
+        if name in local_consts:
+            return local_consts[name]
+        if guards is not None:
+            made = guards._names(name, fp)
+            if made is not None and made.kind == "function" and made.file_path:
+                loaded = guards._names._load(made.file_path)
+                if loaded is not None:
+                    t_src, t_root = loaded
+                    t_consts = _collect_module_const_strings(t_root, t_src)
+                    sym = made.symbol or name
+                    if sym in t_consts:
+                        return t_consts[sym]
+    return None
+
+
+def _merge_meta_entry(meta: dict[str, Any], key: str | None, val: Any) -> bool:
+    """Merge ``key -> val`` into ``meta``; return True when ``key`` is unknown (tainted)."""
+    if key is None:
+        return True
+    if key in meta and meta[key] != val:
+        meta[key] = _META_UNKNOWN
+    else:
+        meta[key] = val
+    return False
+
+
+def _resolve_set_metadata(
+    args: list[Node],
+    fp: str,
+    root: Node,
+    src: bytes,
+    guards: _GuardNames | None,
+    local_consts: dict[str, str],
+    param_vals: dict[str, Any] | None = None,
+) -> tuple[str | None, Any]:
+    """Resolve ``SetMetadata(KEY, value)`` into ``(resolved_key_or_None, value)``."""
+    if len(args) < 2 or any(a.type == "spread_element" for a in args):
+        return None, _META_UNKNOWN
+    key = _resolve_nest_const_str(args[0], fp, root, src, guards, local_consts)
+    if key is None:
+        return None, _META_UNKNOWN
+    val_node = _unwrap_ts_value(args[1])
+    if val_node is not None and val_node.type == "identifier" and param_vals is not None:
+        p_name = _get_node_text(val_node, src).strip()
+        if p_name in param_vals:
+            return key, param_vals[p_name]
+    return key, _extract_ts_literal(val_node, src)
+
+
+def _bind_nestjs_decorator_params(
+    decl: Node,
+    dec_src: bytes,
+    call_args: list[Node],
+    caller_src: bytes,
+) -> tuple[set[str], dict[str, Any]]:
+    """Bind decorator parameters to literal call arguments or literal defaults."""
+    param_names: set[str] = set()
+    param_vals: dict[str, Any] = {}
+    has_spread = any(a.type == "spread_element" for a in call_args)
+    arg_vals = [] if has_spread else [_extract_ts_literal(a, caller_src) for a in call_args]
+    if params := decl.child_by_field_name("parameters"):
+        idx = 0
+        for p in params.named_children:
+            if p.type == "comment":
+                continue
+            _collect_pattern_names(p, dec_src, param_names)
+            if has_spread:
+                continue
+            if p.type in ("required_parameter", "optional_parameter"):
+                pat = p.child_by_field_name("pattern")
+                if pat is not None and pat.type == "identifier":
+                    pname = _get_node_text(pat, dec_src).strip()
+                    if idx < len(arg_vals):
+                        param_vals[pname] = arg_vals[idx]
+                    else:
+                        default_node = p.child_by_field_name("value")
+                        param_vals[pname] = (
+                            _extract_ts_literal(default_node, dec_src)
+                            if default_node is not None
+                            else _META_UNKNOWN
+                        )
+            elif p.type == "identifier":
+                pname = _get_node_text(p, dec_src).strip()
+                param_vals[pname] = arg_vals[idx] if idx < len(arg_vals) else _META_UNKNOWN
+            idx += 1
+    elif param := decl.child_by_field_name("parameter"):
+        _collect_pattern_names(param, dec_src, param_names)
+        if not has_spread and param.type == "identifier":
+            pname = _get_node_text(param, dec_src).strip()
+            param_vals[pname] = arg_vals[0] if arg_vals else _META_UNKNOWN
+    if has_spread:
+        for pname in param_names:
+            param_vals[pname] = _META_UNKNOWN
+    return param_names, param_vals
+
+
+def _pick_nestjs_ternary(node: Node, dec_src: bytes, param_vals: dict[str, Any]) -> Node | None:
+    """Pick the branch of ``param ? A : B`` or ``!param ? A : B`` when ``param`` is known."""
+    cond = _unwrap_ts_value(node.child_by_field_name("condition"))
+    neg = False
+    if cond is not None and cond.type == "unary_expression":
+        op = next((c for c in cond.children if not c.is_named), None)
+        if op is not None and _get_node_text(op, dec_src).strip() == "!":
+            neg = True
+            cond = _unwrap_ts_value(cond.child_by_field_name("argument"))
+    if cond is None or cond.type != "identifier":
+        return None
+    cname = _get_node_text(cond, dec_src).strip()
+    cval = param_vals.get(cname, _META_UNKNOWN)
+    if cval is _META_UNKNOWN:
+        return None
+    take_true = (not bool(cval)) if neg else bool(cval)
+    return _unwrap_ts_value(node.child_by_field_name("consequence" if take_true else "alternative"))
+
+
 def _expand_nestjs_decorator(
     guards: _NestGuards,
     dec_name: str,
+    dec_args: list[Node],
+    is_call: bool,
     rel_path: str,
-) -> tuple[bool, bool, bool] | None:
+    caller_src: bytes,
+    route_meta: _NestRouteMeta | None = None,
+    *,
+    allow_args: bool = True,
+) -> tuple[bool, bool, bool, dict[str, Any], bool] | None:
     """Expand a one-level project decorator returning ``applyDecorators(...)``."""
+    if not is_call:
+        return None
     made = guards._names(dec_name, rel_path)
     if made is None or made.kind != "function" or not made.file_path:
         return None
@@ -1111,11 +1300,7 @@ def _expand_nestjs_decorator(
         "arrow_function",
     ):
         return None
-    param_names: set[str] = set()
-    if params := decl.child_by_field_name("parameters"):
-        _collect_pattern_names(params, dec_src, param_names)
-    elif param := decl.child_by_field_name("parameter"):
-        _collect_pattern_names(param, dec_src, param_names)
+    param_names, param_vals = _bind_nestjs_decorator_params(decl, dec_src, dec_args, caller_src)
     body = decl.child_by_field_name("body")
     if body is None:
         return None
@@ -1141,35 +1326,46 @@ def _expand_nestjs_decorator(
     inner_calls = [c for c in args_node.named_children if c.type != "comment"]
     dec_passport_guards = _collect_nestjs_passport_guards(dec_root, dec_src)
     use_guards_ok = guards._is_library("UseGuards", dec_fp, "@nestjs/common.UseGuards")
+    dec_consts = _collect_module_const_strings(dec_root, dec_src)
     has_proven = False
     has_unproven = False
-    for c in inner_calls:
-        if c.type != "call_expression":
-            return False, False, True
+    dec_meta: dict[str, Any] = {}
+    dec_tainted = False
+    for raw_c in inner_calls:
+        c = _unwrap_ts_value(raw_c)
+        if c is not None and c.type == "ternary_expression":
+            if not allow_args:
+                return False, False, True, {}, True
+            c = _pick_nestjs_ternary(c, dec_src, param_vals)
+        if c is None or c.type != "call_expression":
+            return False, False, True, {}, True
         c_fn = c.child_by_field_name("function")
         if c_fn is None or c_fn.type != "identifier":
-            return False, False, True
+            return False, False, True, {}, True
         c_name = _get_node_text(c_fn, dec_src).strip()
+        c_args = _arg_nodes(c.child_by_field_name("arguments"))
         if c_name == "UseGuards":
-            c_args_node = c.child_by_field_name("arguments")
-            c_args = (
-                [a for a in c_args_node.named_children if a.type != "comment"]
-                if c_args_node
-                else []
-            )
             p, u = _inspect_nestjs_use_guards_args(
                 c_args,
                 dec_src,
                 dec_passport_guards,
-                lambda n: guards.refuses(n, dec_fp),
+                lambda n: guards.refuses(n, dec_fp, route_meta),
                 use_guards_ok,
                 param_names,
             )
             has_proven = has_proven or p
             has_unproven = has_unproven or u
+        elif c_name == "SetMetadata" and allow_args:
+            if not guards._is_library(c_name, dec_fp, "@nestjs/common.SetMetadata"):
+                return False, False, True, {}, True
+            m_key, m_val = _resolve_set_metadata(
+                c_args, dec_fp, dec_root, dec_src, guards, dec_consts, param_vals
+            )
+            if _merge_meta_entry(dec_meta, m_key, m_val):
+                dec_tainted = True
         elif c_name not in _NESTJS_KNOWN_NON_GUARD_DECORATORS:
-            return False, False, True
-    return has_proven, has_unproven, False
+            return False, False, True, {}, True
+    return has_proven, has_unproven, False, dec_meta, dec_tainted
 
 
 def _inspect_nestjs_decorators(
@@ -1177,31 +1373,64 @@ def _inspect_nestjs_decorators(
     source_bytes: bytes,
     passport_guards: set[str],
     refuses: Callable[[str], bool],
-    expand_decorator: Callable[[str], tuple[bool, bool, bool] | None] | None = None,
+    expand_decorator: (
+        Callable[[str, list[Node], bool], tuple[bool, bool, bool, dict[str, Any], bool] | None]
+        | None
+    ) = None,
     use_guards_valid: bool = True,
-) -> tuple[bool, bool, bool]:
-    """Return ``(has_proven_guard, has_unproven_guard, has_unknown_decorator)``."""
+    *,
+    root_node: Node | None = None,
+    rel_path: str = "",
+    guards: _NestGuards | None = None,
+    local_consts: dict[str, str] | None = None,
+    allow_args: bool = True,
+) -> tuple[bool, bool, bool, dict[str, Any], bool]:
+    """Return ``(has_proven, has_unproven, has_unknown, meta, meta_tainted)``."""
     has_proven = False
     has_unproven = False
     has_unknown = False
+    meta: dict[str, Any] = {}
+    tainted = False
     for dec in dec_nodes:
         name, args = _decorator_name_and_args(dec, source_bytes)
+        expr = next((c for c in dec.children if c.type not in ("@", "comment")), None)
+        is_call = expr is not None and expr.type == "call_expression"
         if name == "UseGuards":
             p, u = _inspect_nestjs_use_guards_args(
                 args, source_bytes, passport_guards, refuses, use_guards_valid
             )
             has_proven = has_proven or p
             has_unproven = has_unproven or u
+        elif name == "SetMetadata" and allow_args and root_node is not None:
+            if guards is not None and not guards._is_library(
+                name, rel_path, "@nestjs/common.SetMetadata"
+            ):
+                has_unknown = True
+                tainted = True
+            else:
+                m_key, m_val = _resolve_set_metadata(
+                    args, rel_path, root_node, source_bytes, guards, local_consts or {}
+                )
+                if _merge_meta_entry(meta, m_key, m_val):
+                    tainted = True
         elif name not in _NESTJS_KNOWN_NON_GUARD_DECORATORS:
-            expanded = expand_decorator(name) if expand_decorator is not None else None
+            expanded = (
+                expand_decorator(name, args, is_call) if expand_decorator is not None else None
+            )
             if expanded is not None:
-                ep, eu, ex = expanded
+                ep, eu, ex, em, et = expanded
                 has_proven = has_proven or ep
                 has_unproven = has_unproven or eu
                 has_unknown = has_unknown or ex
+                if et:
+                    tainted = True
+                for mk, mv in em.items():
+                    if _merge_meta_entry(meta, mk, mv):
+                        tainted = True
             else:
                 has_unknown = True
-    return has_proven, has_unproven, has_unknown
+                tainted = True
+    return has_proven, has_unproven, has_unknown, meta, tainted
 
 
 def _extract_nestjs_auth_symbols(dec_nodes: list[Node], source_bytes: bytes) -> list[str]:
@@ -1246,30 +1475,51 @@ def _resolve_base_controller_guards(
     rel_path: str,
     source_bytes: bytes,
     guards: _NestGuards | None,
-) -> tuple[bool, bool, bool, bool, list[str]]:
-    """Walk base controllers to find the nearest class-level guard metadata."""
+    *,
+    allow_args: bool = True,
+) -> tuple[
+    tuple[list[Node], bytes, set[str], str, Node] | None,
+    bool,
+    list[str],
+    dict[str, Any],
+    bool,
+]:
+    """Walk base controllers to find nearest guard site and accumulate inherited metadata."""
     base_name = _nestjs_base_class_name(class_node, source_bytes)
     if base_name is None:
-        return False, False, False, False, []
+        return None, False, [], {}, False
     if base_name == "" or guards is None:
-        return False, False, False, True, []
+        return None, True, [], {}, True
     visited: set[tuple[str, str]] = {(rel_path, class_name)}
     cur_base, cur_fp = base_name, rel_path
+    base_site: tuple[list[Node], bytes, set[str], str, Node] | None = None
+    has_unreadable = False
+    base_auth: list[str] = []
+    acc_meta: dict[str, Any] = {}
+    acc_tainted = False
     while True:
         made = guards._names(cur_base, cur_fp)
         if made is None or made.kind != "function" or not made.file_path:
-            return False, False, False, True, []
+            has_unreadable = True
+            acc_tainted = True
+            break
         base_fp = made.file_path
         base_sym = made.symbol or cur_base
         if (base_fp, base_sym) in visited:
-            return False, False, False, True, []
+            has_unreadable = True
+            acc_tainted = True
+            break
         visited.add((base_fp, base_sym))
         base_src, base_root = guards._names._load(base_fp) or (b"", None)
         if base_root is None:
-            return False, False, False, True, []
+            has_unreadable = True
+            acc_tainted = True
+            break
         guards._names._file_imports(base_fp)
         if guards._names._bound[base_fp][base_sym]:
-            return False, False, False, True, []
+            has_unreadable = True
+            acc_tainted = True
+            break
         found = [
             (n, decs)
             for n, decs in _collect_nestjs_classes(base_root)
@@ -1277,31 +1527,43 @@ def _resolve_base_controller_guards(
             and _get_node_text(name_n, base_src) == base_sym
         ]
         if len(found) != 1:
-            return False, False, False, True, []
+            has_unreadable = True
+            acc_tainted = True
+            break
         base_node, base_decs = found[0]
         base_pg = _collect_nestjs_passport_guards(base_root, base_src)
-        b_proven, b_unproven, b_unknown = _inspect_nestjs_decorators(
+        base_consts = _collect_module_const_strings(base_root, base_src)
+        b_proven, b_unproven, b_unknown, b_meta, b_tainted = _inspect_nestjs_decorators(
             base_decs,
             base_src,
             base_pg,
             lambda n, fp=base_fp: guards.refuses(n, fp),
-            lambda n, fp=base_fp: _expand_nestjs_decorator(guards, n, fp),
+            lambda n, a, ic, fp=base_fp, s=base_src: _expand_nestjs_decorator(
+                guards, n, a, ic, fp, s, allow_args=allow_args
+            ),
             use_guards_valid=guards._is_library("UseGuards", base_fp, "@nestjs/common.UseGuards"),
+            root_node=base_root,
+            rel_path=base_fp,
+            guards=guards,
+            local_consts=base_consts,
+            allow_args=allow_args,
         )
-        if b_proven or b_unproven or b_unknown:
-            return (
-                b_proven,
-                b_unproven,
-                b_unknown,
-                False,
-                _extract_nestjs_auth_symbols(base_decs, base_src),
-            )
+        for mk, mv in b_meta.items():
+            if _merge_meta_entry(acc_meta, mk, mv):
+                acc_tainted = True
+        acc_tainted = acc_tainted or b_tainted
+        if base_site is None and (b_proven or b_unproven or b_unknown):
+            base_site = (base_decs, base_src, base_pg, base_fp, base_root)
+            base_auth = _extract_nestjs_auth_symbols(base_decs, base_src)
         next_base = _nestjs_base_class_name(base_node, base_src)
         if next_base is None:
-            return False, False, False, False, []
+            break
         if next_base == "":
-            return False, False, False, True, []
+            has_unreadable = True
+            acc_tainted = True
+            break
         cur_base, cur_fp = next_base, base_fp
+    return base_site, has_unreadable, base_auth, acc_meta, acc_tainted
 
 
 def _extract_nestjs_routes(
@@ -1318,11 +1580,25 @@ def _extract_nestjs_routes(
     out: list[dict[str, Any]] = []
     const_values = _collect_module_const_strings(root_node, source_bytes)
     passport_guards = _collect_nestjs_passport_guards(root_node, source_bytes)
+    allow_args = not bootstrap.has_global_guards
 
-    def refuses(name: str) -> bool:
-        return guards is not None and guards.refuses(name, rel_path)
+    def make_refuses(fp: str, route_meta: _NestRouteMeta | None) -> Callable[[str], bool]:
+        return lambda name: (
+            guards is not None and guards.refuses(name, fp, route_meta if allow_args else None)
+        )
 
-    expand = (lambda n: _expand_nestjs_decorator(guards, n, rel_path)) if guards else None
+    def make_expand(
+        fp: str, src: bytes, route_meta: _NestRouteMeta | None
+    ) -> (
+        Callable[[str, list[Node], bool], tuple[bool, bool, bool, dict[str, Any], bool] | None]
+        | None
+    ):
+        if guards is None:
+            return None
+        return lambda n, a, ic: _expand_nestjs_decorator(
+            guards, n, a, ic, fp, src, route_meta if allow_args else None, allow_args=allow_args
+        )
+
     use_guards_ok = (
         guards._is_library("UseGuards", rel_path, "@nestjs/common.UseGuards") if guards else True
     )
@@ -1335,24 +1611,35 @@ def _extract_nestjs_routes(
         name_node = class_node.child_by_field_name("name")
         class_name = _get_node_text(name_node, source_bytes) if name_node else ""
         class_auth = _extract_nestjs_auth_symbols(class_decs, source_bytes)
-        cls_proven, cls_unproven, cls_unknown = _inspect_nestjs_decorators(
+        c_p, c_u, c_x, cls_meta, cls_tainted = _inspect_nestjs_decorators(
             class_decs,
             source_bytes,
             passport_guards,
-            refuses,
-            expand,
+            make_refuses(rel_path, None),
+            make_expand(rel_path, source_bytes, None),
             use_guards_valid=use_guards_ok,
+            root_node=root_node,
+            rel_path=rel_path,
+            guards=guards,
+            local_consts=const_values,
+            allow_args=allow_args,
         )
-        has_unreadable_base = False
-        if not cls_proven and not cls_unproven and not cls_unknown:
-            b_proven, b_unproven, b_unknown, has_unreadable_base, base_auth = (
-                _resolve_base_controller_guards(
-                    class_node, class_name, rel_path, source_bytes, guards
-                )
+        base_site, has_unreadable_base, base_auth, base_meta, base_tainted = (
+            _resolve_base_controller_guards(
+                class_node, class_name, rel_path, source_bytes, guards, allow_args=allow_args
             )
-            cls_proven, cls_unproven, cls_unknown = b_proven, b_unproven, b_unknown
-            if base_auth:
-                class_auth = list(dict.fromkeys(class_auth + base_auth))
+        )
+        if c_p or c_u or c_x:
+            base_site = None
+            base_auth = []
+        if base_auth:
+            class_auth = list(dict.fromkeys(class_auth + base_auth))
+        merged_cls_meta = dict(base_meta)
+        for mk, mv in cls_meta.items():
+            if _merge_meta_entry(merged_cls_meta, mk, mv):
+                cls_tainted = True
+        cls_meta = merged_cls_meta
+        cls_tainted = cls_tainted or base_tainted
         body = class_node.child_by_field_name("body")
         if body is None:
             continue
@@ -1398,13 +1685,74 @@ def _extract_nestjs_routes(
                     continue
 
                 method_auth = _extract_nestjs_auth_symbols(method_decs, source_bytes)
-                m_proven, m_unproven, m_unknown = _inspect_nestjs_decorators(
+                _, _, _, m_meta, m_tainted = _inspect_nestjs_decorators(
                     method_decs,
                     source_bytes,
                     passport_guards,
-                    refuses,
-                    expand,
+                    lambda _: False,
+                    make_expand(rel_path, source_bytes, None),
                     use_guards_valid=use_guards_ok,
+                    root_node=root_node,
+                    rel_path=rel_path,
+                    guards=guards,
+                    local_consts=const_values,
+                    allow_args=allow_args,
+                )
+                route_meta = (
+                    _NestRouteMeta(
+                        cls_meta,
+                        m_meta,
+                        cls_tainted or m_tainted or has_unreadable_base,
+                    )
+                    if allow_args
+                    else None
+                )
+                if base_site is not None:
+                    b_decs, b_src, b_pg, b_fp, b_root = base_site
+                    b_consts = _collect_module_const_strings(b_root, b_src)
+                    cls_proven, cls_unproven, cls_unknown, _, _ = _inspect_nestjs_decorators(
+                        b_decs,
+                        b_src,
+                        b_pg,
+                        make_refuses(b_fp, route_meta),
+                        make_expand(b_fp, b_src, route_meta),
+                        use_guards_valid=(
+                            guards._is_library("UseGuards", b_fp, "@nestjs/common.UseGuards")
+                            if guards
+                            else True
+                        ),
+                        root_node=b_root,
+                        rel_path=b_fp,
+                        guards=guards,
+                        local_consts=b_consts,
+                        allow_args=allow_args,
+                    )
+                else:
+                    cls_proven, cls_unproven, cls_unknown, _, _ = _inspect_nestjs_decorators(
+                        class_decs,
+                        source_bytes,
+                        passport_guards,
+                        make_refuses(rel_path, route_meta),
+                        make_expand(rel_path, source_bytes, route_meta),
+                        use_guards_valid=use_guards_ok,
+                        root_node=root_node,
+                        rel_path=rel_path,
+                        guards=guards,
+                        local_consts=const_values,
+                        allow_args=allow_args,
+                    )
+                m_proven, m_unproven, m_unknown, _, _ = _inspect_nestjs_decorators(
+                    method_decs,
+                    source_bytes,
+                    passport_guards,
+                    make_refuses(rel_path, route_meta),
+                    make_expand(rel_path, source_bytes, route_meta),
+                    use_guards_valid=use_guards_ok,
+                    root_node=root_node,
+                    rel_path=rel_path,
+                    guards=guards,
+                    local_consts=const_values,
+                    allow_args=allow_args,
                 )
                 auth_symbols = list(dict.fromkeys(class_auth + method_auth))
                 auth_json = json.dumps(auth_symbols)
@@ -2869,29 +3217,122 @@ def _collect_barrel_reexports(
     return named, stars
 
 
+def _is_module_exported_symbol(root: Node, source_bytes: bytes, sym_name: str) -> bool:
+    """Return True when ``root`` exports ``sym_name`` at module level."""
+    for child in root.children:
+        if child.type == "export_statement" and child.child_by_field_name("source") is None:
+            decl = child.child_by_field_name("declaration")
+            if decl is not None:
+                if decl.type in ("lexical_declaration", "variable_declaration"):
+                    for d in decl.named_children:
+                        if d.type != "variable_declarator":
+                            continue
+                        n_node = d.child_by_field_name("name")
+                        if (
+                            n_node is not None
+                            and _get_node_text(n_node, source_bytes).strip() == sym_name
+                        ):
+                            return True
+                else:
+                    n_node = decl.child_by_field_name("name")
+                    if (
+                        n_node is not None
+                        and _get_node_text(n_node, source_bytes).strip() == sym_name
+                    ):
+                        return True
+            for sc in child.children:
+                if sc.type != "export_clause":
+                    continue
+                for sp in sc.children:
+                    if sp.type != "export_specifier":
+                        continue
+                    n_node = sp.child_by_field_name("name")
+                    a_node = sp.child_by_field_name("alias")
+                    exp_name = _get_node_text(a_node or n_node or sp, source_bytes).strip()
+                    if exp_name == sym_name:
+                        return True
+        elif child.type == "expression_statement" and child.named_children:
+            expr = _unwrap_ts_value(child.named_children[0])
+            if expr is not None and expr.type == "assignment_expression":
+                left = _unwrap_ts_value(expr.child_by_field_name("left"))
+                left_txt = _get_node_text(left, source_bytes).strip() if left is not None else ""
+                if left_txt in (f"exports.{sym_name}", f"module.exports.{sym_name}"):
+                    return True
+                if left_txt == "module.exports":
+                    right = _unwrap_ts_value(expr.child_by_field_name("right"))
+                    if right is not None and right.type == "object":
+                        for prop in right.named_children:
+                            if prop.type == "shorthand_property_identifier":
+                                if _get_node_text(prop, source_bytes).strip() == sym_name:
+                                    return True
+                            elif prop.type == "pair":
+                                key = prop.child_by_field_name("key")
+                                if (
+                                    key is not None
+                                    and _get_node_text(key, source_bytes).strip("\"'` ") == sym_name
+                                ):
+                                    return True
+    return False
+
+
 def _resolve_barrel_target(
     start_rel: str,
     sym_name: str | None,
     get_reexports: Callable[[str], _BarrelReexports],
     *,
     max_hops: int = 4,
+    defines_symbol: Callable[[str, str], bool] | None = None,
 ) -> tuple[str, str | None]:
-    """Follow barrel re-exports to the defining ``(file_path, symbol_name)``."""
+    """Follow barrel re-exports (named and ``export *``) to the defining ``(file_path, symbol)``."""
     curr_rel = start_rel
     curr_sym = sym_name or "default"
     visited: set[tuple[str, str]] = {(curr_rel, curr_sym)}
     for _ in range(max_hops):
-        named, _ = get_reexports(curr_rel)
+        named, stars = get_reexports(curr_rel)
         hit = named.get(curr_sym)
-        if hit is None:
-            break
-        t_rel, _t_mod, orig_sym = hit
-        next_sym = orig_sym or "default"
-        if (t_rel, next_sym) in visited:
-            break
-        visited.add((t_rel, next_sym))
-        curr_rel = t_rel
-        curr_sym = next_sym
+        if hit is not None:
+            t_rel, _t_mod, orig_sym = hit
+            next_sym = orig_sym or "default"
+            if (t_rel, next_sym) in visited:
+                break
+            visited.add((t_rel, next_sym))
+            curr_rel = t_rel
+            curr_sym = next_sym
+            continue
+        if stars and defines_symbol is not None and curr_sym != "default":
+            if defines_symbol(curr_rel, curr_sym):
+                return curr_rel, curr_sym
+            queue: deque[tuple[str, int]] = deque([(t_rel, 1) for t_rel, _ in stars])
+            star_seen: set[str] = {curr_rel}
+            found_rel: str | None = None
+            while queue:
+                s_rel, depth = queue.popleft()
+                if s_rel in star_seen:
+                    continue
+                star_seen.add(s_rel)
+                s_named, s_stars = get_reexports(s_rel)
+                if curr_sym in s_named:
+                    t_rel, _t_mod, orig_sym = s_named[curr_sym]
+                    next_sym = orig_sym or "default"
+                    if (t_rel, next_sym) in visited:
+                        break
+                    visited.add((t_rel, next_sym))
+                    curr_rel = t_rel
+                    curr_sym = next_sym
+                    found_rel = ""
+                    break
+                if defines_symbol(s_rel, curr_sym):
+                    found_rel = s_rel
+                    break
+                if depth < max_hops:
+                    for nxt_rel, _ in s_stars:
+                        if nxt_rel not in star_seen:
+                            queue.append((nxt_rel, depth + 1))
+            if found_rel:
+                return found_rel, curr_sym
+            if found_rel == "":
+                continue
+        break
     return curr_rel, (None if curr_sym == "default" else curr_sym)
 
 
@@ -4576,30 +5017,92 @@ _NEST_LOGIN_SET = re.compile(
 )
 
 
+def _simple_param_names(method: Node, src: bytes) -> list[str] | None:
+    """Return simple identifier parameter names of a method, or None if any is complex."""
+    params = method.child_by_field_name("parameters")
+    if params is None:
+        return []
+    out: list[str] = []
+    for p in params.named_children:
+        if p.type == "comment":
+            continue
+        if p.type in ("required_parameter", "optional_parameter"):
+            pat = p.child_by_field_name("pattern")
+            if (
+                pat is None
+                or pat.type != "identifier"
+                or p.child_by_field_name("value") is not None
+            ):
+                return None
+            out.append(_get_node_text(pat, src).strip())
+        elif p.type == "identifier":
+            out.append(_get_node_text(p, src).strip())
+        else:
+            return None
+    return out
+
+
+def _is_ctx_call(node: Node, ctx_param: str, method_name: str, src: bytes) -> bool:
+    """Return True when ``node`` is ``<ctx_param>.<method_name>()``."""
+    node = _unwrap_ts_value(node)
+    if node is None or node.type != "call_expression":
+        return False
+    fn = node.child_by_field_name("function")
+    if fn is None or fn.type != "member_expression":
+        return False
+    obj = fn.child_by_field_name("object")
+    prop = fn.child_by_field_name("property")
+    if (
+        obj is None
+        or obj.type != "identifier"
+        or _get_node_text(obj, src).strip() != ctx_param
+        or prop is None
+        or _get_node_text(prop, src).strip() != method_name
+    ):
+        return False
+    return len(_arg_nodes(node.child_by_field_name("arguments"))) == 0
+
+
 class _NestGuards:
     """Which guard classes surely refuse a caller with no login, judged from their code."""
 
     def __init__(self, names: _GuardNames, project: Callable[[], list[bytes]]) -> None:
         self._names, self._project = names, project
-        self._known: dict[tuple[str, str, bool], bool] = {}
+        self._known: dict[
+            tuple[str, str, bool], tuple[bool, tuple[tuple[str | None, bool], ...]]
+        ] = {}
         self._code: list[bytes] | None = None
 
     def _is_library(self, name: str, rel: str, symbol: str) -> bool:
         made = self._names(name, rel)
         return made is not None and made.kind == "library" and made.symbol == symbol
 
-    def refuses(self, name: str, rel: str) -> bool:
+    def refuses(self, name: str, rel: str, route_meta: _NestRouteMeta | None = None) -> bool:
         """Whether ``@UseGuards(name)`` in file ``rel`` turns away every caller with no login."""
         made = self._names(name, rel)
         if made is None or made.kind != "function" or not made.file_path:
             return False
         key = (made.file_path, made.symbol or name, made.file_path == rel)
         if key not in self._known:
-            ok, helpers = self._judge(*key)
-            self._known[key] = ok and not self._changed(
-                key[1].encode(), tuple(h.encode() for h in helpers)
-            )
-        return self._known[key] and self._is_library("UseGuards", rel, "@nestjs/common.UseGuards")
+            ok, reqs, helpers = self._judge(*key)
+            safe = ok and not self._changed(key[1].encode(), tuple(h.encode() for h in helpers))
+            self._known[key] = (safe, reqs)
+        safe, reqs = self._known[key]
+        if not safe or not self._is_library("UseGuards", rel, "@nestjs/common.UseGuards"):
+            return False
+        if not reqs:
+            return True
+        if route_meta is None or route_meta.tainted:
+            return False
+        for m_key, is_override in reqs:
+            if m_key is None:
+                return False
+            val = route_meta.lookup(m_key, is_override)
+            if val is _META_UNKNOWN:
+                return False
+            if val is not _META_UNDEFINED and bool(val):
+                return False
+        return True
 
     def _changed(self, cls: bytes, helpers: tuple[bytes, ...] = ()) -> bool:
         """Whether some file may patch the class, swap it, or write the login header itself."""
@@ -4629,10 +5132,12 @@ class _NestGuards:
             for t in self._code
         )
 
-    def _judge(self, fp: str, cls: str, local: bool) -> tuple[bool, tuple[str, ...]]:
+    def _judge(
+        self, fp: str, cls: str, local: bool
+    ) -> tuple[bool, tuple[tuple[str | None, bool], ...], tuple[str, ...]]:
         src, root = self._names._load(fp) or (b"", None)
         if root is None:
-            return False, ()
+            return False, (), ()
 
         def text(n: Node | None) -> str:
             return _get_node_text(n, src) if n else ""
@@ -4646,7 +5151,7 @@ class _NestGuards:
             if named[:1] == [n.child_by_field_name("name")]
         ]
         if len(named) != 1 or not found or self._names._bound[fp][cls]:
-            return False, ()
+            return False, (), ()
         node, decs = found[0]
         exported = node.parent is not None and node.parent.type == "export_statement"
         body = node.child_by_field_name("body")
@@ -4656,28 +5161,21 @@ class _NestGuards:
             or not self._is_library("Injectable", fp, "@nestjs/common.Injectable")
             for d in decs
         ):
-            return False, ()
+            return False, (), ()
+        if _nestjs_class_has_extends(node):
+            ok, reqs = self._judge_passport_subclass(node, members, fp, root, src)
+            return ok, reqs, ()
         if self._is_library("Reflector", fp, "@nestjs/core.Reflector") and re.search(
             r"\bReflector\b", text(node)
         ):
-            return False, ()
-        if _nestjs_class_has_extends(node):
-            base = next(c for c in _walk(node) if c.type == "extends_clause")
-            value = base.child_by_field_name("value") or base
-            callee = text(value.child_by_field_name("function"))
-            ok = (
-                not members
-                and _is_proven_nestjs_passport_guard(value, src, {callee})
-                and self._is_library(callee, fp, "@nestjs/passport.AuthGuard")
-            )
-            return ok, ()
+            return False, (), ()
         checks = [m for m in members if text(m.child_by_field_name("name")) == "canActivate"]
         if (
             [m.type for m in checks] != ["method_definition"]
             or any(c.type in ("static", "get", "set", "*") for c in checks[0].children)
             or re.search(r"\b(arguments|eval)\b", text(checks[0]))
         ):
-            return False, ()
+            return False, (), ()
         called_helpers = {
             text(fn.child_by_field_name("property"))
             for n in _walk(checks[0])
@@ -4694,7 +5192,7 @@ class _NestGuards:
             block = m.child_by_field_name("body")
             if text(m.child_by_field_name("name")) == "constructor" and block:
                 if block.named_children or re.search(r"\bcanActivate\b", text(m)):
-                    return False, ()
+                    return False, (), ()
                 continue
             h_name = text(m.child_by_field_name("name"))
             is_private = any(
@@ -4708,12 +5206,310 @@ class _NestGuards:
                 or h_name in helpers_seen
                 or re.search(r"\b(arguments|eval)\b", text(m))
             ):
-                return False, ()
+                return False, (), ()
             helpers_seen.add(h_name)
         target = ResolvedTarget("function", None, fp, src, f"{cls}.canActivate")
         ctx = _ResolveContext(self._names, NEST_GUARD_SEMANTICS)
         outs, _ = TypeScriptReader().analyze_function(target, GuardRef(cls, fp), ctx, 0)
-        return outs == ["refused_auth"], tuple(sorted(helpers_seen))
+        return outs == ["refused_auth"], (), tuple(sorted(helpers_seen))
+
+    def _judge_passport_subclass(
+        self, node: Node, members: list[Node], fp: str, root: Node, src: bytes
+    ) -> tuple[bool, tuple[tuple[str | None, bool], ...]]:
+        """Judge an ``AuthGuard('...')`` subclass with ``canActivate``/``handleRequest``."""
+        text = lambda n: _get_node_text(n, src) if n else ""  # noqa: E731
+        base = next(c for c in _walk(node) if c.type == "extends_clause")
+        value = base.child_by_field_name("value") or base
+        callee = text(value.child_by_field_name("function"))
+        if not (
+            _is_proven_nestjs_passport_guard(value, src, {callee})
+            and self._is_library(callee, fp, "@nestjs/passport.AuthGuard")
+        ):
+            return False, ()
+        if not members:
+            return True, ()
+        ctor: Node | None = None
+        can_act: Node | None = None
+        handle_req: Node | None = None
+        for m in members:
+            if m.type != "method_definition" or any(
+                c.type in ("static", "get", "set", "*") for c in m.children
+            ):
+                return False, ()
+            mname = text(m.child_by_field_name("name"))
+            if mname == "constructor" and ctor is None:
+                ctor = m
+            elif mname == "canActivate" and can_act is None:
+                can_act = m
+            elif mname == "handleRequest" and handle_req is None:
+                handle_req = m
+            else:
+                return False, ()
+        if can_act is None and handle_req is None:
+            return False, ()
+        reflector_names: set[str] = set()
+        if ctor is not None:
+            c_body = ctor.child_by_field_name("body")
+            stmts = [c for c in c_body.named_children if c.type != "comment"] if c_body else []
+            if len(stmts) > 1 or (
+                len(stmts) == 1
+                and not (
+                    stmts[0].type == "expression_statement"
+                    and (expr := stmts[0].named_children[:1])
+                    and expr[0].type == "call_expression"
+                    and (fn := expr[0].child_by_field_name("function")) is not None
+                    and fn.type == "super"
+                )
+            ):
+                return False, ()
+            if params := ctor.child_by_field_name("parameters"):
+                for p in params.named_children:
+                    if p.type not in ("required_parameter", "optional_parameter"):
+                        continue
+                    is_prop = any(
+                        c.type == "accessibility_modifier" or text(c) == "readonly"
+                        for c in p.children
+                    )
+                    pat = p.child_by_field_name("pattern")
+                    ta = p.child_by_field_name("type") or next(
+                        (c for c in p.children if c.type == "type_annotation"), None
+                    )
+                    t_id = (
+                        next((n for n in _walk(ta) if n.type == "type_identifier"), None)
+                        if ta
+                        else None
+                    )
+                    if (
+                        is_prop
+                        and pat is not None
+                        and pat.type == "identifier"
+                        and t_id is not None
+                        and self._is_library(text(t_id).strip(), fp, "@nestjs/core.Reflector")
+                    ):
+                        reflector_names.add(text(pat).strip())
+        local_consts = _collect_module_const_strings(root, src)
+        _rewrites = {
+            "assignment_expression",
+            "augmented_assignment_expression",
+            "update_expression",
+        }
+        for body in (can_act, handle_req):
+            if body is not None and any(n.type in _rewrites for n in _walk(body)):
+                return False, ()
+        reqs: list[tuple[str | None, bool]] = []
+        if can_act is not None:
+            if re.search(r"\b(arguments|eval)\b", text(can_act)):
+                return False, ()
+            c_params = _simple_param_names(can_act, src)
+            if c_params is None or len(c_params) != 1:
+                return False, ()
+            if not self._analyze_passport_method(
+                can_act, "canActivate", c_params, reflector_names, fp, root, src, local_consts, reqs
+            ):
+                return False, ()
+        if handle_req is not None:
+            if re.search(r"\b(arguments|eval)\b", text(handle_req)):
+                return False, ()
+            h_params = _simple_param_names(handle_req, src)
+            if h_params is None or len(h_params) < 2:
+                return False, ()
+            if not self._analyze_passport_method(
+                handle_req,
+                "handleRequest",
+                h_params,
+                reflector_names,
+                fp,
+                root,
+                src,
+                local_consts,
+                reqs,
+            ):
+                return False, ()
+        return True, tuple(reqs)
+
+    def _analyze_passport_method(
+        self,
+        method: Node,
+        kind: str,
+        params: list[str],
+        reflector_names: set[str],
+        fp: str,
+        root: Node,
+        src: bytes,
+        local_consts: dict[str, str],
+        reqs: list[tuple[str | None, bool]],
+    ) -> bool:
+        """Verify every non-bypassed path delegates to super."""
+        body = method.child_by_field_name("body")
+        if body is None or body.type != "statement_block":
+            return False
+        ctx_param = (
+            params[0] if kind == "canActivate" else (params[3] if len(params) >= 4 else None)
+        )
+
+        def _is_super_return(ret_node: Node) -> bool:
+            val = _unwrap_ts_value(
+                next((c for c in ret_node.named_children if c.type != "comment"), None)
+            )
+            if val is None or val.type != "call_expression":
+                return False
+            fn = val.child_by_field_name("function")
+            if fn is None or fn.type != "member_expression":
+                return False
+            obj = fn.child_by_field_name("object")
+            prop = fn.child_by_field_name("property")
+            if obj is None or obj.type != "super" or prop is None:
+                return False
+            if _get_node_text(prop, src).strip() != kind:
+                return False
+            args = _arg_nodes(val.child_by_field_name("arguments"))
+            return len(args) == len(params) and all(
+                a.type == "identifier" and _get_node_text(a, src).strip() == p
+                for a, p in zip(args, params, strict=True)
+            )
+
+        def _is_bypass_return(stmt: Node) -> bool:
+            stmts = (
+                [c for c in stmt.named_children if c.type != "comment"]
+                if stmt.type == "statement_block"
+                else [stmt]
+            )
+            if len(stmts) != 1 or stmts[0].type != "return_statement":
+                return False
+            val = _unwrap_ts_value(
+                next((c for c in stmts[0].named_children if c.type != "comment"), None)
+            )
+            if val is None:
+                return False
+            if kind == "canActivate":
+                return val.type == "true"
+            return val.type == "identifier" and _get_node_text(val, src).strip() == params[1]
+
+        def _check_block(
+            stmts: list[Node], block_meta_vars: dict[str, tuple[str | None, bool]]
+        ) -> bool:
+            for st in stmts:
+                if st.type == "return_statement":
+                    return _is_super_return(st)
+                if st.type == "throw_statement":
+                    return True
+                if st.type == "lexical_declaration":
+                    if not st.children or st.children[0].type != "const":
+                        return False
+                    decls = [c for c in st.named_children if c.type == "variable_declarator"]
+                    if len(decls) != 1:
+                        return False
+                    v_name = decls[0].child_by_field_name("name")
+                    if v_name is None or v_name.type != "identifier":
+                        return False
+                    read = self._extract_reflector_read(
+                        decls[0].child_by_field_name("value"),
+                        reflector_names,
+                        ctx_param,
+                        fp,
+                        root,
+                        src,
+                        local_consts,
+                    )
+                    if read is None:
+                        return False
+                    block_meta_vars[_get_node_text(v_name, src).strip()] = read
+                    continue
+                if st.type == "if_statement":
+                    cond = _unwrap_ts_value(st.child_by_field_name("condition"))
+                    cons = st.child_by_field_name("consequence")
+                    alt = st.child_by_field_name("alternative")
+                    if alt is None and cons is not None and _is_bypass_return(cons):
+                        read = None
+                        if cond is not None and cond.type == "identifier":
+                            read = block_meta_vars.get(_get_node_text(cond, src).strip())
+                        elif cond is not None:
+                            read = self._extract_reflector_read(
+                                cond, reflector_names, ctx_param, fp, root, src, local_consts
+                            )
+                        if read is None:
+                            return False
+                        reqs.append(read)
+                        continue
+                    if cons is None:
+                        return False
+                    cons_stmts = (
+                        [c for c in cons.named_children if c.type != "comment"]
+                        if cons.type == "statement_block"
+                        else [cons]
+                    )
+                    if not _check_block(cons_stmts, dict(block_meta_vars)):
+                        return False
+                    if alt is not None:
+                        alt_body = next(
+                            (c for c in alt.named_children if c.type != "comment"), None
+                        )
+                        if alt_body is None:
+                            return False
+                        alt_stmts = (
+                            [c for c in alt_body.named_children if c.type != "comment"]
+                            if alt_body.type == "statement_block"
+                            else [alt_body]
+                        )
+                        return _check_block(alt_stmts, dict(block_meta_vars))
+                    continue
+                return False
+            return False
+
+        top_stmts = [c for c in body.named_children if c.type != "comment"]
+        return _check_block(top_stmts, {})
+
+    def _extract_reflector_read(
+        self,
+        expr: Node | None,
+        reflector_names: set[str],
+        ctx_param: str | None,
+        fp: str,
+        root: Node,
+        src: bytes,
+        local_consts: dict[str, str],
+    ) -> tuple[str | None, bool] | None:
+        """Extract ``(resolved_key_or_None, is_getAllAndOverride)`` from a Reflector call."""
+        expr = _unwrap_ts_value(expr)
+        if expr is None or expr.type != "call_expression" or ctx_param is None:
+            return None
+        fn = expr.child_by_field_name("function")
+        if fn is None or fn.type != "member_expression":
+            return None
+        obj = fn.child_by_field_name("object")
+        prop = fn.child_by_field_name("property")
+        if obj is None or obj.type != "member_expression" or prop is None:
+            return None
+        this_n = obj.child_by_field_name("object")
+        ref_prop = obj.child_by_field_name("property")
+        if (
+            this_n is None
+            or this_n.type != "this"
+            or ref_prop is None
+            or _get_node_text(ref_prop, src).strip() not in reflector_names
+        ):
+            return None
+        method = _get_node_text(prop, src).strip()
+        args = _arg_nodes(expr.child_by_field_name("arguments"))
+        if len(args) != 2:
+            return None
+        if method == "getAllAndOverride":
+            target = _unwrap_ts_value(args[1])
+            if target is None or target.type != "array":
+                return None
+            elems = [c for c in target.named_children if c.type != "comment"]
+            if len(elems) != 2 or not (
+                _is_ctx_call(elems[0], ctx_param, "getHandler", src)
+                and _is_ctx_call(elems[1], ctx_param, "getClass", src)
+            ):
+                return None
+        elif method == "get":
+            if not _is_ctx_call(args[1], ctx_param, "getHandler", src):
+                return None
+        else:
+            return None
+        key = _resolve_nest_const_str(args[0], fp, root, src, self, local_consts)
+        return key, method == "getAllAndOverride"
 
 
 def _express_guard_refs(
@@ -6671,8 +7467,16 @@ class TypeScriptPlugin(LanguagePlugin):
         def _barrel_resolver(r_path: str, m_key: str, s_name: str) -> str | None:
             return _resolve_barrel_symbol(r_path, m_key, s_name, barrel_known, _get_reexports)
 
+        def _defines_symbol(target_rel: str, s_name: str) -> bool:
+            loaded_target = _load(target_rel)
+            return loaded_target is not None and _is_module_exported_symbol(
+                loaded_target[1], loaded_target[0], s_name
+            )
+
         def _barrel_target_resolver(r_path: str, s_name: str | None) -> tuple[str, str | None]:
-            return _resolve_barrel_target(r_path, s_name, _get_reexports)
+            return _resolve_barrel_target(
+                r_path, s_name, _get_reexports, defines_symbol=_defines_symbol
+            )
 
         exported_consts_by_file: dict[str, dict[str, str]] = {
             rel_path: _collect_module_const_strings(tree.root_node, source_bytes)
