@@ -1179,6 +1179,18 @@ def _merge_meta_entry(meta: dict[str, Any], key: str | None, val: Any) -> bool:
     return False
 
 
+def _is_known_nestjs_non_guard(name: str, fp: str, guards: _NestGuards | None) -> bool:
+    """Return whether ``name`` is a known non-guard NestJS/Swagger decorator."""
+    if name not in _NESTJS_KNOWN_NON_GUARD_DECORATORS:
+        return False
+    if guards is None:
+        return True
+    return any(
+        guards._is_library(name, fp, f"{pkg}.{name}")
+        for pkg in ("@nestjs/common", "@nestjs/swagger")
+    )
+
+
 def _resolve_set_metadata(
     args: list[Node],
     fp: str,
@@ -1187,9 +1199,18 @@ def _resolve_set_metadata(
     guards: _GuardNames | None,
     local_consts: dict[str, str],
     param_vals: dict[str, Any] | None = None,
+    param_names: set[str] | None = None,
 ) -> tuple[str | None, Any]:
     """Resolve ``SetMetadata(KEY, value)`` into ``(resolved_key_or_None, value)``."""
     if len(args) < 2 or any(a.type == "spread_element" for a in args):
+        return None, _META_UNKNOWN
+    k_node = _unwrap_ts_value(args[0])
+    if (
+        param_names
+        and k_node is not None
+        and k_node.type == "identifier"
+        and _get_node_text(k_node, src).strip() in param_names
+    ):
         return None, _META_UNKNOWN
     key = _resolve_nest_const_str(args[0], fp, root, src, guards, local_consts)
     if key is None:
@@ -1278,8 +1299,9 @@ def _expand_nestjs_decorator(
     route_meta: _NestRouteMeta | None = None,
     *,
     allow_args: bool = True,
+    depth: int = 0,
 ) -> tuple[bool, bool, bool, dict[str, Any], bool] | None:
-    """Expand a one-level project decorator returning ``applyDecorators(...)``."""
+    """Expand a decorator returning ``applyDecorators``, ``SetMetadata``, or ``UseGuards``."""
     if not is_call:
         return None
     made = guards._names(dec_name, rel_path)
@@ -1318,17 +1340,25 @@ def _expand_nestjs_decorator(
     if fn_node is None or fn_node.type != "identifier":
         return None
     apply_name = _get_node_text(fn_node, dec_src).strip()
-    if not guards._is_library(apply_name, dec_fp, "@nestjs/common.applyDecorators"):
+    direct = allow_args and any(
+        guards._is_library(apply_name, dec_fp, f"@nestjs/common.{w}")
+        for w in ("SetMetadata", "UseGuards")
+    )
+    if direct:
+        inner_calls = [ret_expr]
+    elif not guards._is_library(apply_name, dec_fp, "@nestjs/common.applyDecorators"):
         return None
-    args_node = ret_expr.child_by_field_name("arguments")
-    if args_node is None:
-        return None
-    inner_calls = [c for c in args_node.named_children if c.type != "comment"]
+    else:
+        args_node = ret_expr.child_by_field_name("arguments")
+        if args_node is None:
+            return None
+        inner_calls = [c for c in args_node.named_children if c.type != "comment"]
     dec_passport_guards = _collect_nestjs_passport_guards(dec_root, dec_src)
     use_guards_ok = guards._is_library("UseGuards", dec_fp, "@nestjs/common.UseGuards")
     dec_consts = _collect_module_const_strings(dec_root, dec_src)
     has_proven = False
     has_unproven = False
+    has_unknown = False
     dec_meta: dict[str, Any] = {}
     dec_tainted = False
     for raw_c in inner_calls:
@@ -1345,6 +1375,8 @@ def _expand_nestjs_decorator(
         c_name = _get_node_text(c_fn, dec_src).strip()
         c_args = _arg_nodes(c.child_by_field_name("arguments"))
         if c_name == "UseGuards":
+            if not use_guards_ok:
+                return False, False, True, {}, True
             p, u = _inspect_nestjs_use_guards_args(
                 c_args,
                 dec_src,
@@ -1359,13 +1391,29 @@ def _expand_nestjs_decorator(
             if not guards._is_library(c_name, dec_fp, "@nestjs/common.SetMetadata"):
                 return False, False, True, {}, True
             m_key, m_val = _resolve_set_metadata(
-                c_args, dec_fp, dec_root, dec_src, guards, dec_consts, param_vals
+                c_args, dec_fp, dec_root, dec_src, guards, dec_consts, param_vals, param_names
             )
             if _merge_meta_entry(dec_meta, m_key, m_val):
                 dec_tainted = True
-        elif c_name not in _NESTJS_KNOWN_NON_GUARD_DECORATORS:
-            return False, False, True, {}, True
-    return has_proven, has_unproven, False, dec_meta, dec_tainted
+        elif not _is_known_nestjs_non_guard(c_name, dec_fp, guards):
+            inner = (
+                _expand_nestjs_decorator(
+                    guards, c_name, c_args, True, dec_fp, dec_src, route_meta, depth=depth + 1
+                )
+                if allow_args and depth < 3
+                else None
+            )
+            if inner is None or inner[4]:
+                return False, False, True, {}, True
+            has_proven = has_proven or inner[0]
+            has_unproven = has_unproven or inner[1]
+            has_unknown = has_unknown or inner[2]
+            dec_tainted = dec_tainted or inner[4]
+            for mk, mv in inner[3].items():
+                if _merge_meta_entry(dec_meta, mk, mv):
+                    dec_tainted = True
+    only_meta = has_unknown or (direct and not (has_proven or has_unproven))
+    return has_proven, has_unproven, only_meta, dec_meta, dec_tainted
 
 
 def _inspect_nestjs_decorators(
@@ -1396,6 +1444,8 @@ def _inspect_nestjs_decorators(
         expr = next((c for c in dec.children if c.type not in ("@", "comment")), None)
         is_call = expr is not None and expr.type == "call_expression"
         if name == "UseGuards":
+            if not use_guards_valid:
+                has_unknown, tainted = True, True
             p, u = _inspect_nestjs_use_guards_args(
                 args, source_bytes, passport_guards, refuses, use_guards_valid
             )
@@ -1413,7 +1463,7 @@ def _inspect_nestjs_decorators(
                 )
                 if _merge_meta_entry(meta, m_key, m_val):
                     tainted = True
-        elif name not in _NESTJS_KNOWN_NON_GUARD_DECORATORS:
+        elif not _is_known_nestjs_non_guard(name, rel_path, guards):
             expanded = (
                 expand_decorator(name, args, is_call) if expand_decorator is not None else None
             )
@@ -5012,7 +5062,8 @@ _NEST_PATCH = re.compile(
     rb"|(?:assign|definePropert\w+|Reflect\.set)\s*\([^;]{0,300}?(?:canActivate|handleRequest)"
 )
 _NEST_LOGIN_SET = re.compile(
-    rb"\breq(?:uest)?\.headers(?:\.|\[\s*['\"])authorization(?:['\"]\s*\])?\s*(?:\|\||\?\?)?=[^=]",
+    rb"(?:\breq(?:uest)?|getRequest\([^)]*\))\.headers(?:\.|\[\s*['\"])"
+    rb"authorization(?:['\"]\s*\])?\s*(?:\|\||\?\?)?=[^=]",
     re.I,
 )
 
@@ -5368,6 +5419,36 @@ class _NestGuards:
                 for a, p in zip(args, params, strict=True)
             )
 
+        def _is_built_guard(stmts: list[Node]) -> bool:
+            if not params:
+                return False
+            m = re.fullmatch(
+                r"const (\w+) = (\w+)\((['\"])([\w-]+)\3\);?"
+                r" return new \1\(\)\.canActivate\((\w+)\);?",
+                " ".join(" ".join(_get_node_text(x, src).split()) for x in stmts),
+            )
+            return bool(
+                m
+                and m[4].lower() != "anonymous"
+                and m[2] != params[0]
+                and m[5] == params[0]
+                and self._is_library(m[2], fp, "@nestjs/passport.AuthGuard")
+            )
+
+        def _only_reads(cond: Node | None) -> bool:
+            for n in _walk(cond) if cond is not None else ():
+                if n.type in ("new_expression", "await_expression"):
+                    return False
+                if n.type == "call_expression" and not (
+                    (ctx_param and _is_ctx_call(n, ctx_param, "switchToHttp", src))
+                    or re.fullmatch(
+                        rf"{re.escape(ctx_param or '-')}\.switchToHttp\(\)\.getRequest\(\)",
+                        re.sub(r"\s+|<[^<>()]*>", "", _get_node_text(n, src)),
+                    )
+                ):
+                    return False
+            return True
+
         def _is_bypass_return(stmt: Node) -> bool:
             stmts = (
                 [c for c in stmt.named_children if c.type != "comment"]
@@ -5388,6 +5469,8 @@ class _NestGuards:
         def _check_block(
             stmts: list[Node], block_meta_vars: dict[str, tuple[str | None, bool]]
         ) -> bool:
+            if kind == "canActivate" and len(stmts) == 2 and _is_built_guard(stmts):
+                return True
             for st in stmts:
                 if st.type == "return_statement":
                     return _is_super_return(st)
@@ -5431,15 +5514,24 @@ class _NestGuards:
                             return False
                         reqs.append(read)
                         continue
-                    if cons is None:
+                    if cons is None or not _only_reads(cond):
                         return False
                     cons_stmts = (
                         [c for c in cons.named_children if c.type != "comment"]
                         if cons.type == "statement_block"
                         else [cons]
                     )
+                    kept = len(reqs)
                     if not _check_block(cons_stmts, dict(block_meta_vars)):
-                        return False
+                        del reqs[kept:]
+                        read = (
+                            block_meta_vars.get(_get_node_text(cond, src).strip())
+                            if cond is not None and cond.type == "identifier"
+                            else None
+                        )
+                        if read is None:
+                            return False
+                        reqs.append(read)
                     if alt is not None:
                         alt_body = next(
                             (c for c in alt.named_children if c.type != "comment"), None
