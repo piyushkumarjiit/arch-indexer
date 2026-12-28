@@ -1408,11 +1408,12 @@ def _expand_nestjs_decorator(
             has_proven = has_proven or inner[0]
             has_unproven = has_unproven or inner[1]
             has_unknown = has_unknown or inner[2]
-            dec_tainted = dec_tainted or inner[4]
             for mk, mv in inner[3].items():
                 if _merge_meta_entry(dec_meta, mk, mv):
                     dec_tainted = True
-    only_meta = has_unknown or (direct and not (has_proven or has_unproven))
+    only_meta = has_unknown or (
+        (direct or bool(dec_meta) or dec_tainted) and not (has_proven or has_unproven)
+    )
     return has_proven, has_unproven, only_meta, dec_meta, dec_tainted
 
 

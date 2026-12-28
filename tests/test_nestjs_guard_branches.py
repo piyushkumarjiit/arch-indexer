@@ -666,6 +666,32 @@ _META_ONLY_CASES = [
         },
         id="attack-20-apply-decorators-only-meta",
     ),
+    pytest.param(
+        {
+            "ctrl_src": _ctrl(
+                "@RequireLogin()",
+                extra_imports="import { RequireLogin } from './dec';\n",
+            ),
+            "dec": (
+                _DECORATORS
+                + "export const RequireLogin = () => applyDecorators(SetMetadata('requireLogin', true));\n"
+            ),
+        },
+        id="apply-decorators-direct-set-metadata",
+    ),
+    pytest.param(
+        {
+            "ctrl_src": _ctrl(
+                "@RequireLogin('requireLogin')",
+                extra_imports="import { RequireLogin } from './dec';\n",
+            ),
+            "dec": (
+                _DECORATORS
+                + "export const RequireLogin = (k: string) => applyDecorators(SetMetadata(k, true));\n"
+            ),
+        },
+        id="apply-decorators-param-set-metadata",
+    ),
 ]
 
 
