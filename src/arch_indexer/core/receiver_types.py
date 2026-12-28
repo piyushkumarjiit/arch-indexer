@@ -852,7 +852,14 @@ def resolve_receiver_boundary_candidates(
                         else _parse_ts_bindings(src, lang)
                     )
         bindings = bindings_cache[file_path]
+        bound_receiver = receiver
         receiver_type = bindings.lookup(receiver, line) if bindings is not None else None
+        if receiver_type is None and bindings is not None and lang != "python" and "." in receiver:
+            # Chained client delegates such as ``client.user.findMany()``: the receiver
+            # ``client.user`` has no binding of its own, so type it by its root identifier.
+            head = receiver.split(".", 1)[0]
+            if head.isidentifier() and (head_type := bindings.lookup(head, line)):
+                bound_receiver, receiver_type = head, head_type
         if receiver_type in _UNTYPED_RECEIVER_TYPES:
             receiver_type = None
         if receiver_type:
@@ -866,7 +873,7 @@ def resolve_receiver_boundary_candidates(
             ):
                 site_override = None
             override_classified = (
-                bindings.lookup_classified(receiver, line) if bindings is not None else None
+                bindings.lookup_classified(bound_receiver, line) if bindings is not None else None
             )
             classified = (
                 site_override[0]

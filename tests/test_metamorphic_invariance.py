@@ -604,8 +604,5 @@ def test_ts_prisma_client_rename_invariance(tmp_path: Path) -> None:
     assert ren["routes"][("http", "GET", "/users")]["login_status"] == (
         base["routes"][("http", "GET", "/users")]["login_status"]
     )
-    with pytest.raises(
-        AssertionError,
-        match=r"Data stores changed for \('http', 'GET', '/users'\): \('ds:prisma',\) -> \(\)",
-    ):
-        _assert_invariance(base, ren)
+    assert ren["routes"][("http", "GET", "/users")]["data_stores"] == ("ds:prisma",)
+    _assert_invariance(base, ren)
