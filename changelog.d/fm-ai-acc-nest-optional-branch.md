@@ -1,3 +1,3 @@
 type: fixed
 
-NestJS guard analysis now resolves multi-statement optional-auth branches gated on metadata variables, built-guard delegation (`const G = AuthGuard('...'); return new G().canActivate(ctx)`), direct `SetMetadata`/`UseGuards` decorator factories, and nested project decorators inside `applyDecorators(...)`, while fixing false `protected` cases on shadowed `SetMetadata` key parameters, guest-signing condition calls, shadowed `UseGuards`/non-guard decorators, and preventing metadata-only decorators from being marked `public`.
+More NestJS routes are now shown as protected. This covers login guards that have a separate branch for optional login or API keys, guards that pass the check on to a Passport `AuthGuard`, and login decorators built from other project decorators. Some open routes that were wrongly shown as protected are no longer shown that way.
