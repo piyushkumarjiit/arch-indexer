@@ -1959,7 +1959,7 @@ def _collect_fastify_plugins(
     local_fns: dict[str, int] = {}
     fn_types = ("arrow_function", "function_expression", "function", "function_declaration")
 
-    def _unwrap_fp(node: Node | None) -> Node | None:
+    def _unwrap_fp_node(node: Node | None) -> Node | None:
         u = _unwrap_ts_value(node)
         if u is not None and u.type == "call_expression":
             fn_n = u.child_by_field_name("function")
@@ -1967,23 +1967,58 @@ def _collect_fastify_plugins(
                 args = _arg_nodes(u.child_by_field_name("arguments"))
                 if args:
                     u = _unwrap_ts_value(args[0])
-        return u if u is not None and u.type in fn_types else None
+        return u
+
+    def _resolve_fn_byte(node: Node | None) -> int | None:
+        u = _unwrap_fp_node(node)
+        if u is None:
+            return None
+        if u.type in fn_types:
+            return u.start_byte
+        if u.type == "identifier":
+            return local_fns.get(_get_node_text(u, source_bytes))
+        return None
 
     for child in root.children:
         if child.type in ("function_declaration", "generator_function_declaration"):
             name_n = child.child_by_field_name("name")
             if name_n is not None:
                 local_fns[_get_node_text(name_n, source_bytes)] = child.start_byte
+
+    for child in root.children:
+        if child.type in ("function_declaration", "generator_function_declaration"):
+            continue
         elif child.type in ("lexical_declaration", "variable_declaration"):
             for d in child.children:
                 if d.type != "variable_declarator":
                     continue
                 name_n = d.child_by_field_name("name")
-                fn = _unwrap_fp(d.child_by_field_name("value"))
-                if name_n is not None and fn is not None:
-                    local_fns[_get_node_text(name_n, source_bytes)] = fn.start_byte
+                fn_byte = _resolve_fn_byte(d.child_by_field_name("value"))
+                if name_n is not None and fn_byte is not None:
+                    local_fns[_get_node_text(name_n, source_bytes)] = fn_byte
         elif child.type == "export_statement":
+            if child.child_by_field_name("source") is not None:
+                continue
             is_default = any(c.type == "default" for c in child.children)
+            export_clause = next(
+                (c for c in child.named_children if c.type == "export_clause"), None
+            )
+            if export_clause is not None:
+                for spec in export_clause.named_children:
+                    if spec.type != "export_specifier":
+                        continue
+                    loc_n = spec.child_by_field_name("name")
+                    if loc_n is None:
+                        continue
+                    loc_nm = _get_node_text(loc_n, source_bytes)
+                    if loc_nm not in local_fns:
+                        continue
+                    alias_n = spec.child_by_field_name("alias")
+                    exp_nm = (
+                        _get_node_text(alias_n, source_bytes) if alias_n is not None else loc_nm
+                    )
+                    exported[None if exp_nm == "default" else exp_nm] = local_fns[loc_nm]
+                continue
             decl = child.child_by_field_name("declaration") or child.child_by_field_name("value")
             if decl is None:
                 for c in child.named_children:
@@ -2000,39 +2035,39 @@ def _collect_fastify_plugins(
                     if d.type != "variable_declarator":
                         continue
                     name_n = d.child_by_field_name("name")
-                    fn = _unwrap_fp(d.child_by_field_name("value"))
-                    if name_n is not None and fn is not None:
+                    fn_byte = _resolve_fn_byte(d.child_by_field_name("value"))
+                    if name_n is not None and fn_byte is not None:
                         nm = _get_node_text(name_n, source_bytes)
-                        local_fns[nm] = fn.start_byte
-                        exported[nm] = fn.start_byte
+                        local_fns[nm] = fn_byte
+                        exported[nm] = fn_byte
             elif decl is not None:
-                fn = _unwrap_fp(decl)
-                if fn is not None:
+                u_decl = _unwrap_fp_node(decl)
+                fn_byte = _resolve_fn_byte(decl)
+                if fn_byte is not None:
                     if is_default:
-                        exported[None] = fn.start_byte
-                    name_n = fn.child_by_field_name("name")
-                    if name_n is not None:
-                        nm = _get_node_text(name_n, source_bytes)
-                        local_fns[nm] = fn.start_byte
-                        if not is_default:
-                            exported[nm] = fn.start_byte
-                elif is_default and decl.type == "identifier":
-                    nm = _get_node_text(decl, source_bytes)
-                    if nm in local_fns:
-                        exported[None] = local_fns[nm]
+                        exported[None] = fn_byte
+                    if u_decl is not None and u_decl.type in fn_types:
+                        name_n = u_decl.child_by_field_name("name")
+                        if name_n is not None:
+                            nm = _get_node_text(name_n, source_bytes)
+                            local_fns[nm] = fn_byte
+                            if not is_default:
+                                exported[nm] = fn_byte
         elif child.type == "expression_statement":
             expr = _unwrap_ts_value(child.named_children[0] if child.named_children else None)
             if expr is not None and expr.type == "assignment_expression":
                 left = expr.child_by_field_name("left")
                 right = expr.child_by_field_name("right")
-                if left is not None and _get_node_text(left, source_bytes) == "module.exports":
-                    fn = _unwrap_fp(right)
-                    if fn is not None:
-                        exported[None] = fn.start_byte
-                    elif right is not None and right.type == "identifier":
-                        nm = _get_node_text(right, source_bytes)
-                        if nm in local_fns:
-                            exported[None] = local_fns[nm]
+                if left is not None:
+                    left_txt = _get_node_text(left, source_bytes)
+                    fn_byte = _resolve_fn_byte(right)
+                    if fn_byte is not None:
+                        if left_txt == "module.exports":
+                            exported[None] = fn_byte
+                        elif left_txt.startswith("module.exports."):
+                            exported[left_txt.removeprefix("module.exports.")] = fn_byte
+                        elif left_txt.startswith("exports."):
+                            exported[left_txt.removeprefix("exports.")] = fn_byte
     return exported, local_fns
 
 
@@ -2074,9 +2109,15 @@ def _compose_fastify_mounts(
         composed = graph.compose_route(fnode, path=raw_path, order_pos=spot_pos)
         for cp in composed:
             item = dict(ep)
+            root_in_file = bool(
+                cp.node_path
+                and isinstance(cp.node_path[0], tuple)
+                and len(cp.node_path[0]) >= 2
+                and cp.node_path[0][1] == ep["file_path"]
+            )
             full = (
                 _normalize_route_path(autoload_pfx, cp.full_path)
-                if (autoload_pfx and len(cp.node_path) == 1)
+                if (autoload_pfx and root_in_file)
                 else cp.full_path
             )
             item["route_or_trigger"] = full
@@ -4679,7 +4720,10 @@ def _apply_express_mount_prefixes(
     for node in unknown_parents or ():
         graph.mark_unknown_parent(node)
 
-    mount_spots: dict[tuple[tuple[str, str], tuple[str, str], str], _Spot | str | None] = {}
+    mount_edges: dict[
+        tuple[tuple[str, str], tuple[str, str]],
+        list[tuple[str | None, bool, _Spot | str | None]],
+    ] = {}
     for raw_mount in express_mounts:
         if len(raw_mount) == 6:
             parent_file, parent_recv, prefix, kind, target, binding = raw_mount
@@ -4712,7 +4756,9 @@ def _apply_express_mount_prefixes(
                 prefix_known=prefix_known,
                 order_pos=order_pos,
             )
-            mount_spots[(parent_node, child_node, prefix or "")] = spot
+            mount_edges.setdefault((parent_node, child_node), []).append(
+                (prefix, prefix_known, spot)
+            )
 
     composed_eps: list[dict[str, Any]] = []
     for ep in entrypoints:
@@ -4745,30 +4791,44 @@ def _apply_express_mount_prefixes(
             if guard_names is not None:
                 chain: list[tuple[tuple[str, str], _Spot | None, str]] = []
                 prev_spot: _Spot | None = ep_spot if isinstance(ep_spot, _Spot) else None
+                cur_path: str = ep["route_or_trigger"]
                 for idx in range(len(cp.node_path) - 1, -1, -1):
                     cur_node = cp.node_path[idx]
                     if idx == len(cp.node_path) - 1:
                         node_spot = prev_spot
                     else:
                         child_n = cp.node_path[idx + 1]
-                        raw_spot = mount_spots.get(
-                            (cur_node, child_n, ""),
-                            next(
-                                (
-                                    s
-                                    for (p_n, c_n, _), s in mount_spots.items()
-                                    if p_n == cur_node and c_n == child_n
-                                ),
-                                None,
-                            ),
-                        )
+                        cands = mount_edges.get((cur_node, child_n), ())
+                        chosen_pfx: str | None = ""
+                        chosen_known = True
+                        raw_spot: _Spot | str | None = None
+                        if len(cands) == 1:
+                            chosen_pfx, chosen_known, raw_spot = cands[0]
+                        elif cands:
+                            for e_pfx, e_known, e_spot in cands:
+                                if e_known and e_pfx is not None:
+                                    cand_path = _normalize_route_path(e_pfx, cur_path)
+                                    if idx == 0 and cand_path == cp.full_path:
+                                        chosen_pfx, chosen_known, raw_spot = e_pfx, e_known, e_spot
+                                        break
+                                    if idx > 0 and (
+                                        cp.full_path == cand_path
+                                        or cp.full_path.endswith(cand_path)
+                                    ):
+                                        chosen_pfx, chosen_known, raw_spot = e_pfx, e_known, e_spot
+                                        break
+                            else:
+                                chosen_pfx, chosen_known, raw_spot = cands[0]
+                        if chosen_known and chosen_pfx is not None:
+                            cur_path = _normalize_route_path(chosen_pfx, cur_path)
                         if raw_spot == "same":
                             node_spot = prev_spot
                         elif isinstance(raw_spot, _Spot):
                             node_spot = raw_spot
                         else:
                             node_spot = None
-                    chain.append((cur_node, node_spot, cp.full_path))
+                    prev_spot = node_spot
+                    chain.append((cur_node, node_spot, cur_path))
                 if len(composed) > 1:
                     chain = [chain[0]]
                 _apply_express_login(
@@ -4786,6 +4846,7 @@ def _apply_express_mount_prefixes(
 _HONO_VERBS = {"get", "post", "put", "patch", "delete", "head", "options", "all", "on"}
 _HONO_NEW = re.compile(r"(new\s+)?(\w*Hono)\b")
 _HONO_MADE = re.compile(r"new\s+\w*Hono\b")
+_HONO_TYPE = re.compile(r"\b\w*Hono\b")
 
 
 def _literal_path(node: Node, src: bytes) -> str | None:
@@ -4827,6 +4888,13 @@ def _resolve_hono_handler(
             if entry is not None:
                 ok, imp_file, _ = names._resolve_import(entry[0], posixpath.dirname(rel))
                 if ok:
+                    if entry[1] == "*":
+                        prop_head, _, prop_rest = prop.partition(".")
+                        t_file, t_sym = names._barrel(imp_file, prop_head)
+                        t_mod = module_names.get(t_file) or _module_name(t_file)
+                        sym = t_sym or prop_head
+                        fq = f"{t_mod}.{sym}.{prop_rest}" if prop_rest else f"{t_mod}.{sym}"
+                        return (prop_rest.rsplit(".", 1)[-1] if prop_rest else prop_head), fq
                     t_file, t_sym = names._barrel(imp_file, entry[1])
                     t_mod = module_names.get(t_file) or _module_name(t_file)
                     base = f"{t_mod}.{t_sym}" if t_sym else t_mod
@@ -4854,6 +4922,40 @@ class _HonoApps:
     alias: dict[tuple[str, str], str] = field(default_factory=dict)
     module_names: dict[str, str] = field(default_factory=dict)
     fn_locals: dict[tuple[str, int], set[str]] = field(default_factory=dict)
+    fn_params: set[tuple[str, str]] = field(default_factory=set)
+    hono_params: set[tuple[str, str]] = field(default_factory=set)
+    factory_vars: set[tuple[str, str]] = field(default_factory=set)
+
+    @staticmethod
+    def _is_create_factory_call(node: Node | None, src: bytes) -> bool:
+        u = _unwrap_ts_value(node)
+        if u is None or u.type != "call_expression":
+            return False
+        fn_n = u.child_by_field_name("function")
+        if fn_n is None:
+            return False
+        txt = _get_node_text(fn_n, src).strip()
+        return txt == "createFactory" or txt.endswith(".createFactory")
+
+    def _is_hono_create_app_call(self, node: Node | None, rel: str, src: bytes) -> bool:
+        u = _unwrap_ts_value(node)
+        if u is None or u.type != "call_expression":
+            return False
+        fn_n = u.child_by_field_name("function")
+        if fn_n is None or fn_n.type != "member_expression":
+            return False
+        prop_n = fn_n.child_by_field_name("property")
+        if prop_n is None or _get_node_text(prop_n, src) != "createApp":
+            return False
+        obj_n = _unwrap_ts_value(fn_n.child_by_field_name("object"))
+        if obj_n is None:
+            return False
+        if self._is_create_factory_call(obj_n, src):
+            return True
+        if obj_n.type == "identifier":
+            obj_name = self._scoped_name(rel, obj_n, _get_node_text(obj_n, src))
+            return (rel, obj_name) in self.factory_vars
+        return False
 
     def _scoped_name(self, rel: str, node: Node, name: str) -> str:
         """Scope Hono app names by enclosing function when declared/bound in that function."""
@@ -4878,10 +4980,6 @@ class _HonoApps:
         """Read one file; a file that never names Hono is read only for its ``c.set`` calls."""
         if module_name:
             self.module_names[rel] = module_name
-        if (found := _find_decl(root, "default")) is not None and found.type == "identifier":
-            self.alias[rel, "default"] = _get_node_text(found, src)
-        elif found is not None and _HONO_MADE.match(_get_node_text(found, src)):
-            self.layers.apps.add((rel, "default"))
         # Pre-collect local variable/parameter names per function scope.
         for fn_n in _walk(root):
             if fn_n.type in _FN_SCOPE_TYPES:
@@ -4890,9 +4988,25 @@ class _HonoApps:
                 )
                 if p_n is not None:
                     locs = self.fn_locals.setdefault((rel, fn_n.start_byte), set())
-                    for ident in _walk(p_n):
-                        if ident.type == "identifier":
-                            locs.add(_get_node_text(ident, src))
+                    p_children = p_n.named_children if p_n.type == "formal_parameters" else [p_n]
+                    for param in p_children:
+                        type_ann = param.child_by_field_name("type")
+                        is_hono_typed = type_ann is not None and bool(
+                            _HONO_TYPE.search(_get_node_text(type_ann, src))
+                        )
+                        pat = (
+                            param.child_by_field_name("pattern")
+                            or param.child_by_field_name("name")
+                            or param
+                        )
+                        for ident in _walk(pat):
+                            if ident.type == "identifier":
+                                pname = _get_node_text(ident, src)
+                                locs.add(pname)
+                                scoped_p = (rel, f"{pname}@{fn_n.start_byte}")
+                                self.fn_params.add(scoped_p)
+                                if is_hono_typed:
+                                    self.hono_params.add(scoped_p)
             elif fn_n.type == "variable_declarator":
                 vn = fn_n.child_by_field_name("name")
                 if vn is not None and vn.type == "identifier":
@@ -4905,6 +5019,7 @@ class _HonoApps:
                             break
                         cur = cur.parent
         stack, calls = [root], []
+        create_app_decls: list[tuple[str, Node]] = []
         while stack:
             n = stack.pop()
             stack.extend(n.named_children)
@@ -4918,9 +5033,23 @@ class _HonoApps:
                     self.alias[rel, name] = self._scoped_name(rel, n, _get_node_text(made, src))
                 elif _HONO_MADE.match(_get_node_text(made, src)):
                     self.layers.apps.add((rel, name))
+                elif self._is_create_factory_call(made, src):
+                    self.factory_vars.add((rel, name))
+                elif made.type == "call_expression":
+                    create_app_decls.append((name, made))
             elif n.type == "export_specifier" and (alias := n.child_by_field_name("alias")):
                 name = _get_node_text(n.child_by_field_name("name"), src)
                 self.alias.setdefault((rel, _get_node_text(alias, src)), name)
+        for name, made in create_app_decls:
+            if self._is_hono_create_app_call(made, rel, src):
+                self.layers.apps.add((rel, name))
+        if (found := _find_decl(root, "default")) is not None and found.type == "identifier":
+            self.alias[rel, "default"] = _get_node_text(found, src)
+        elif found is not None and (
+            _HONO_MADE.match(_get_node_text(found, src))
+            or self._is_hono_create_app_call(found, rel, src)
+        ):
+            self.layers.apps.add((rel, "default"))
         # Outer calls of a chain come first, so the full ``basePath`` of an app is kept.
         for only_base in (True, False):
             for n in calls:
@@ -4932,6 +5061,8 @@ class _HonoApps:
         base_known = True
         n = (call.child_by_field_name("function") or call).child_by_field_name("object")
         while n is not None and n.type == "call_expression":
+            if self._is_hono_create_app_call(n, rel, src):
+                break
             fn = n.child_by_field_name("function")
             if fn is None or fn.type != "member_expression":
                 break
@@ -4951,7 +5082,9 @@ class _HonoApps:
             own, own_known = self.bases.get((rel, name), ("", True))
             full_base = _normalize_route_path(own, base) if own else base
             return name, full_base, own_known and base_known
-        if not _HONO_NEW.match(_get_node_text(n, src)):
+        if not _HONO_NEW.match(_get_node_text(n, src)) and not self._is_hono_create_app_call(
+            n, rel, src
+        ):
             return None
         top = n
         while (up := top.parent) and up.type in {"member_expression", "call_expression"}:
@@ -4960,16 +5093,17 @@ class _HonoApps:
             top = up
         holder = top.parent
         if holder and holder.type == "variable_declarator":
-            return (
-                self._scoped_name(
-                    rel, holder, _get_node_text(holder.child_by_field_name("name"), src)
-                ),
-                base,
-                base_known,
+            h_name = self._scoped_name(
+                rel, holder, _get_node_text(holder.child_by_field_name("name"), src)
             )
+            self.layers.apps.add((rel, h_name))
+            return h_name, base, base_known
         if holder and holder.type == "export_statement":
+            self.layers.apps.add((rel, "default"))
             return "default", base, base_known
-        return f"<app>@{n.start_byte}", base, base_known
+        app_id = f"<app>@{n.start_byte}"
+        self.layers.apps.add((rel, app_id))
+        return app_id, base, base_known
 
     def _call(
         self, n: Node, rel: str, src: bytes, names: _GuardNames, only_base: bool, named: bool
@@ -5063,25 +5197,43 @@ class _HonoApps:
                 return
             trailing_slash = len(path) > 1 and path.endswith("/")
             h_name, h_fq = _resolve_hono_handler(args[-1], n, rel, src, names, self.module_names)
-            method = "ALL" if prop == "all" else ("GET" if prop == "on" else prop.upper())
-            self.routes.append(
-                {
-                    "file_path": rel,
-                    "line": n.start_point[0] + 1,
-                    "col": n.start_point[1],
-                    "block_end_line": n.end_point[0] + 1,
-                    "method": method,
-                    "name": h_name or "",
-                    "symbol_fqname": h_fq,
-                    "route_or_trigger": _normalize_route_path(base, path),
-                    "_at": spot.pos,
-                    "_express_receiver": app,
-                    "_express_spot": spot,
-                    "_trailing_slash": trailing_slash,
-                    "_prefix_unknown": not base_known,
-                    "_express_guards": _express_guard_refs(args[at + 1 : -1], rel, src, names),
-                }
-            )
+            if prop == "on":
+                u0 = _unwrap_ts_value(args[0]) or args[0]
+                if u0.type == "array":
+                    methods = [
+                        m.strip().upper()
+                        for c in u0.named_children
+                        if (m := _string_value(c, src)) and m.strip()
+                    ]
+                elif (m := _string_value(u0, src)) and m.strip():
+                    methods = [m.strip().upper()]
+                else:
+                    methods = ["ALL"]
+                if not methods:
+                    methods = ["ALL"]
+            else:
+                methods = ["ALL" if prop == "all" else prop.upper()]
+            guards = _express_guard_refs(args[at + 1 : -1], rel, src, names)
+            norm_path = _normalize_route_path(base, path)
+            for method in methods:
+                self.routes.append(
+                    {
+                        "file_path": rel,
+                        "line": n.start_point[0] + 1,
+                        "col": n.start_point[1],
+                        "block_end_line": n.end_point[0] + 1,
+                        "method": method,
+                        "name": h_name or "",
+                        "symbol_fqname": h_fq,
+                        "route_or_trigger": norm_path,
+                        "_at": spot.pos,
+                        "_express_receiver": app,
+                        "_express_spot": spot,
+                        "_trailing_slash": trailing_slash,
+                        "_prefix_unknown": not base_known,
+                        "_express_guards": list(guards),
+                    }
+                )
 
     def _own_value(self, node: Node, rel: str, src: bytes, names: _GuardNames) -> bool:
         """Whether a stored value may be one the code makes up, not one it looked up."""
@@ -5132,9 +5284,40 @@ class _HonoApps:
                 unknown_parents.add(child)
             mounts.append((rel, app, prefix, prefix_known, "file", *child, spot))
             self.layers.add_mount((rel, app, prefix or "", *child), spot)
+        verified: set[tuple[str, str]] = set(self.layers.apps) | set(self.hono_params)
+        changed = True
+        while changed:
+            changed = False
+            for (a_rel, a_name), target_name in self.alias.items():
+                if (a_rel, target_name) in verified and (a_rel, a_name) not in verified:
+                    verified.add((a_rel, a_name))
+                    changed = True
+                elif (a_rel, a_name) in verified and (a_rel, target_name) not in verified:
+                    verified.add((a_rel, target_name))
+                    changed = True
+            for m_rel, m_app, _pfx, _pk, m_name, _spot in self.mounts:
+                parent_key = (m_rel, m_app)
+                child_key = self._app(m_rel, m_name, names)
+                if parent_key in verified and child_key not in verified:
+                    verified.add(child_key)
+                    changed = True
+                if parent_key in verified and (m_rel, m_name) not in verified:
+                    verified.add((m_rel, m_name))
+                    changed = True
         for r in self.routes:
-            if "@" in r["_express_receiver"] or r.get("_prefix_unknown"):
-                unknown_parents.add((r["file_path"], r["_express_receiver"]))
+            recv_key = (r["file_path"], r["_express_receiver"])
+            resolved_key = self._app(r["file_path"], r["_express_receiver"], names)
+            r["_hono_verified"] = recv_key in verified or resolved_key in verified
+            if (
+                recv_key in self.fn_params
+                or (
+                    "@" in r["_express_receiver"]
+                    and recv_key not in self.layers.apps
+                    and recv_key not in self.layers.mounted
+                )
+                or r.get("_prefix_unknown")
+            ):
+                unknown_parents.add(recv_key)
         _apply_express_mount_prefixes(
             self.routes,
             mounts,
@@ -5157,6 +5340,7 @@ class _HonoApps:
                     "auth_symbols_json": r.get("auth_symbols_json", "[]"),
                     "_stubs": r.get("_stubs", []),
                     "method": r.get("method"),
+                    "verified": bool(r.get("_hono_verified", False)),
                     "line": r["line"],
                     "col": r.get("col", 0),
                     "block_end_line": r.get("block_end_line", r["line"]),
@@ -6641,8 +6825,20 @@ class TypeScriptPlugin(LanguagePlugin):
         if fastify_plugins is not None and exported_fastify_fns:
             fastify_plugins[rel_path] = exported_fastify_fns
         if not is_hono_only and not is_koa_only and not is_test:
-            # Pre-scan local call-initialized vars mounted via ``.use(..., r)`` (wrapper routers).
             _use_targets: set[str] = set()
+            _router_method_receivers: set[str] = set()
+            _router_methods = {
+                "get",
+                "post",
+                "put",
+                "patch",
+                "delete",
+                "head",
+                "options",
+                "all",
+                "use",
+                "route",
+            }
             for _n in _walk(root):
                 if _n.type == "variable_declarator":
                     _nn = _n.child_by_field_name("name")
@@ -6668,13 +6864,28 @@ class TypeScriptPlugin(LanguagePlugin):
                         if _fn and _fn.type == "member_expression"
                         else None
                     )
-                    if _prop is not None and _get_node_text(_prop, source_bytes) == "use":
-                        _args = _arg_nodes(_n.child_by_field_name("arguments"))
-                        _last = _unwrap_ts_value(_args[-1]) if _args else None
-                        if _last is not None and _last.type == "identifier":
-                            _use_targets.add(_get_node_text(_last, source_bytes))
+                    if _prop is not None:
+                        _prop_txt = _get_node_text(_prop, source_bytes)
+                        if _prop_txt in _router_methods:
+                            _obj = _unwrap_ts_value(_fn.child_by_field_name("object"))
+                            while _obj is not None and _obj.type == "call_expression":
+                                _ofn = _obj.child_by_field_name("function")
+                                if _ofn is None or _ofn.type != "member_expression":
+                                    break
+                                _obj = _unwrap_ts_value(_ofn.child_by_field_name("object"))
+                            if _obj is not None and _obj.type == "identifier":
+                                _router_method_receivers.add(_get_node_text(_obj, source_bytes))
+                        if _prop_txt == "use":
+                            _args = _arg_nodes(_n.child_by_field_name("arguments"))
+                            _last = _unwrap_ts_value(_args[-1]) if _args else None
+                            if _last is not None and _last.type == "identifier":
+                                _use_targets.add(_get_node_text(_last, source_bytes))
             for _vt in _use_targets:
-                if _vt in local_call_vars and _vt not in import_file_targets:
+                if (
+                    _vt in local_call_vars
+                    and _vt in _router_method_receivers
+                    and _vt not in import_file_targets
+                ):
                     wrapper_router_vars.add(_vt)
 
         def record_ts_call(call_site: Node, fn_node: Node) -> str:
@@ -7504,8 +7715,42 @@ class TypeScriptPlugin(LanguagePlugin):
                                     or cand.type == "call_expression"
                                 )
                                 if is_router_cand:
-                                    mount_prefix = None
-                                    mount_prefix_known = False
+                                    first_u = _unwrap_ts_value(arg_nodes[0])
+                                    first_is_mw = False
+                                    if first_u is not None:
+                                        if (
+                                            _inline_callback_node(first_u) is not None
+                                            or first_u.type == "call_expression"
+                                        ):
+                                            first_is_mw = True
+                                        elif first_u.type == "identifier" and guard_names:
+                                            fn_sym = guard_names(
+                                                _get_node_text(first_u, source_bytes), rel_path
+                                            )
+                                            if fn_sym is not None and fn_sym.kind == "function":
+                                                first_is_mw = True
+                                            elif express_layers is not None:
+                                                g0 = resolve_guards(
+                                                    _express_guard_refs(
+                                                        [first_u],
+                                                        rel_path,
+                                                        source_bytes,
+                                                        guard_names,
+                                                    ),
+                                                    guard_names,
+                                                    express_layers.semantics,
+                                                    None,
+                                                    None,
+                                                    None,
+                                                )
+                                                if g0.reason != AUTH_REASON_UNRESOLVED_GUARD:
+                                                    first_is_mw = True
+                                    if first_is_mw:
+                                        mount_prefix = "/"
+                                        mount_prefix_known = True
+                                    else:
+                                        mount_prefix = None
+                                        mount_prefix_known = False
                                     mount_target = cand
                             if (
                                 (mount_prefix is not None or not mount_prefix_known)

@@ -473,3 +473,215 @@ def test_fastify_fp_escapes_hooks_plain_plugin_does_not(tmp_path: Path) -> None:
         store.close()
     assert by_path["/root"]["auth_status"] != AUTH_STATUS_PROTECTED
     assert by_path["/plain/inside"]["auth_status"] == AUTH_STATUS_PROTECTED
+
+
+# ---------------------------------------------------------------------------
+# 5. Regression tests for review findings 1-8
+# ---------------------------------------------------------------------------
+
+
+def test_express_subrouter_local_path_guard_scope(tmp_path: Path) -> None:
+    repo = tmp_path / "exp_local_scope"
+    repo.mkdir()
+    (repo / "package.json").write_text('{"name":"app","dependencies":{"express":"^4.19.0"}}')
+    (repo / "auth.ts").write_text(_GUARD_TS)
+    (repo / "sub.ts").write_text(
+        "import { Router } from 'express'\n"
+        "import { guard } from './auth'\n"
+        "const r = Router()\n"
+        "r.use('/admin', guard)\n"
+        "r.get('/admin/users', (_req, res) => res.send('ok'))\n"
+        "r.use('/v1', guard)\n"
+        "r.get('/public', (_req, res) => res.send('ok'))\n"
+        "export default r\n"
+    )
+    (repo / "app.ts").write_text(
+        "import express from 'express'\n"
+        "import sub from './sub'\n"
+        "const app = express()\n"
+        "app.use('/v1', sub)\n"
+    )
+    store, _ = _full_index(repo, tmp_path / "c")
+    try:
+        by_path = {r["route_or_trigger"]: r for r in _http_rows(store)}
+    finally:
+        store.close()
+    assert by_path["/v1/admin/users"]["auth_status"] == AUTH_STATUS_PROTECTED
+    assert by_path["/v1/public"]["auth_status"] != AUTH_STATUS_PROTECTED
+
+
+def test_hono_ignores_non_hono_client_calls_and_parses_on_method(tmp_path: Path) -> None:
+    repo = tmp_path / "hono_verified"
+    repo.mkdir()
+    (repo / "package.json").write_text('{"name":"app","dependencies":{"hono":"^4.0.0"}}')
+    (repo / "index.ts").write_text(
+        "import { createFactory } from 'hono/factory'\n"
+        "import axios from 'axios'\n"
+        "const factory = createFactory()\n"
+        "const app = factory.createApp()\n"
+        "app.on('POST', '/submit', async (c) => {\n"
+        "  await axios.get('/upstream/items', { headers: {} })\n"
+        "  return c.text('ok')\n"
+        "})\n"
+        "export default app\n"
+    )
+    store, _ = _full_index(repo, tmp_path / "c")
+    try:
+        got = {(r["method"], r["route_or_trigger"]) for r in _http_rows(store)}
+    finally:
+        store.close()
+    assert got == {("POST", "/submit")}
+
+
+def test_express_factory_middleware_not_dropped_as_wrapper_router(tmp_path: Path) -> None:
+    repo = tmp_path / "exp_factory_mw"
+    repo.mkdir()
+    (repo / "package.json").write_text('{"name":"app","dependencies":{"express":"^4.19.0"}}')
+    (repo / "auth.ts").write_text(
+        "export function requireRole(role: string) {\n"
+        "  return (req: any, res: any, next: any) => {\n"
+        "    if (!req.user) return res.status(401).json({ error: role })\n"
+        "    next()\n"
+        "  }\n"
+        "}\n"
+    )
+    (repo / "app.ts").write_text(
+        "import express from 'express'\n"
+        "import { requireRole } from './auth'\n"
+        "const app = express()\n"
+        "const checkAdmin = requireRole('admin')\n"
+        "app.use('/admin', checkAdmin)\n"
+        "app.get('/admin/secret', (_req, res) => res.send('ok'))\n"
+    )
+    store, _ = _full_index(repo, tmp_path / "c")
+    try:
+        by_path = {r["route_or_trigger"]: r for r in _http_rows(store)}
+    finally:
+        store.close()
+    assert by_path["/admin/secret"]["auth_status"] == AUTH_STATUS_PROTECTED
+
+
+def test_express_use_middleware_before_subrouter_mounts_at_root(tmp_path: Path) -> None:
+    repo = tmp_path / "exp_mw_sub"
+    repo.mkdir()
+    (repo / "package.json").write_text('{"name":"app","dependencies":{"express":"^4.19.0"}}')
+    (repo / "auth.ts").write_text(_GUARD_TS)
+    (repo / "sub.ts").write_text(
+        "import { Router } from 'express'\n"
+        "const r = Router()\n"
+        "r.get('/profile', (_req, res) => res.send('ok'))\n"
+        "export default r\n"
+    )
+    (repo / "app.ts").write_text(
+        "import express from 'express'\n"
+        "import { guard } from './auth'\n"
+        "import sub from './sub'\n"
+        "const app = express()\n"
+        "app.use(guard, sub)\n"
+    )
+    store, _ = _full_index(repo, tmp_path / "c")
+    try:
+        by_path = {r["route_or_trigger"]: r for r in _http_rows(store)}
+    finally:
+        store.close()
+    assert "/profile" in by_path
+    assert by_path["/profile"]["confidence"] != "partial"
+    assert by_path["/profile"]["auth_status"] == AUTH_STATUS_PROTECTED
+
+
+def test_hono_inline_and_function_local_apps_are_exact(tmp_path: Path) -> None:
+    repo = tmp_path / "hono_local_exact"
+    repo.mkdir()
+    (repo / "package.json").write_text('{"name":"app","dependencies":{"hono":"^4.0.0"}}')
+    (repo / "index.ts").write_text(
+        "import { Hono } from 'hono'\n"
+        "export function createApp() {\n"
+        "  const app = new Hono()\n"
+        "  app.get('/health', (c) => c.text('ok'))\n"
+        "  app.route('/v1', new Hono().get('/users', (c) => c.json([])))\n"
+        "  return app\n"
+        "}\n"
+    )
+    store, _ = _full_index(repo, tmp_path / "c")
+    try:
+        by_path = {r["route_or_trigger"]: r for r in _http_rows(store)}
+    finally:
+        store.close()
+    assert set(by_path) == {"/health", "/v1/users"}
+    assert by_path["/health"]["confidence"] == "exact"
+    assert by_path["/v1/users"]["confidence"] == "exact"
+
+
+def test_fastify_autoload_nested_register_and_export_clause_fp(tmp_path: Path) -> None:
+    repo = tmp_path / "fastify_autoload_nested"
+    repo.mkdir()
+    (repo / "package.json").write_text(
+        '{"name":"app","dependencies":{"fastify":"^5.0.0","@fastify/autoload":"^6.0.0","fastify-plugin":"^5.0.0"}}'
+    )
+    (repo / "routes" / "api").mkdir(parents=True)
+    (repo / "routes" / "api" / "index.ts").write_text(
+        "import type { FastifyInstance } from 'fastify'\n"
+        "export default async function api(fastify: FastifyInstance) {\n"
+        "  fastify.register(async (sub) => {\n"
+        "    sub.get('/users', async () => [])\n"
+        "  }, { prefix: '/v1' })\n"
+        "}\n"
+    )
+    (repo / "users.ts").write_text(
+        "import type { FastifyInstance } from 'fastify'\n"
+        "import fp from 'fastify-plugin'\n"
+        "async function usersPlugin(app: FastifyInstance) {\n"
+        "  app.get('/items', async () => [])\n"
+        "}\n"
+        "export default fp(usersPlugin)\n"
+    )
+    (repo / "named.ts").write_text(
+        "import type { FastifyInstance } from 'fastify'\n"
+        "async function namedPlugin(app: FastifyInstance) {\n"
+        "  app.get('/things', async () => [])\n"
+        "}\n"
+        "export { namedPlugin }\n"
+    )
+    (repo / "server.ts").write_text(
+        "import Fastify from 'fastify'\n"
+        "import AutoLoad from '@fastify/autoload'\n"
+        "import path from 'path'\n"
+        "import usersPlugin from './users'\n"
+        "import { namedPlugin } from './named'\n"
+        "const app = Fastify()\n"
+        "app.register(AutoLoad, { dir: path.join(__dirname, 'routes') })\n"
+        "app.register(usersPlugin, { prefix: '/u' })\n"
+        "app.register(namedPlugin, { prefix: '/n' })\n"
+    )
+    store, _ = _full_index(repo, tmp_path / "c")
+    try:
+        got = {r["route_or_trigger"] for r in _http_rows(store)}
+    finally:
+        store.close()
+    assert "/api/v1/users" in got
+    assert "/u/items" in got
+    assert "/n/things" in got
+
+
+def test_hono_namespace_imported_handler_no_star(tmp_path: Path) -> None:
+    repo = tmp_path / "hono_ns_handler"
+    repo.mkdir()
+    (repo / "package.json").write_text('{"name":"app","dependencies":{"hono":"^4.0.0"}}')
+    (repo / "handlers.ts").write_text("export const list = (c: any) => c.text('ok')\n")
+    (repo / "index.ts").write_text(
+        "import { Hono } from 'hono'\n"
+        "import * as handlers from './handlers'\n"
+        "const app = new Hono()\n"
+        "app.get('/x', handlers.list)\n"
+        "export default app\n"
+    )
+    store, _ = _full_index(repo, tmp_path / "c")
+    try:
+        rows = _http_rows(store)
+    finally:
+        store.close()
+    assert len(rows) == 1
+    assert rows[0]["symbol_fqname"] is not None
+    assert "*" not in rows[0]["symbol_fqname"]
+    assert rows[0]["symbol_fqname"].endswith(".list")
+

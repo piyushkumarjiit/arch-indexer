@@ -2318,7 +2318,10 @@ def _extract_fluent_builder_pack(
                 expanded.append(r)
                 continue
             matched_keys.add(key)
-            for entry in entries:
+            matched_entries = [
+                e for e in entries if not e.get("method") or e["method"] == r["method"]
+            ] or entries
+            for entry in matched_entries:
                 item = dict(r)
                 item["route_or_trigger"] = entry["path"]
                 item["confidence"] = entry["confidence"]
@@ -2341,8 +2344,12 @@ def _extract_fluent_builder_pack(
         for (fp, _at), entries in logins.items():
             if (fp, _at) in matched_keys:
                 continue
+            if imported_files is not None and fp not in imported_files:
+                continue
+            if fp in excluded_files or _is_excluded_path(fp, pack.exclude_dir_segments):
+                continue
             for entry in entries:
-                if not entry.get("method"):
+                if not entry.get("method") or not entry.get("verified"):
                     continue
                 expanded.append(
                     {
