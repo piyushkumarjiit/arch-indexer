@@ -767,6 +767,71 @@ OPEN_TWINS: dict[str, tuple[dict[str, str], str, str | None]] = {
         "app/api/items/route.ts",
         "not_determined",
     ),
+    "supabase_guest_unresolved_redirect": (
+        {
+            **_next_supabase(
+                "import { ensureGuest } from '../../../lib/guest'\n"
+                "export async function POST() {\n"
+                "  await ensureGuest()\n"
+                "  const { data: { user } } = await (await createClient()).auth.getUser()\n"
+                "  if (!user) return NextResponse.json({ error: 'no' }, { status: 401 })\n"
+                "  return NextResponse.json(user)\n"
+                "}\n"
+            ),
+            "lib/guest.ts": (
+                "import { redirect } from 'next/navigation'\n"
+                "import { createClient } from '../utils/supabase/server'\n"
+                "export async function ensureGuest() {\n"
+                "  const supabase = await createClient()\n"
+                "  const { error } = await supabase.auth.signInAnonymously()\n"
+                "  if (error) redirect('/error')\n"
+                "}\n"
+            ),
+        },
+        "app/api/items/route.ts",
+        "not_determined",
+    ),
+    "iron_login_unresolved_redirect": (
+        {
+            **_next_iron(
+                "import { login } from '../../../lib/auth'\n"
+                "export async function POST() {\n"
+                "  await login()\n"
+                "  const session = await getIronSession(await cookies(), { password: 'x', cookieName: 'y' })\n"
+                "  if (!session.user) return NextResponse.json({ error: 'no' }, { status: 401 })\n"
+                "  return NextResponse.json(session.user)\n"
+                "}\n"
+            ),
+            "lib/auth.ts": (
+                "import { getIronSession } from 'iron-session'\n"
+                "import { cookies } from 'next/headers'\n"
+                "import { redirect } from 'next/navigation'\n"
+                "export async function login() {\n"
+                "  const s = await getIronSession(await cookies(), { password: 'x', cookieName: 'y' })\n"
+                "  s.user = { guest: true }\n"
+                "  await s.save()\n"
+                "  if (process.env.ONBOARD) redirect('/onboarding')\n"
+                "}\n"
+            ),
+        },
+        "app/api/items/route.ts",
+        "not_determined",
+    ),
+    "iron_alias_write": (
+        _next_iron(
+            "export async function POST(req: Request) {\n"
+            "  const body = await req.json()\n"
+            "  const session = await getIronSession(await cookies(), { password: 'x', cookieName: 'y' })\n"
+            "  const s = session\n"
+            "  s.user = body.user\n"
+            "  await s.save()\n"
+            "  if (!session.user) return NextResponse.json({ error: 'no' }, { status: 401 })\n"
+            "  return NextResponse.json(session.user)\n"
+            "}\n"
+        ),
+        "app/api/items/route.ts",
+        "not_determined",
+    ),
 }
 
 

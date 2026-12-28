@@ -664,10 +664,7 @@ class TypeScriptReader:
                 norm = key.lower() if base.data == "headers" else key
                 self.env.maps[-1][f"{base.kind}:{base.data}.{norm}"] = v
             elif base.kind == "obj":
-                if (
-                    base.data.get("...") == _IRON_SESSION
-                    and not (_NOT_IDENTITY.match(key) or _NOT_LOGIN_HEADER.search(key))
-                ):
+                if base.data.get("...") == _IRON_SESSION:
                     self.session_written = True
                 self.bind(_f(pat, "object"), Val("obj", {**base.data, key: v}))
             else:
@@ -732,7 +729,7 @@ class TypeScriptReader:
         if v in (UNDEF, Val("lit", None)):
             return UNDEF
         if v.kind == "supabase":
-            if v.data[0] == "client" and v.data[1][0] and not self.session_written and key == "auth":
+            if v.data[0] == "client" and key == "auth":
                 return Val("supabase", ("auth", v.data[1]))
             return UNKNOWN
         if v.kind == "obj":
@@ -740,6 +737,8 @@ class TypeScriptReader:
                 return v.data[key]
             if (default := v.data.get("...", UNDEF)) != _IRON_SESSION:
                 return default
+            if self.session_written:
+                return UNREAD
             if key == "?":
                 return UNREAD
             if _NOT_IDENTITY.match(key) or _NOT_LOGIN_HEADER.search(key):
@@ -1016,12 +1015,15 @@ class TypeScriptReader:
                 return obj
             raise _Exit("unresolved", UNDEF)
         if obj and obj.kind == "supabase" and obj.data[0] == "auth":
-            if prop == "getUser" and obj.data[1][0] and not self.session_written:
-                self.reads_identity = True
-                user_null = Val("id", ("lit", None))
-                res = Val("obj", {"data": Val("obj", {"user": user_null}), "error": UNKNOWN})
-                return Val("promise", (True, res))
-            if prop not in {"getUser", "getSession", "getClaims"}:
+            if prop in {"getUser", "getSession", "getClaims"}:
+                if self.session_written or not obj.data[1][0]:
+                    return Val("promise", (True, UNREAD))
+                if prop == "getUser":
+                    self.reads_identity = True
+                    user_null = Val("id", ("lit", None))
+                    res = Val("obj", {"data": Val("obj", {"user": user_null}), "error": UNKNOWN})
+                    return Val("promise", (True, res))
+            else:
                 obj.data[1][0] = False
                 self.session_written = True
         if obj and obj.kind == "err" and prop.lower().endswith("response"):
@@ -1073,7 +1075,6 @@ class TypeScriptReader:
             self.reads_identity,
             self.code,
             self.sent,
-            self.session_written,
         )
         try:
             return self.invoke(callee, args)
@@ -1096,7 +1097,6 @@ class TypeScriptReader:
                 self.reads_identity,
                 self.code,
                 self.sent,
-                self.session_written,
             ) = saved
             del self.cmp_prefixes[cmp_len:]
             return UNKNOWN
