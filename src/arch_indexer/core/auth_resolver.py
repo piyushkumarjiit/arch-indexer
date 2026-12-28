@@ -65,6 +65,8 @@ _COMPARE = {"==", "===", "!=", "!==", "<", "<=", ">", ">=", "instanceof", "in"}
 _NAMES = {"req": "req", "request": "req", "ctx": "req", "context": "req", "res": "res"}
 _NAMES |= {"reply": "res", "response": "res", "next": "next"}
 _UNKNOWN_TRUTH = {"unknown", "unread", "cmp"}
+# Values through which code we did not read could change the request of a NestJS guard.
+_NEST_LIVE = {"req", "nest", "fn"}
 # Class A: a library guard, and the literal option value that lets anonymous callers in.
 CLASS_A_LIBRARIES: dict[str, tuple[str, Any] | None] = {
     "express-jwt": ("credentialsRequired", False),
@@ -148,6 +150,8 @@ class FrameworkSemantics:
     is_handler: bool = False
     # An error in an async function reaches its caller only through ``await``.
     promises: bool = False
+    # A NestJS guard: it answers true or false, and code that was not read proves nothing.
+    nest_guard: bool = False
 
 
 EXPRESS_SEMANTICS = FrameworkSemantics(promises=True)
@@ -155,6 +159,7 @@ FASTIFY_HOOK_SEMANTICS = FrameworkSemantics(fallthrough_reaches_handler=True)
 HONO_SEMANTICS = FrameworkSemantics(params=("c", "next"), promises=True)
 NEXT_ROUTE_SEMANTICS = FrameworkSemantics(True, ("req", "unknown"), True, True)
 NEXT_API_SEMANTICS = FrameworkSemantics(True, ("req", "res"), True, True)
+NEST_GUARD_SEMANTICS = FrameworkSemantics(params=("nest",), promises=True, nest_guard=True)
 
 
 @dataclass(frozen=True)
@@ -445,6 +450,10 @@ class TypeScriptReader:
             if text and not guard.in_handler:
                 got = self.invoke(got, own)
             got = self.awaited(got)
+            if how.nest_guard:
+                if got.kind != "lit" or type(got.data) is not bool:
+                    return "unresolved"
+                return "continue" if got.data else "refused_auth"
             if self.sent:
                 return self.sent
             if guard.in_handler and got.kind == "obj":
@@ -497,6 +506,7 @@ class TypeScriptReader:
 
     def loop(self, n: Node) -> None:
         """Skip a loop that only computes; whatever it assigns is unknown from here on."""
+        self.nest_unread()
         if _f(n, "right"):
             self.ev(_f(n, "right"))
         body = Val("fn", (_f(n, "body"), self.env, self.fp))
@@ -627,6 +637,8 @@ class TypeScriptReader:
                 self.env.maps[-1][f"{base.kind}:{base.data}.{norm}"] = v
             elif base.kind == "obj":
                 self.bind(_f(pat, "object"), Val("obj", {**base.data, key: v}))
+            else:
+                self.nest_unread()
         else:
             raise _Exit("unresolved", UNDEF)
 
@@ -698,6 +710,8 @@ class TypeScriptReader:
             if v.data in {"cookies", "signedCookies"} and _NOT_LOGIN_HEADER.search(norm):
                 return UNKNOWN
             if _IDENTITY.match(path):
+                if self.ctx.framework.nest_guard and v.data != "headers":
+                    return UNKNOWN  # ``request.user`` is whatever code we did not read put there
                 self.reads_identity = True
                 return ID
             if v.kind == "req" and _UNREAD_REQ.match(path):
@@ -713,7 +727,8 @@ class TypeScriptReader:
             v = self.ev(_kids(n)[0])
             return self.awaited(v) if t == "await_expression" else v
         if t in {"identifier", "shorthand_property_identifier"}:
-            return self.env.get(k := _txt(n), Val(_NAMES[k], "") if k in _NAMES else UNKNOWN)
+            named = (k := _txt(n)) in _NAMES and not self.ctx.framework.nest_guard
+            return self.env.get(k, Val(_NAMES[k], "") if named else UNKNOWN)
         if t in _LITERALS:
             return Val("lit", _LITERALS[t])
         if t == "number" and _txt(n).isdigit():
@@ -776,6 +791,8 @@ class TypeScriptReader:
         if t == "new_expression":
             return self.unread(_txt(_f(n, "constructor")), "new", self.args(_f(n, "arguments")))
         parts = [self.ev(c) for c in _kids(n) if "type" not in c.type]
+        if any(p.kind in _NEST_LIVE for p in parts):
+            self.nest_unread()
         has_id = any(p.kind in {"id", "cmp"} for p in parts)
         text = t == "template_string" and any(c.type == "string_fragment" for c in n.children)
         if has_id or not (t == "array" or text):
@@ -844,6 +861,7 @@ class TypeScriptReader:
         root, _, prop = name.partition(".")
         obj = target = None
         plain = root not in self.env and re.fullmatch(r"[\w$.]+", name)
+        plain = plain and not (self.ctx.framework.nest_guard and root == "this")
         if plain and (found := self.session(name)) is not None:
             self.reads_identity = True
             given = self.args(_f(n, "arguments"))
@@ -872,6 +890,8 @@ class TypeScriptReader:
                 return CMP
         if obj and obj.kind == "c":
             return self.context(prop, args)
+        if obj and obj.kind == "nest" and not args and prop in {"switchToHttp", "getRequest"}:
+            return obj if prop == "switchToHttp" else Val("req", "")
         if obj and obj.kind == "path":
             text = args[0].data if args and args[0].kind == "lit" else None
             return self.path_test(obj.data, prop, text)
@@ -1256,6 +1276,11 @@ class TypeScriptReader:
         finally:
             self.env, self.fn_scope, self.fp = saved
 
+    def nest_unread(self) -> None:
+        """A NestJS guard is judged only when every step that could change the answer is read."""
+        if self.ctx.framework.nest_guard:
+            raise _Exit("unresolved", UNDEF)
+
     def unread(self, name: str, prop: str, args: list[Val], obj: Val | None = None) -> Val:
         if obj is not None and obj == Val("req", "") and prop in _BODY_METHODS | {"clone"}:
             return obj if prop == "clone" else SENT
@@ -1291,6 +1316,8 @@ class TypeScriptReader:
             vals.append(v)
             if v.kind == "obj":
                 pending.extend(v.data.values())
+        if any(v.kind in _NEST_LIVE for v in vals):
+            self.nest_unread()  # it may write a login into the request
         plain = [v for v in vals if v.kind != "fn" or not self.quiet(v)]
         closes = len(plain) < len(vals) and any(self.uses_id(v) for v in vals if v.kind == "fn")
         kinds = {v.kind for v in plain}
@@ -1306,6 +1333,8 @@ class TypeScriptReader:
             raise _Exit("throw", Val("err", False))
         if out is not FOUND:
             return SENT if out is UNKNOWN and SENT in vals else out
+        if self.ctx.framework.nest_guard:
+            return CMP  # a lookup we did not read may find a guest
         got = self.built_in(name, prop, args, obj)
         # A lookup that is also given an id from the request may find something for a stranger.
         if self.ctx.framework.is_handler and _blend(vals) is MIXED:

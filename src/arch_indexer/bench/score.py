@@ -737,7 +737,11 @@ def _score_login(
                 fn += 1
                 if not route_found:
                     missed_route_not_found += 1
-                elif combine_auth_statuses(statuses) == AUTH_STATUS_NOT_DETERMINED:
+                # A row without a stored status keeps its old meaning: shown without a login.
+                elif (
+                    any(er.get("auth_status") for er in matching)
+                    and combine_auth_statuses(statuses) == AUTH_STATUS_NOT_DETERMINED
+                ):
                     missed_not_determined += 1
                 else:
                     missed_shown_public += 1

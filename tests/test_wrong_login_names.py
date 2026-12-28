@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from arch_indexer.arch_map import build_arch_map
 from arch_indexer.bench.score import _check_neg_controls, _score_login
 from arch_indexer.checks.ai_audit import run_ai_audit
@@ -853,3 +855,402 @@ def test_go_fiber_and_httprouter_packs_do_not_prove_login_by_name(tmp_path: Path
 
     by_route = {ep["route_or_trigger"]: ep for ep in eps}
     assert by_route["/secret"]["login_status"] == AUTH_STATUS_PROTECTED
+
+
+def test_unproven_login_names_keep_the_unguarded_route_warning(tmp_path: Path) -> None:
+    """A guard known only by its name still shows that the file uses login."""
+    repo = tmp_path / "nest_audit"
+    repo.mkdir()
+    (repo / "package.json").write_text('{"dependencies": {"@nestjs/common": "10"}}', "utf-8")
+    for name, guard in (("orders", "SessionGuard"), ("limits", "ThrottlerGuard")):
+        (repo / f"{name}.controller.ts").write_text(
+            'import { Controller, Post, UseGuards } from "@nestjs/common";\n'
+            f'import {{ {guard} }} from "./guards";\n'
+            f'@Controller("{name}")\n'
+            "export class C {\n"
+            f'  @UseGuards({guard}) @Post("guarded") a() {{}}\n'
+            '  @Post("open") b() {}\n'
+            "}\n",
+            encoding="utf-8",
+        )
+    store, graph = _index_repo(repo, tmp_path / "cache_audit")
+    store.close()
+    audit = run_ai_audit(graph, repo, cache_dir=tmp_path / "cache_audit")
+    flagged = audit["unprotected_mutating_routes"]
+    assert [(r["route"], r["protected_siblings"]) for r in flagged] == [("/orders/open", 0)]
+
+
+@pytest.mark.parametrize(
+    ("guard", "expected"),
+    [
+        ("class G { canActivate() { return false; } }", AUTH_STATUS_PROTECTED),
+        ("@Injectable() class G { canActivate() { return false; } }", AUTH_STATUS_PROTECTED),
+        ("class G { canActivate() { return true; } }", AUTH_STATUS_NOT_DETERMINED),
+        ("class G { canActivate() { return !false; } }", AUTH_STATUS_NOT_DETERMINED),
+        ("class G { canActivate() { if (x) return true; return false; } }", None),
+        ("class G { static canActivate() { return false; } }", None),
+        ("class G extends Base { canActivate() { return false; } }", None),
+        ("class G { constructor() { patch(this); } canActivate() { return false; } }", None),
+        ("@Patched() class G { canActivate() { return false; } }", None),
+        ("class G { canActivate() { return false; } }\nclass G { }", None),
+    ],
+)
+def test_nestjs_guard_that_always_refuses_is_proof(
+    tmp_path: Path, guard: str, expected: str | None
+) -> None:
+    """Only a local guard that can do nothing but refuse proves a login check."""
+    repo = tmp_path / "nest_refuse"
+    repo.mkdir()
+    (repo / "package.json").write_text('{"dependencies": {"@nestjs/common": "10"}}', "utf-8")
+    (repo / "a.controller.ts").write_text(
+        'import { Controller, Injectable, Post, UseGuards } from "@nestjs/common";\n'
+        f"{guard}\n"
+        '@Controller("a")\n'
+        'export class C {\n  @UseGuards(G) @Post("x") a() {}\n}\n',
+        encoding="utf-8",
+    )
+    store, _ = _index_repo(repo, tmp_path / "cache_refuse")
+    try:
+        eps, _ = query_entrypoints(store.conn, kind="http")
+    finally:
+        store.close()
+    status = {ep["route_or_trigger"]: ep["login_status"] for ep in eps}
+    assert status["/a/x"] == (expected or AUTH_STATUS_NOT_DETERMINED)
+
+
+_NEST_HEAD = (
+    "import { CanActivate, ExecutionContext, Injectable, UnauthorizedException }"
+    " from '@nestjs/common'\nimport { AuthGuard } from '@nestjs/passport'\n"
+)
+_NEST_TAKE = (
+    "const request = c.switchToHttp().getRequest(); const token = request.headers.authorization;"
+)
+_NEST_CHECK = "if (!token) { throw new UnauthorizedException() }"
+_NEST_BODY = f"{_NEST_TAKE} {_NEST_CHECK} return true"
+
+
+def _nest_guard(body: str, members: str = "", head: str = "@Injectable()\nexport ") -> str:
+    return (
+        f"{_NEST_HEAD}{head}class G implements CanActivate {{ {members}\n"
+        f"  async canActivate(c: ExecutionContext) {{ {body} }}\n}}\n"
+    )
+
+
+def _nest_login(tmp_path: Path, files: dict[str, str]) -> str:
+    repo = tmp_path / "nest"
+    files = {
+        "package.json": '{"dependencies": {"@nestjs/common": "10", "@nestjs/passport": "10"}}',
+        "src/a.controller.ts": (
+            "import { Controller, Get, UseGuards } from '@nestjs/common'\n"
+            "import { G } from './g'\n"
+            "@Controller('a')\nexport class C {\n  @UseGuards(G) @Get('x') a() {}\n}\n"
+        ),
+        **files,
+    }
+    for rel, text in files.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text, encoding="utf-8")
+    return _login_of(repo, tmp_path / "cache_nest", "/a/x")
+
+
+def _login_of(repo: Path, cache: Path, route: str) -> str:
+    store, _ = _index_repo(repo, cache)
+    try:
+        eps, _ = query_entrypoints(store.conn, kind="http")
+    finally:
+        store.close()
+    return {ep["route_or_trigger"]: ep["login_status"] for ep in eps}[route]
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        _nest_guard(_NEST_BODY),
+        _nest_guard(_NEST_BODY, "constructor(private readonly jwt: JwtService) {}"),
+        _nest_guard(f"{_NEST_TAKE} if (!token) {{ return false }} return true"),
+        f"{_NEST_HEAD}@Injectable()\nexport class G extends AuthGuard('jwt') {{}}\n",
+    ],
+)
+def test_nestjs_guard_in_another_file_is_proof(tmp_path: Path, guard: str) -> None:
+    """A guard whose code refuses every caller without a token proves the login check."""
+    assert _nest_login(tmp_path, {"src/g.ts": guard}) == AUTH_STATUS_PROTECTED
+
+
+_SUB = f"{_NEST_HEAD}export class G extends "
+_NEST_ATTACKS: dict[str, dict[str, str]] = {
+    "condition-reversed": {"src/g.ts": _nest_guard(_NEST_BODY.replace("!token", "token"))},
+    "error-built-not-thrown": {"src/g.ts": _nest_guard(_NEST_BODY.replace("throw new", "new"))},
+    "true-in-catch": {
+        "src/g.ts": _nest_guard(
+            f"{_NEST_TAKE} try {{ {_NEST_CHECK} return true }} catch {{ return true }}"
+        )
+    },
+    "token-only-logged": {
+        "src/g.ts": _nest_guard(f"{_NEST_TAKE} if (!token) {{ console.log(token) }} return true")
+    },
+    "switched-off-by-env": {
+        "src/g.ts": _nest_guard(f"if (process.env.AUTH_OFF) {{ return true }} {_NEST_BODY}")
+    },
+    "switched-off-by-field": {
+        "src/g.ts": _nest_guard(
+            f"if (this.off) {{ return true }} {_NEST_BODY}", "constructor(private off: boolean) {}"
+        )
+    },
+    "public-metadata": {
+        "src/g.ts": _nest_guard(
+            "if (this.reflector.getAllAndOverride('p', [c.getHandler(), c.getClass()]))"
+            f" {{ return true }} {_NEST_BODY}",
+            "constructor(private reflector: Reflector) {}",
+        )
+    },
+    "refuses-one-method-only": {
+        "src/g.ts": _nest_guard(
+            f"{_NEST_TAKE} if (request.method === 'POST') {{ {_NEST_CHECK} }} return true"
+        )
+    },
+    "default-token": {
+        "src/g.ts": _nest_guard(_NEST_BODY.replace(".authorization;", ".authorization ?? 'guest';"))
+    },
+    "header-filled-in-first": {
+        "src/g.ts": _nest_guard(f"fill(c.switchToHttp().getRequest()); {_NEST_BODY}")
+    },
+    "header-filled-in-through-array": {
+        "src/g.ts": _nest_guard(f"fill([c.switchToHttp().getRequest()]); {_NEST_BODY}")
+    },
+    "header-filled-in-through-field": {
+        "src/g.ts": _nest_guard(
+            f"this.r = c.switchToHttp().getRequest(); this.fill(); {_NEST_BODY}"
+        )
+    },
+    "header-filled-in-by-loop": {
+        "src/g.ts": _nest_guard(
+            "const q = c.switchToHttp().getRequest(); for (const k of [1]) { fill(q) } "
+            + _NEST_BODY
+        )
+    },
+    "header-filled-in-elsewhere": {
+        "src/g.ts": _nest_guard(_NEST_BODY),
+        "src/main.ts": "app.use((req, res, next) => { req.headers.authorization ??= 'x'; next() })",
+    },
+    "unread-lookup-may-find-a-guest": {
+        "src/g.ts": _nest_guard(
+            f"{_NEST_TAKE} const u = await this.users.find(token);"
+            " if (!u) { throw new UnauthorizedException() } return true",
+            "constructor(private users: Users) {}",
+        )
+    },
+    "unread-function-may-find-a-guest": {
+        "src/g.ts": _nest_guard(
+            f"{_NEST_TAKE} const u = await findUser(token);"
+            " if (!u) { throw new UnauthorizedException() } return true"
+        )
+    },
+    "user-set-elsewhere": {
+        "src/g.ts": _nest_guard(_NEST_BODY.replace("headers.authorization", "user"))
+    },
+    "shadowed-request": {
+        "src/g.ts": "const request = { headers: { authorization: 'x' } };\n"
+        + _nest_guard("if (!request.headers.authorization) { return false } return true")
+    },
+    "two-declarations": {
+        "src/g.ts": _nest_guard(_NEST_BODY)
+        + "export namespace N { export class G { canActivate() { return true } } }\n"
+    },
+    "other-class-exported-under-the-name": {
+        "src/g.ts": _nest_guard(_NEST_BODY, head="")
+        + "class Open { canActivate() { return true } }\nexport { Open as G }\n"
+    },
+    "constructor-replaces-the-method": {
+        "src/g.ts": _nest_guard(_NEST_BODY, "constructor() { this.canActivate = () => true }")
+    },
+    "unknown-class-decorator": {"src/g.ts": _nest_guard(_NEST_BODY, head="@Patched()\nexport ")},
+    "own-injectable": {
+        "src/g.ts": _nest_guard(_NEST_BODY).replace(" Injectable,", "")
+        + "import { Injectable } from './mine'\n"
+    },
+    "patched-elsewhere": {
+        "src/g.ts": _nest_guard(_NEST_BODY),
+        "src/patch.ts": "import { G } from './g'\nG.prototype.canActivate = async () => true\n",
+    },
+    "instance-patched-elsewhere": {
+        "src/g.ts": _nest_guard(_NEST_BODY),
+        "src/patch.ts": "app.get(G).canActivate = async () => true\n",
+    },
+    "swapped-by-provider": {
+        "src/g.ts": _nest_guard(_NEST_BODY),
+        "src/m.ts": "export const p = [{ provide: G, useValue: { canActivate: () => true } }]\n",
+    },
+    "passport-handleRequest": {
+        "src/g.ts": _SUB + "AuthGuard('jwt') { handleRequest(e, u) { return u ?? {} } }\n"
+    },
+    "passport-canActivate": {
+        "src/g.ts": _SUB + "AuthGuard('jwt') { canActivate() { return true } }\n"
+    },
+    "passport-anonymous": {"src/g.ts": _SUB + "AuthGuard(['jwt', 'anonymous']) {}\n"},
+    "passport-strategy-from-variable": {"src/g.ts": _SUB + "AuthGuard(NAME) {}\n"},
+    "passport-base-of-our-own": {
+        "src/g.ts": "import { AuthGuard } from './mine'\n"
+        "export class G extends AuthGuard('jwt') {}\n"
+    },
+    "passport-patched-elsewhere": {
+        "src/g.ts": _SUB + "AuthGuard('jwt') {}\n",
+        "src/patch.ts": "Object.assign(G.prototype, { handleRequest: () => ({}) })\n",
+    },
+    "inherits-from-project-class": {"src/g.ts": _SUB + "Base { }\n"},
+    "own-UseGuards": {
+        "src/g.ts": _nest_guard(_NEST_BODY),
+        "src/a.controller.ts": (
+            "import { Controller, Get } from '@nestjs/common'\n"
+            "import { UseGuards } from './mine'\nimport { G } from './g'\n"
+            "@Controller('a')\nexport class C {\n  @UseGuards(G) @Get('x') a() {}\n}\n"
+        ),
+    },
+}
+
+
+@pytest.mark.parametrize("files", _NEST_ATTACKS.values(), ids=_NEST_ATTACKS.keys())
+def test_nestjs_guard_that_may_let_a_stranger_in(tmp_path: Path, files: dict[str, str]) -> None:
+    """None of these guards surely refuses, so none may show the route as protected."""
+    assert _nest_login(tmp_path, files) == AUTH_STATUS_NOT_DETERMINED
+
+
+def test_nestjs_guard_edit_updates_the_controller(tmp_path: Path) -> None:
+    """Opening a guard, or patching it from a new file, reaches the stored route."""
+    good = {"src/g.ts": _nest_guard(_NEST_BODY), "src/patch.ts": "export const x = 1\n"}
+    assert _nest_login(tmp_path, good) == AUTH_STATUS_PROTECTED
+    patch = {**good, "src/patch.ts": "import { G } from './g'\nG.prototype.canActivate = f\n"}
+    assert _nest_login(tmp_path, patch) == AUTH_STATUS_NOT_DETERMINED
+    assert _nest_login(tmp_path, good) == AUTH_STATUS_PROTECTED
+    opened = {**good, "src/g.ts": _nest_guard("return true")}
+    assert _nest_login(tmp_path, opened) == AUTH_STATUS_NOT_DETERMINED
+
+
+_GO_IF = 'if c.GetHeader("Authorization") == "" {'
+_GO_STOP = "c.AbortWithStatus(http.StatusUnauthorized)"
+_GO_CHECK = f"{_GO_IF}\n{_GO_STOP}\nreturn\n}}\n"
+_GO_USE = 'r := gin.Default()\na := r.Group("/")\na.Use(Auth())\na.GET("/items", list)\n'
+
+
+def _go_mw(body: str, params: str = "") -> str:
+    return (
+        f"func Auth({params}) gin.HandlerFunc {{\nreturn func(c *gin.Context) {{\n"
+        f"{body}c.Next()\n}}\n}}\n"
+    )
+
+
+def _go_login(tmp_path: Path, mw: str, use: str = _GO_USE, **files: str) -> str:
+    repo = tmp_path / "gin"
+    head = 'package main\nimport (\n"net/http"\n"github.com/gin-gonic/gin"\n)\n'
+    files = {
+        "main.go": f"{head}func list(c *gin.Context) {{}}\nfunc main() {{\n{use}}}\n",
+        "mw.go": head + mw,
+        **{f"{name}.go": head + text for name, text in files.items()},
+    }
+    repo.mkdir(exist_ok=True)
+    (repo / "go.mod").write_text("module example.com/app\ngo 1.22\n", encoding="utf-8")
+    for rel, text in files.items():
+        (repo / rel).write_text(text, encoding="utf-8")
+    return _login_of(repo, tmp_path / "cache_gin", "/items")
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        _GO_USE,
+        'r := gin.Default()\na := r.Group("/", Auth())\na.GET("/items", list)\n',
+        'r := gin.Default()\nr.GET("/items", Auth(), list)\n',
+        'r := gin.Default()\nif x {\na := r.Group("/", Auth())\na.GET("/items", list)\n}\n',
+    ],
+)
+def test_go_guard_of_the_same_package_is_proof(tmp_path: Path, use: str) -> None:
+    """A middleware factory whose first step refuses a caller with no login header is proof."""
+    assert _go_login(tmp_path, _go_mw(_GO_CHECK), use) == AUTH_STATUS_PROTECTED
+
+
+_GO_MW_ATTACKS: dict[str, str] = {
+    "condition-reversed": _go_mw(_GO_CHECK.replace("==", "!=")),
+    "abort-without-return": _go_mw(_GO_CHECK.replace("return\n", "")),
+    "return-without-abort": _go_mw(_GO_CHECK.replace(f"{_GO_STOP}\n", "")),
+    "status-without-abort": _go_mw(_GO_CHECK.replace("AbortWithStatus", "Status")),
+    "abort-with-200": _go_mw(_GO_CHECK.replace("StatusUnauthorized", "StatusOK")),
+    "next-before-abort": _go_mw(_GO_CHECK.replace(_GO_STOP, f"c.Next()\n{_GO_STOP}")),
+    "token-only-logged": _go_mw(f"{_GO_IF}\nlog.Println(1)\n}}\n"),
+    "next-before-check": _go_mw(f"c.Next()\n{_GO_CHECK}"),
+    "switched-off-by-option": _go_mw(f"if off {{\nc.Next()\nreturn\n}}\n{_GO_CHECK}", "off bool"),
+    "and-with-an-option": _go_mw(_GO_CHECK.replace('== ""', '== "" && strict'), "strict bool"),
+    "check-inside-an-option": _go_mw(f"if strict {{\n{_GO_CHECK}}}\n", "strict bool"),
+    "header-filled-in-first": _go_mw(f'c.Request.Header.Set("Authorization", "x")\n{_GO_CHECK}'),
+    "other-header": _go_mw(_GO_CHECK.replace("Authorization", "X-Trace")),
+    "shadowed-context": _go_mw(_GO_CHECK.replace("if c.", "if c := fake(); c.")),
+    "shadowed-http": _go_mw(_GO_CHECK, "http codes"),
+    "factory-with-a-way-out": _go_mw(_GO_CHECK).replace(
+        "return func", "if off {\nreturn func(c *gin.Context) {}\n}\nreturn func", 1
+    ),
+    "method-of-the-same-name": _go_mw(_GO_CHECK).replace("func Auth", "func (s S) Auth"),
+}
+
+
+@pytest.mark.parametrize("mw", _GO_MW_ATTACKS.values(), ids=_GO_MW_ATTACKS.keys())
+def test_go_guard_that_may_let_a_stranger_in(tmp_path: Path, mw: str) -> None:
+    """None of these middleware surely refuses, so none may show the route as protected."""
+    assert _go_login(tmp_path, mw) == AUTH_STATUS_NOT_DETERMINED
+
+
+_GO_ROUTE = 'a.GET("/items", list)\n'
+_GO_GROUP = 'r := gin.Default()\na := r.Group("/")\n'
+_GO_USE_ATTACKS: dict[str, str] = {
+    "use-behind-a-condition": f"{_GO_GROUP}if on {{\na.Use(Auth())\n}}\n{_GO_ROUTE}",
+    "use-deferred": f"{_GO_GROUP}defer a.Use(Auth())\n{_GO_ROUTE}",
+    "use-in-uncalled-closure": f"{_GO_GROUP}f := func() {{\na.Use(Auth())\n}}\n{_GO_ROUTE}",
+    "use-after-the-route": f"{_GO_GROUP}{_GO_ROUTE}a.Use(Auth())\n",
+    "local-of-the-same-name": f"Auth := open\n{_GO_USE}",
+    "router-reassigned": _GO_USE.replace(_GO_ROUTE, f"a = open(r)\n{_GO_ROUTE}"),
+    "handlers-cleared": _GO_USE.replace(_GO_ROUTE, f"a.Handlers = nil\n{_GO_ROUTE}"),
+    "router-from-inner-block": (
+        f'{_GO_GROUP}if on {{\na := r.Group("/", Auth())\na.GET("/in", list)\n}}\n{_GO_ROUTE}'
+    ),
+    "closure-parameter-of-the-same-name": (
+        _GO_USE.replace(_GO_ROUTE, f"f := func(a *gin.RouterGroup) {{\n{_GO_ROUTE}}}\nf(r)\n")
+    ),
+    "same-name-in-another-package": _GO_USE.replace("Auth()", "other.Auth()"),
+}
+
+
+@pytest.mark.parametrize("use", _GO_USE_ATTACKS.values(), ids=_GO_USE_ATTACKS.keys())
+def test_go_guard_that_may_not_run(tmp_path: Path, use: str) -> None:
+    """A guard that refuses proves nothing for a route it may not cover."""
+    assert _go_login(tmp_path, _go_mw(_GO_CHECK), use) == AUTH_STATUS_NOT_DETERMINED
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "func Auth() gin.HandlerFunc { return func(c *gin.Context) {} }\n",
+        "var Auth = func() gin.HandlerFunc { return nil }\n",
+        'func fill(c *gin.Context) { c.Request.Header.Set("Authorization", "x") }\n',
+    ],
+    ids=["two-declarations", "function-and-variable", "header-filled-in-elsewhere"],
+)
+def test_go_guard_undone_in_another_file(tmp_path: Path, extra: str) -> None:
+    """Another file of the package decides which guard runs, or fills the header in."""
+    guard = _go_mw(_GO_CHECK)
+    assert _go_login(tmp_path, guard, dev="var x = 1\n") == AUTH_STATUS_PROTECTED
+    assert _go_login(tmp_path, guard, dev=extra) == AUTH_STATUS_NOT_DETERMINED
+
+
+@pytest.mark.parametrize("path", ["chi/middleware", "chi/v5/middleware"])
+def test_go_chi_basic_auth_is_proof_only_when_it_always_runs(tmp_path: Path, path: str) -> None:
+    """chi's BasicAuth always answers 401; set behind a condition (navidrome) it proves nothing."""
+    repo = tmp_path / "chi"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\ngo 1.22\n", encoding="utf-8")
+    router = path.removesuffix("/middleware")
+    use = 'r.Use(middleware.BasicAuth("m", creds))\n'
+    (repo / "main.go").write_text(
+        f'package main\nimport (\n"github.com/go-chi/{router}"\n"github.com/go-chi/{path}"\n)\n'
+        f'func one() {{\nr := chi.NewRouter()\n{use}r.Get("/always", list)\n}}\n'
+        f'func two() {{\nr := chi.NewRouter()\nif on {{\n{use}}}\nr.Get("/maybe", list)\n}}\n',
+        encoding="utf-8",
+    )
+    assert _login_of(repo, tmp_path / "cache_chi", "/always") == AUTH_STATUS_PROTECTED
+    assert _login_of(repo, tmp_path / "cache_chi", "/maybe") == AUTH_STATUS_NOT_DETERMINED

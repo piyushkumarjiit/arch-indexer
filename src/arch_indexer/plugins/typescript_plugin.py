@@ -25,6 +25,7 @@ from arch_indexer.core.ast_roles import RefRole, classify_ast_node
 from arch_indexer.core.auth_resolver import (
     EXPRESS_SEMANTICS,
     HONO_SEMANTICS,
+    NEST_GUARD_SEMANTICS,
     NEXT_API_SEMANTICS,
     NEXT_ROUTE_SEMANTICS,
     NON_LOGIN_LIBRARIES,
@@ -32,7 +33,9 @@ from arch_indexer.core.auth_resolver import (
     GuardRef,
     HonoProject,
     ResolvedTarget,
+    TypeScriptReader,
     _find_decl,
+    _ResolveContext,
     _root,
     _walk,
     resolve_guards,
@@ -1042,6 +1045,7 @@ def _inspect_nestjs_decorators(
     dec_nodes: list[Node],
     source_bytes: bytes,
     passport_guards: set[str],
+    refuses: Callable[[str], bool],
 ) -> tuple[bool, bool, bool]:
     """Return ``(has_proven_guard, has_unproven_guard, has_unknown_decorator)``."""
     has_proven = False
@@ -1053,7 +1057,9 @@ def _inspect_nestjs_decorators(
             if not args:
                 has_unproven = True
             for arg in args:
-                if _is_proven_nestjs_passport_guard(arg, source_bytes, passport_guards):
+                if _is_proven_nestjs_passport_guard(arg, source_bytes, passport_guards) or (
+                    arg.type == "identifier" and refuses(_get_node_text(arg, source_bytes))
+                ):
                     has_proven = True
                 else:
                     has_unproven = True
@@ -1104,6 +1110,7 @@ def _extract_nestjs_routes(
     module_name: str,
     source_bytes: bytes,
     bootstrap: _NestBootstrapConfig,
+    guards: _NestGuards | None = None,
 ) -> list[dict[str, Any]]:
     """Emit ``http`` entrypoints for NestJS ``@Controller`` classes and route decorators."""
     if b"Controller" not in source_bytes:
@@ -1111,6 +1118,10 @@ def _extract_nestjs_routes(
     out: list[dict[str, Any]] = []
     const_values = _collect_module_const_strings(root_node, source_bytes)
     passport_guards = _collect_nestjs_passport_guards(root_node, source_bytes)
+
+    def refuses(name: str) -> bool:
+        return guards is not None and guards.refuses(name, rel_path)
+
     for class_node, class_decs in _collect_nestjs_classes(root_node):
         meta = _extract_nestjs_controller_meta(class_decs, const_values, source_bytes)
         if meta is None:
@@ -1120,7 +1131,7 @@ def _extract_nestjs_routes(
         class_name = _get_node_text(name_node, source_bytes) if name_node else ""
         class_auth = _extract_nestjs_auth_symbols(class_decs, source_bytes)
         cls_proven, cls_unproven, cls_unknown = _inspect_nestjs_decorators(
-            class_decs, source_bytes, passport_guards
+            class_decs, source_bytes, passport_guards, refuses
         )
         has_base_class = _nestjs_class_has_extends(class_node)
         body = class_node.child_by_field_name("body")
@@ -1169,7 +1180,7 @@ def _extract_nestjs_routes(
 
                 method_auth = _extract_nestjs_auth_symbols(method_decs, source_bytes)
                 m_proven, m_unproven, m_unknown = _inspect_nestjs_decorators(
-                    method_decs, source_bytes, passport_guards
+                    method_decs, source_bytes, passport_guards, refuses
                 )
                 auth_symbols = list(dict.fromkeys(class_auth + method_auth))
                 auth_json = json.dumps(auth_symbols)
@@ -4174,6 +4185,110 @@ class _GuardNames:
         return ResolvedTarget("function", file_path=target, source=loaded[0], symbol=full)
 
 
+_NEST_CHECKS = (b"canActivate", b"handleRequest")
+# Code that can replace a method of a guard class, or give every request a login header.
+_NEST_PATCH = re.compile(
+    rb"prototype|__proto__|PrototypeOf"
+    rb"|(?:\.|\[\s*['\"])(?:canActivate|handleRequest)(?:['\"]\s*\])?\s*=[^=>]"
+    rb"|(?:assign|definePropert\w+|Reflect\.set)\s*\([^;]{0,300}?(?:canActivate|handleRequest)"
+)
+_NEST_LOGIN_SET = re.compile(
+    rb"\breq(?:uest)?\.headers(?:\.|\[\s*['\"])authorization(?:['\"]\s*\])?\s*(?:\|\||\?\?)?=[^=]",
+    re.I,
+)
+
+
+class _NestGuards:
+    """Which guard classes surely refuse a caller with no login, judged from their code."""
+
+    def __init__(self, names: _GuardNames, project: Callable[[], list[bytes]]) -> None:
+        self._names, self._project = names, project
+        self._known: dict[tuple[str, str, bool], bool] = {}
+        self._code: list[bytes] | None = None
+
+    def _is_library(self, name: str, rel: str, symbol: str) -> bool:
+        made = self._names(name, rel)
+        return made is not None and made.kind == "library" and made.symbol == symbol
+
+    def refuses(self, name: str, rel: str) -> bool:
+        """Whether ``@UseGuards(name)`` in file ``rel`` turns away every caller with no login."""
+        made = self._names(name, rel)
+        if made is None or made.kind != "function" or not made.file_path:
+            return False
+        key = (made.file_path, made.symbol or name, made.file_path == rel)
+        if key not in self._known:
+            self._known[key] = self._judge(*key) and not self._changed(key[1].encode())
+        return self._known[key] and self._is_library("UseGuards", rel, "@nestjs/common.UseGuards")
+
+    def _changed(self, cls: bytes) -> bool:
+        """Whether some file may patch the class, swap it, or write the login header itself."""
+        if self._code is None:
+            self._code = self._project()
+        swap = re.compile(rb"\bprovide\s*:\s*" + re.escape(cls) + rb"\b")
+        return any(
+            swap.search(t)
+            or _NEST_LOGIN_SET.search(t)
+            or (_NEST_PATCH.search(t) and any(w in t for w in (cls, *_NEST_CHECKS)))
+            for t in self._code
+        )
+
+    def _judge(self, fp: str, cls: str, local: bool) -> bool:
+        src, root = self._names._load(fp) or (b"", None)
+        if root is None:
+            return False
+
+        def text(n: Node | None) -> str:
+            return _get_node_text(n, src) if n else ""
+
+        self._names._file_imports(fp)
+        named = [n for n in _walk(root) if n.type == "type_identifier" and text(n) == cls]
+        named = [n for n in named if n.parent and n.parent.child_by_field_name("name") == n]
+        found = [
+            (n, decs)
+            for n, decs in _collect_nestjs_classes(root)
+            if named[:1] == [n.child_by_field_name("name")]
+        ]
+        if len(named) != 1 or not found or self._names._bound[fp][cls]:
+            return False
+        node, decs = found[0]
+        exported = node.parent is not None and node.parent.type == "export_statement"
+        body = node.child_by_field_name("body")
+        members = [c for c in body.named_children if c.type != "comment"] if body else []
+        if not (local or exported) or any(
+            _decorator_name_and_args(d, src)[0] != "Injectable"
+            or not self._is_library("Injectable", fp, "@nestjs/common.Injectable")
+            for d in decs
+        ):
+            return False
+        if _nestjs_class_has_extends(node):
+            base = next(c for c in _walk(node) if c.type == "extends_clause")
+            value = base.child_by_field_name("value") or base
+            callee = text(value.child_by_field_name("function"))
+            return (
+                not members
+                and _is_proven_nestjs_passport_guard(value, src, {callee})
+                and self._is_library(callee, fp, "@nestjs/passport.AuthGuard")
+            )
+        checks = [m for m in members if text(m.child_by_field_name("name")) == "canActivate"]
+        for m in members:
+            block = m.child_by_field_name("body")
+            built = text(m.child_by_field_name("name")) == "constructor" and block
+            if m not in checks and (
+                not built or block.named_children or re.search(r"\bcanActivate\b", text(m))
+            ):
+                return False
+        if (
+            [m.type for m in checks] != ["method_definition"]
+            or any(c.type in ("static", "get", "set", "*") for c in checks[0].children)
+            or re.search(r"\b(arguments|eval)\b", text(checks[0]))
+        ):
+            return False
+        target = ResolvedTarget("function", None, fp, src, f"{cls}.canActivate")
+        ctx = _ResolveContext(self._names, NEST_GUARD_SEMANTICS)
+        outs, _ = TypeScriptReader().analyze_function(target, GuardRef(cls, fp), ctx, 0)
+        return outs == ["refused_auth"]
+
+
 def _express_guard_refs(
     nodes: list[Node], rel_path: str, source_bytes: bytes, names: _GuardNames
 ) -> list[GuardRef]:
@@ -4972,6 +5087,9 @@ class TypeScriptPlugin(LanguagePlugin):
 
         changed_bootstrap = any(_is_bootstrap(_read(rel)) for rel in changed_rels)
         changed_controller = any(b"Controller" in _read(rel) for rel in changed_rels)
+        # A guard, or code that patches one, may sit in any file: read guarded controllers again.
+        guarded = {rel for rel in path_by_rel if b"UseGuards" in _read(rel)}
+        changed_controller = changed_controller or bool(guarded)
         changed_autoload = any(_is_autoload(_read(rel)) for rel in changed_rels)
         changed_fastify = any(_is_fastify_route(_read(rel)) for rel in changed_rels)
         importers = _with_importers(changed_rels, path_by_rel, _read)
@@ -4994,7 +5112,7 @@ class TypeScriptPlugin(LanguagePlugin):
             and not fastify_files
         ):
             return changed_rels
-        widened = set(changed_rels) | fastify_files
+        widened = set(changed_rels) | fastify_files | guarded
         if changed_express or changed_login:
             widened |= importers
             hono_files = {
@@ -5841,6 +5959,16 @@ class TypeScriptPlugin(LanguagePlugin):
         )
         express_layers = _ExpressLayers(aliases=express_export_aliases)
 
+        def _project_code() -> list[bytes]:
+            return [
+                path.read_bytes()
+                for rel in sorted(known_files | loaded.keys())
+                if rel.endswith(TS_EXTENSIONS) and not is_test_path_for_entrypoints(rel)
+                if (path := repo_root / rel).is_file()
+            ]
+
+        nest_guards = _NestGuards(guard_names, _project_code)
+
         for rel_path, module_name, source_bytes, tree in parsed_files:
             self._analyze_file(
                 tree.root_node,
@@ -5870,6 +5998,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 express_mounts=express_mounts,
                 express_export_aliases=express_export_aliases,
                 guard_names=guard_names,
+                nest_guards=nest_guards,
                 express_layers=express_layers,
                 callable_fqnames=callable_fqnames,
             )
@@ -6019,6 +6148,7 @@ class TypeScriptPlugin(LanguagePlugin):
         express_mounts: list[tuple[str, str, str, str, str, str | None]] | None = None,
         express_export_aliases: dict[tuple[str, str], str] | None = None,
         guard_names: _GuardNames | None = None,
+        nest_guards: _NestGuards | None = None,
         express_layers: _ExpressLayers | None = None,
         callable_fqnames: set[str] | None = None,
     ) -> None:
@@ -6361,6 +6491,7 @@ class TypeScriptPlugin(LanguagePlugin):
                     module_name,
                     source_bytes,
                     bootstrap=nest_bootstrap or _NestBootstrapConfig(),
+                    guards=nest_guards,
                 )
             )
 
