@@ -75,6 +75,7 @@ def test_project_group_method_does_not_carry_guards(tmp_path: Path) -> None:
                 '\tg := m.Group("/api", RequireAuth())\n'
                 '\tg.GET("/secret", secret)\n'
                 '\tm.Group("/direct", RequireAuth()).GET("/direct-secret", secret)\n'
+                '\tm.Group("/direct", RequireAuth()).Group("/v1").GET("/chained-secret", secret)\n'
                 "\ta := &App{r: m}\n"
                 '\tg2 := a.r.Group("/field", RequireAuth())\n'
                 '\tg2.GET("/field-secret", secret)\n'
@@ -85,9 +86,18 @@ def test_project_group_method_does_not_carry_guards(tmp_path: Path) -> None:
             ),
         },
     )
-    assert len(eps) == 4
+    assert len(eps) == 5
+    by_route = {ep["route_or_trigger"]: ep for ep in eps}
+    assert set(by_route) == {
+        "/api/secret",
+        "/direct/direct-secret",
+        "/direct/v1/chained-secret",
+        "/field/field-secret",
+        "/embed/embed-secret",
+    }
     for ep in eps:
         assert ep["login_status"] == AUTH_STATUS_NOT_DETERMINED
+        assert ep["confidence"] == "partial"
 
 
 @pytest.mark.parametrize(

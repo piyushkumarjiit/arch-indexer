@@ -3830,13 +3830,20 @@ class GoPlugin(LanguagePlugin):
             if fn is None or fn.type != "selector_expression":
                 return None
             operand = fn.child_by_field_name("operand")
+            mname = _get_node_text(fn.child_by_field_name("field"), source_bytes)
+            args = _arg_nodes(node.child_by_field_name("arguments"))
             if operand is not None and operand.type != "call_expression":
                 fn_txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
                 fq, _ = resolve_callee(
                     fn_txt, local_types or {}, recv_struct_fq, allow_known_names=False
                 )
                 if fq in known_fqnames and fq not in non_callable_fqnames:
-                    return None
+                    sub_pfx = ""
+                    if mname in ("Group", "PathPrefix") and args:
+                        sub_pfx = eval_str(args[0]) or ""
+                    ret_type = re.sub(r"/v\d+\.", ".", ret_types.get(fq, ""))
+                    ret_fw = router_info_from_type(ret_type) or ""
+                    return (ret_fw, None, sub_pfx, False, [], [])
             base = resolve_chain(
                 operand,
                 routers,
@@ -3845,8 +3852,6 @@ class GoPlugin(LanguagePlugin):
                 recv_struct_fq,
                 enclosing_fq,
             )
-            mname = _get_node_text(fn.child_by_field_name("field"), source_bytes)
-            args = _arg_nodes(node.child_by_field_name("arguments"))
             if base is None or (
                 mname not in ("Group", "Use", "With", "PathPrefix", "Subrouter", "Methods")
                 and not (base[0] == "pocketbase" and mname in ("BindFunc", "Bind"))
@@ -4395,7 +4400,7 @@ class GoPlugin(LanguagePlugin):
                                 recv_struct_fq,
                                 enclosing_fq,
                             )
-                        ) is not None:
+                        ) is not None and chain[0]:
                             routers[lname] = (
                                 chain[0],
                                 (rel_path, enclosing_fq or "", lnode.start_byte),
@@ -4610,7 +4615,7 @@ class GoPlugin(LanguagePlugin):
                             recv_struct_fq,
                             enclosing_fq,
                         )
-                        base_fw = base_chain[0] if base_chain else "chi"
+                        base_fw = (base_chain[0] if base_chain else "") or "chi"
                         base_auth = base_chain[4] if base_chain else []
                         base_proven = base_chain[5] if base_chain else []
                         sub_routers = dict(routers)
