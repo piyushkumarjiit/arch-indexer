@@ -506,6 +506,7 @@ def _analyze_go_new_request_sites(
     const_urls_by_file: dict[str, dict[str, str]] = {}
     calls_by_enclosing: dict[str, list[dict[str, Any]]] = {}
     go_calls: list[dict[str, Any]] = []
+    calls_by_callee: dict[str, list[dict[str, Any]]] = {}
     ref_callee_at_site: dict[tuple[str, int], str] = {}
 
     for row in ref_rows:
@@ -550,6 +551,7 @@ def _analyze_go_new_request_sites(
                 ),
             }
             go_calls.append(parsed_call)
+            calls_by_callee.setdefault(callee, []).append(parsed_call)
             if parsed_call["enclosing"]:
                 calls_by_enclosing.setdefault(parsed_call["enclosing"], []).append(parsed_call)
 
@@ -600,9 +602,7 @@ def _analyze_go_new_request_sites(
         if not callee_fq or callee_fq in visited:
             return False
         visited.add(callee_fq)
-        for call in go_calls:
-            if call["callee"] != callee_fq:
-                continue
+        for call in calls_by_callee.get(callee_fq, ()):
             caller = call["enclosing"]
             if not caller:
                 continue
