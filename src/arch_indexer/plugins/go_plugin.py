@@ -2721,20 +2721,26 @@ class GoPlugin(LanguagePlugin):
                 ) -> tuple[str, bool]:
                     parts: list[tuple[str, bool]] = []
                     cur = n
+                    all_known = True
                     while cur is not None and cur.type == "call_expression":
                         fn = cur.child_by_field_name("function")
                         fld = fn.child_by_field_name("field") if fn is not None else None
                         mname = text(fld, src) if fld is not None else ""
-                        if callee(cur, src, mod, imports, ltypes) in fn_fqs:
-                            return "", True
+                        # The project's own method may do anything with its path: what
+                        # comes before it is unknown, but its literal path stays readable.
+                        stop = callee(cur, src, mod, imports, ltypes) in fn_fqs
+                        if stop:
+                            all_known = False
                         if mname in ("Group", "PathPrefix"):
                             ca = _arg_nodes(cur.child_by_field_name("arguments"))
                             if ca:
                                 sub = ev(ca[0])
                                 parts.append((sub or "", sub is not None))
+                        if stop:
+                            break
                         cur = fn.child_by_field_name("operand") if fn is not None else None
                     pfx = ""
-                    known = True
+                    known = all_known
                     for sub, sub_known in reversed(parts):
                         if not sub_known:
                             pfx, known = "", False
@@ -2800,6 +2806,20 @@ class GoPlugin(LanguagePlugin):
                             )
                             for g in chain_guards(rn):
                                 graph.add_guard(key, order_pos=ln.start_byte, guard=g)
+                        elif (
+                            rn is not None
+                            and rn.type == "call_expression"
+                            and (gp := group_prefix(rn))[0]
+                            and not gp[1]
+                        ):
+                            # Built through the project's own Group: keep its literal path,
+                            # but its beginning and its guards stay unknown.
+                            synth_up: NodeId = (rel_path, fq, rn.start_byte)
+                            graph.mark_unknown_parent(synth_up)
+                            has_parent.add(key)
+                            graph.add_mount(
+                                synth_up, key, prefix=gp[0], order_pos=ln.start_byte
+                            )
                         unwrapped = (
                             rn.child_by_field_name("operand")
                             if rn is not None and rn.type == "unary_expression"
@@ -2816,7 +2836,7 @@ class GoPlugin(LanguagePlugin):
                             ltypes[text(ln, src)] = ret_types.get(t, t)
                             if t in fn_fqs:
                                 inits[key] = t
-                                if alias_of is None:
+                                if alias_of is None and key not in has_parent:
                                     deferred_ret_binds.append((key, t))
                     continue
 

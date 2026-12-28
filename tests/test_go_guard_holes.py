@@ -561,3 +561,60 @@ def test_untyped_route_receiver_filtering(
     eps = _index_go_eps(tmp_path, name, files)
     routes = [(ep["method"], ep["route_or_trigger"]) for ep in eps]
     assert routes == [("GET", "/ok")]
+
+
+def test_project_group_keeps_prefix_as_partial(tmp_path: Path) -> None:
+    """A project's own Group drops guards but keeps its literal prefix, marked partial.
+
+    The project method's body is not read, so the address cannot be claimed exact;
+    a real gin Group beside it stays exact with its full path and its guard.
+    """
+    eps = _index_go_eps(
+        tmp_path,
+        "project_group_prefix",
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": (
+                "package main\n"
+                "import (\n"
+                '\t"net/http"\n'
+                '\t"github.com/gin-gonic/gin"\n'
+                ")\n"
+                "type MyRouter struct {\n"
+                "\t*gin.Engine\n"
+                "}\n"
+                "func (m *MyRouter) Group(p string, h ...gin.HandlerFunc) *gin.RouterGroup {\n"
+                "\treturn m.Engine.Group(p)\n"
+                "}\n"
+                "func RequireAuth() gin.HandlerFunc {\n"
+                "\treturn func(c *gin.Context) {\n"
+                '\t\tif c.GetHeader("Authorization") == "" {\n'
+                "\t\t\tc.AbortWithStatus(http.StatusUnauthorized)\n"
+                "\t\t\treturn\n"
+                "\t\t}\n"
+                "\t\tc.Next()\n"
+                "\t}\n"
+                "}\n"
+                "func leaky(c *gin.Context) {}\n"
+                "func guarded(c *gin.Context) {}\n"
+                "func main() {\n"
+                "\te := gin.New()\n"
+                "\tm := &MyRouter{Engine: e}\n"
+                '\tg := m.Group("/api", RequireAuth())\n'
+                '\tg.GET("/leaky", leaky)\n'
+                '\treal := e.Group("/real", RequireAuth())\n'
+                '\treal.GET("/guarded", guarded)\n'
+                "}\n"
+            ),
+        },
+    )
+    by_handler = {ep["name"]: ep for ep in eps}
+    assert set(by_handler) == {"leaky", "guarded"}
+    leaky = by_handler["leaky"]
+    assert leaky["confidence"] == "partial"
+    assert leaky["login_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert leaky["route_or_trigger"] == "/api/leaky"
+    real = by_handler["guarded"]
+    assert real["confidence"] == "exact"
+    assert real["route_or_trigger"] == "/real/guarded"
+    assert real["login_status"] == AUTH_STATUS_PROTECTED
