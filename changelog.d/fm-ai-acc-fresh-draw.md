@@ -1,3 +1,3 @@
-- Added `bench/draw_fresh.py` for deterministic, hash-sorted fresh public project selection with template/example exclusions, `benchmarks/corpus.toml` and optional `--exclude-file` filtering (without leaking exclusion counts or names), and dated commit-pinned snapshots.
-- Updated `bench/score.py` `compute_totals` and `_score_boundaries` to report per-project median recall, count of projects at 90% or better, worst project, and exhaustive `fp_rate` for outside-service calls.
-- Added the sanitized probe suite under `tests/fixtures/probes/` with recorded baseline results and strict `xfail` markers, plus `docs/benchmark-labelling-guide.md`.
+type: internal
+
+The benchmark harness gains `arch_indexer.bench.draw_fresh` for a deterministic, seed-hashed draw of unseen public projects (skipping templates, examples and anything in `benchmarks/corpus.toml` or `--exclude-file`), and its totals and printed per-project summary now report median recall, projects at 90% or better, the worst project and the outside-service false-positive rate, with labelling rules in `docs/benchmark-labelling-guide.md`.
