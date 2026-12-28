@@ -1271,7 +1271,7 @@ class FastifyUnit:
                 given[0],
                 given[1] if given[1:] else None,
                 rel,
-                {scope} if unconditional else set(),
+                {scope},
                 reg_pos=(scope, call.start_byte) if unconditional else None,
             )
         elif call and name == "setErrorHandler" and len(given) == 1:

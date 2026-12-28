@@ -103,6 +103,27 @@ def test_hono_star_guard_before_cross_file_route(tmp_path: Path) -> None:
     assert got.get("/api/items") == "protected"
 
 
+def test_hono_mount_in_condition_after_guard(tmp_path: Path) -> None:
+    """Whenever the child is mounted, the guard before it runs, so the route is never open."""
+    got = _hono(
+        tmp_path,
+        {
+            "src/guards.ts": HONO_HEAD,
+            "src/sub.ts": HONO_SUB,
+            "src/app.ts": (
+                'import { Hono } from "hono";\n'
+                'import { requireUser } from "./guards";\n'
+                'import sub from "./sub";\n'
+                "const app = new Hono();\n"
+                'app.use("*", requireUser);\n'
+                'if (process.env.MOUNT) { app.route("/api", sub); }\n'
+                "export default app;\n"
+            ),
+        },
+    )
+    assert got.get("/api/items") == "protected"
+
+
 def test_hono_prefix_guard_multilevel_cross_file(tmp_path: Path) -> None:
     got = _hono(
         tmp_path,
@@ -214,19 +235,6 @@ def test_hono_prefix_guard_multilevel_cross_file(tmp_path: Path) -> None:
                 "const app = new Hono();\n"
                 'if (process.env.AUTH) { app.use("*", requireUser); }\n'
                 'app.route("/api", sub);\n'
-                "export default app;\n"
-            ),
-            "/api/items",
-        ),
-        (
-            "mount_in_condition",
-            (
-                'import { Hono } from "hono";\n'
-                'import { requireUser } from "./guards";\n'
-                'import sub from "./sub";\n'
-                "const app = new Hono();\n"
-                'app.use("*", requireUser);\n'
-                'if (process.env.MOUNT) { app.route("/api", sub); }\n'
                 "export default app;\n"
             ),
             "/api/items",
@@ -486,7 +494,8 @@ def test_fastify_guard_in_condition_is_open(tmp_path: Path) -> None:
     assert got.get("/items") != "protected"
 
 
-def test_fastify_mount_in_condition_is_open(tmp_path: Path) -> None:
+def test_fastify_mount_in_condition_after_hook(tmp_path: Path) -> None:
+    """A child takes the hooks of its parent whenever it is registered."""
     got = _fastify(
         tmp_path,
         {
@@ -506,7 +515,7 @@ def test_fastify_mount_in_condition_is_open(tmp_path: Path) -> None:
             ),
         },
     )
-    assert got.get("/items") != "protected"
+    assert got.get("/items") == "protected"
 
 
 def test_fastify_two_mounts_one_open(tmp_path: Path) -> None:
@@ -612,7 +621,8 @@ def test_fastify_await_register_before_add_hook_is_open(tmp_path: Path) -> None:
     assert got.get("/items") != "protected"
 
 
-def test_fastify_mount_in_loop_and_callback_is_open(tmp_path: Path) -> None:
+def test_fastify_mount_in_loop_and_callback_after_hook(tmp_path: Path) -> None:
+    """A child takes the hooks of its parent whenever it is registered."""
     for body in (
         "for (const _ of [1]) { app.register(sub); }\n",
         "[1].forEach(() => { app.register(sub); });\n",
@@ -637,7 +647,7 @@ def test_fastify_mount_in_loop_and_callback_is_open(tmp_path: Path) -> None:
                 ),
             },
         )
-        assert got.get("/items") != "protected"
+        assert got.get("/items") == "protected"
 
 
 def test_fastify_conditional_fp_does_not_escape(tmp_path: Path) -> None:

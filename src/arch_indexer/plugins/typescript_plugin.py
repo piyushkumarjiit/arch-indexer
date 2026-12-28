@@ -4801,24 +4801,6 @@ _CONDITIONAL_TYPES = {
     "switch_default",
     "do_statement",
 }
-_BRANCH_CONDITIONAL_TYPES = _CONDITIONAL_TYPES - {
-    "for_statement",
-    "for_in_statement",
-    "while_statement",
-    "do_statement",
-}
-
-
-def _in_conditional(node: Node) -> bool:
-    """Whether ``node`` sits inside a conditional branch of its enclosing function."""
-    cur = node.parent
-    while cur is not None and cur.type not in _FN_SCOPE_TYPES:
-        if cur.type in _BRANCH_CONDITIONAL_TYPES:
-            return True
-        cur = cur.parent
-    return False
-
-
 _PREFIX_REGEX = re.compile(
     r"\^(\\/(?:\\[/.-]|[\w/-]|\((?:\?:)?(?:\\[/.-]|[\w/|-])+\))*)(\.\*\$?|\(\.\*\)\$?|\$)?"
 )
@@ -5215,9 +5197,7 @@ class _HonoApps:
 
     layers: _ExpressLayers
     # Each mount: file, parent app, prefix, prefix_known, child app's name in that file, position.
-    mounts: list[tuple[str, str, str | None, bool, str, _Spot | str | None]] = field(
-        default_factory=list
-    )
+    mounts: list[tuple[str, str, str | None, bool, str, _Spot | str]] = field(default_factory=list)
     routes: list[dict[str, Any]] = field(default_factory=list)
     bases: dict[tuple[str, str], tuple[str, bool]] = field(default_factory=dict)
     # Other names of an app: ``const b = a``, ``export { a as b }``, ``export default a``.
@@ -5458,7 +5438,6 @@ class _HonoApps:
         elif prop == "route" and len(args) > 1:
             pfx_known = base_known and first is not None
             prefix = _normalize_route_path(base, first) if pfx_known else None
-            mount_spot: _Spot | None = None if _in_conditional(n) else spot
             sub = _unwrap_ts_value(args[1]) or args[1]
             if sub.type == "identifier":
                 self.mounts.append(
@@ -5468,14 +5447,12 @@ class _HonoApps:
                         prefix,
                         pfx_known,
                         self._scoped_name(rel, sub, _get_node_text(sub, src)),
-                        mount_spot,
+                        spot,
                     )
                 )
                 return
             if sub.type == "member_expression":
-                self.mounts.append(
-                    (rel, app, prefix, pfx_known, _get_node_text(sub, src), mount_spot)
-                )
+                self.mounts.append((rel, app, prefix, pfx_known, _get_node_text(sub, src), spot))
                 return
             inline_news = [
                 nd
@@ -5486,12 +5463,12 @@ class _HonoApps:
                 for nd in inline_news:
                     app_id = f"<app>@{nd.start_byte}"
                     self.layers.apps.add((rel, app_id))
-                    self.mounts.append((rel, app, prefix, pfx_known, app_id, mount_spot))
+                    self.mounts.append((rel, app, prefix, pfx_known, app_id, spot))
                 return
             self.layers.loose = True
             for name in {_get_node_text(i, src) for i in _walk(sub) if i.type == "identifier"}:
                 self.mounts.append(
-                    (rel, app, prefix, pfx_known, self._scoped_name(rel, sub, name), mount_spot)
+                    (rel, app, prefix, pfx_known, self._scoped_name(rel, sub, name), spot)
                 )
         elif prop in _HONO_VERBS:
             at = 1 if prop == "on" else 0
