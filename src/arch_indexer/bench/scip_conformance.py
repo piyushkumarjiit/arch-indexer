@@ -151,9 +151,7 @@ def _target_match_score(
     )
 
 
-def _edge_match_score(
-    a_edge: _ResolvedEdge, b_edge: _ResolvedEdge
-) -> tuple[int, int, int] | None:
+def _edge_match_score(a_edge: _ResolvedEdge, b_edge: _ResolvedEdge) -> tuple[int, int, int] | None:
     best: tuple[int, int, int] | None = None
     for at in a_edge.targets:
         for bt in b_edge.targets:
@@ -209,7 +207,7 @@ def _collect_side_edges(
                         file_path=s["file_path"],
                         start_line=int(s["start_line"]),
                         end_line=int(s["end_line"]),
-                        name=_short_name(s["name"]) if s["name"] else _short_name(edge["callee_fqname"]),
+                        name=_short_name(s["name"] or edge["callee_fqname"]),
                         kind=s["kind"] or "",
                     )
                     for s in valid_syms
@@ -436,9 +434,7 @@ def format_report(report: dict[str, Any]) -> str:
             )
             if stats["not_judged_other_name_examples"]:
                 ex = ", ".join(stats["not_judged_other_name_examples"])
-                lines.append(
-                    f"  not_judged_other_name: {stats['not_judged_other_name']} ({ex})"
-                )
+                lines.append(f"  not_judged_other_name: {stats['not_judged_other_name']} ({ex})")
         if (
             stats["excluded_non_compiler_file_edges"]
             or stats["excluded_non_call_edges"]
