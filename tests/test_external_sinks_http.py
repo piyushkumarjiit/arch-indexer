@@ -486,9 +486,36 @@ def test_go_newrequest_same_func_does_not_match_prior_or_param_send(tmp_path: Pa
         if e["source"].endswith(".SendIncomingThenServeHTTP")
     ]
     unused_targets = {
-        e["target"]
-        for e in http_edges
-        if e["source"].endswith(".UnusedNewRequestWithHelperSend")
+        e["target"] for e in http_edges if e["source"].endswith(".UnusedNewRequestWithHelperSend")
     }
     assert serve_edges == [(15, "ext:http")]
     assert unused_targets == set()
+
+
+def test_go_newrequest_reads_a_url_variable_that_is_set_once(tmp_path: Path) -> None:
+    head = "func {name}(c *http.Client, id string) {{\n"
+    send = '    req, _ := http.NewRequest("GET", u, nil)\n    c.Do(req)\n}\n\n'
+    bodies = {
+        "Once": '    u := "https://api.once.io/v1?id=" + id\n',
+        "Twice": '    u := "https://a.twice.io/v1"\n    if id == "" {\n'
+        '        u = "https://b.twice.io/v1"\n    }\n',
+        "HostFromId": '    u := "https://api." + id\n',
+        "Other": '    ref := "https://ref.other.io/x"\n    u := id + ref\n',
+        "Local": '    u := "http://localhost:80/x" + id\n',
+    }
+    code = 'package svc\n\nimport "net/http"\n\n' + "".join(
+        head.format(name=n) + b + send for n, b in bodies.items()
+    )
+    graph = _index_and_build_go(tmp_path, {"urls.go": code})
+    got = {
+        e["source"].rsplit(".", 1)[-1]: e["target"]
+        for e in graph.get("edges", [])
+        if e.get("kind") == "http_request"
+    }
+    assert got == {
+        "Once": "ext:host:api.once.io",
+        "Twice": "ext:http",
+        "HostFromId": "ext:http",
+        "Other": "ext:http",
+        "Local": "ext:http",
+    }

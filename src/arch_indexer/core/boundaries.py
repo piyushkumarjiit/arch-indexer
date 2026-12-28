@@ -493,15 +493,28 @@ def _extract_go_newrequest_host(
     return None
 
 
+def _go_newrequest_url_var(callee: str, args: list[Any]) -> str | None:
+    """Name the variable that carries the URL, when the URL is a plain variable."""
+    url_pos = 2 if callee == "net/http.NewRequestWithContext" else 1
+    url_arg = next((a for a in args if isinstance(a, dict) and a.get("pos") == url_pos), {})
+    text = str(url_arg.get("text") or "")
+    return text if url_arg.get("kind") == "ref" and text.isidentifier() else None
+
+
 def _analyze_go_new_request_sites(
     fact_rows: Iterable[dict[str, Any]],
     ref_rows: Iterable[dict[str, Any]],
     unresolved_rows: Iterable[dict[str, Any]],
     go_http_files: set[str],
-) -> tuple[set[tuple[str, int]], set[tuple[str, int]], dict[tuple[str, int], str | None]]:
+) -> tuple[
+    set[tuple[str, int]],
+    set[tuple[str, int]],
+    dict[tuple[str, int], tuple[str | None, str | None]],
+]:
     """Prove which Go ``net/http.NewRequest*`` calls are sent via ``Do``/``RoundTrip``.
 
-    Returns ``(proved_sites, suppressed_do_sites, hosts_by_site)``.
+    Returns ``(proved_sites, suppressed_do_sites, hosts_by_site)``; the last maps a site to its
+    host and to the variable that carries its URL.
     """
     const_urls_by_file: dict[str, dict[str, str]] = {}
     calls_by_enclosing: dict[str, list[dict[str, Any]]] = {}
@@ -645,7 +658,7 @@ def _analyze_go_new_request_sites(
 
     proved_sites: set[tuple[str, int]] = set()
     suppressed_do_sites: set[tuple[str, int]] = set()
-    hosts_by_site: dict[tuple[str, int], str | None] = {}
+    hosts_by_site: dict[tuple[str, int], tuple[str | None, str | None]] = {}
 
     # Suppress Do/RoundTrip when sending an httptest.NewRequest built in the same function.
     for _enc, enc_calls in calls_by_enclosing.items():
@@ -672,9 +685,7 @@ def _analyze_go_new_request_sites(
             if other["line"] < call["line"]:
                 continue
             o_args = other["args"]
-            if _is_go_http_send_callee(
-                other["callee"], other["file_path"], go_http_files, o_args
-            ):
+            if _is_go_http_send_callee(other["callee"], other["file_path"], go_http_files, o_args):
                 if o_args and _is_local_newreq_arg(o_args[0], call["params"]):
                     sent_in_or_via_func = True
                     same_func_do_sites.append((other["file_path"], other["line"]))
@@ -696,8 +707,9 @@ def _analyze_go_new_request_sites(
         site = (fp, call["line"])
         proved_sites.add(site)
         suppressed_do_sites.update(same_func_do_sites)
-        hosts_by_site[site] = _extract_go_newrequest_host(
-            call["callee"], call["args"], fp, const_urls_by_file
+        hosts_by_site[site] = (
+            _extract_go_newrequest_host(call["callee"], call["args"], fp, const_urls_by_file),
+            _go_newrequest_url_var(call["callee"], call["args"]),
         )
 
     return proved_sites, suppressed_do_sites, hosts_by_site
@@ -814,7 +826,9 @@ def _collect_boundaries(
             site = (file_path, int(line))
             if site in go_new_request_hosts:
                 cand["go_newrequest_host_checked"] = True
-                cand["go_newrequest_host"] = go_new_request_hosts[site]
+                cand["go_newrequest_host"], cand["go_newrequest_url_var"] = go_new_request_hosts[
+                    site
+                ]
             candidates.append(cand)
 
     external_roots = {_external_root(row["raw_symbol"]) for row in unresolved_rows}
