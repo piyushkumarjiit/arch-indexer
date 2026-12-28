@@ -329,8 +329,8 @@ def test_multi_mounted_local_and_named_routers_not_protected(tmp_path: Path) -> 
         "app.use('/public', sharedNamed);\n"
     )
     routes = _index_ts(tmp_path)
-    assert routes[("GET", "/local")]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
-    assert routes[("GET", "/named")]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    for path in ("/admin/local", "/public/local", "/admin/named", "/public/named"):
+        assert routes[("GET", path)]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
 
 
 def test_conditional_non_login_middleware_preserves_optional(tmp_path: Path) -> None:

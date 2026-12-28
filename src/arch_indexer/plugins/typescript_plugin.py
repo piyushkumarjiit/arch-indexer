@@ -56,6 +56,7 @@ from arch_indexer.core.fastify_files import ProjectFiles
 from arch_indexer.core.fastify_login import FastifyLogin
 from arch_indexer.core.fastify_unit import FastifyUnit, Unrecognised
 from arch_indexer.core.js_url import _is_valid_http_url_or_route
+from arch_indexer.core.mount_graph import MountGraph
 from arch_indexer.core.source_scope import (
     in_scope,
     is_excluded_by_scope,
@@ -1823,52 +1824,6 @@ def _is_untyped_fastify_plugin(fn_node: Node, param: str, source_bytes: bytes) -
     return re.search(pattern.encode(), source_bytes) is not None
 
 
-def _fastify_inline_register_prefix(
-    fn_node: Node,
-    file_receivers: set[str],
-    fp_fn_spans: set[tuple[int, int]],
-    const_values: dict[str, str],
-    source_bytes: bytes,
-) -> str | None:
-    """Return the composed prefix if ``fn_node`` is the plugin in ``<fastify>.register(fn)``."""
-    args_n = fn_node.parent
-    reg_call = args_n.parent if args_n is not None and args_n.type == "arguments" else None
-    if reg_call is None or reg_call.type != "call_expression":
-        return None
-    args = _arg_nodes(args_n)
-    if not args or args[0].start_byte != fn_node.start_byte:
-        return None
-    reg_fn = reg_call.child_by_field_name("function")
-    if reg_fn is None or reg_fn.type != "member_expression":
-        return None
-    reg_prop = reg_fn.child_by_field_name("property")
-    reg_obj = reg_fn.child_by_field_name("object")
-    if reg_prop is None or reg_obj is None or _get_node_text(reg_prop, source_bytes) != "register":
-        return None
-    reg_receiver = (
-        _fastify_chain_root(reg_fn, source_bytes) or _get_node_text(reg_obj, source_bytes).strip()
-    )
-    outer = _fastify_receiver_prefix(
-        reg_call,
-        reg_receiver,
-        file_receivers,
-        fp_fn_spans,
-        const_values,
-        source_bytes,
-    )
-    if outer is None:
-        return None
-    opts = _unwrap_ts_value(args[1]) if len(args) > 1 else None
-    own = (
-        _extract_literal_or_default_string(
-            _object_property(opts, "prefix", source_bytes), const_values, source_bytes
-        )
-        if opts is not None and opts.type == "object"
-        else None
-    )
-    return _normalize_route_path(outer, own) if own else outer
-
-
 def _resolve_with_type_provider_alias(call_node: Node, receiver: str, source_bytes: bytes) -> str:
     """Return ``app`` if ``receiver`` is declared as ``app.withTypeProvider(...)`` in scope."""
     cur = call_node.parent
@@ -1919,15 +1874,15 @@ def _resolve_with_type_provider_alias(call_node: Node, receiver: str, source_byt
     return receiver
 
 
-def _fastify_receiver_prefix(
+def _fastify_route_node(
     call_node: Node,
     receiver: str,
+    rel_path: str,
     file_receivers: set[str],
     fp_fn_spans: set[tuple[int, int]],
-    const_values: dict[str, str],
     source_bytes: bytes,
-) -> str | None:
-    """Return the inline ``register`` prefix if ``receiver`` is a Fastify instance, else None."""
+) -> tuple[str, str, str | int] | None:
+    """Return the ``MountGraph`` node ID for ``call_node`` if ``receiver`` is Fastify."""
     cur = call_node.parent
     receiver = _resolve_with_type_provider_alias(call_node, receiver, source_bytes)
     fn_types = (
@@ -1958,16 +1913,28 @@ def _fastify_receiver_prefix(
             )
             first = bool(param_nodes) and _param_name(param_nodes[0], source_bytes) == receiver
             if first:
-                reg_prefix = _fastify_inline_register_prefix(
-                    cur, file_receivers, fp_fn_spans, const_values, source_bytes
+                args_n = cur.parent
+                reg_call = (
+                    args_n.parent if args_n is not None and args_n.type == "arguments" else None
                 )
-                if reg_prefix is not None:
-                    return reg_prefix
+                if reg_call is not None and reg_call.type == "call_expression":
+                    args = _arg_nodes(args_n)
+                    reg_fn = reg_call.child_by_field_name("function")
+                    reg_prop = reg_fn.child_by_field_name("property") if reg_fn else None
+                    if (
+                        args
+                        and args[0].start_byte == cur.start_byte
+                        and reg_fn is not None
+                        and reg_fn.type == "member_expression"
+                        and reg_prop is not None
+                        and _get_node_text(reg_prop, source_bytes) == "register"
+                    ):
+                        return ("fastify_fn", rel_path, cur.start_byte)
             if typed:
-                return ""
+                return ("fastify_fn", rel_path, cur.start_byte)
             if first:
                 if (cur.start_byte, cur.end_byte) in fp_fn_spans:
-                    return ""
+                    return ("fastify_fn", rel_path, cur.start_byte)
                 parent = cur.parent
                 if parent and parent.type == "variable_declarator":
                     t_ann = parent.child_by_field_name("type")
@@ -1975,11 +1942,154 @@ def _fastify_receiver_prefix(
                         pfx in _get_node_text(t_ann, source_bytes)
                         for pfx in _FASTIFY_PLUGIN_TYPE_PREFIXES
                     ):
-                        return ""
+                        return ("fastify_fn", rel_path, cur.start_byte)
                 if _is_untyped_fastify_plugin(cur, receiver, source_bytes):
-                    return ""
+                    return ("fastify_fn", rel_path, cur.start_byte)
         cur = cur.parent
-    return "" if receiver in file_receivers else None
+    return ("fastify", rel_path, receiver) if receiver in file_receivers else None
+
+
+def _collect_fastify_plugins(
+    root: Node,
+    fp_imports: set[str],
+    source_bytes: bytes,
+) -> tuple[dict[str | None, int], dict[str, int]]:
+    """Map exported/local Fastify plugin functions in a file to their ``start_byte``."""
+    exported: dict[str | None, int] = {}
+    local_fns: dict[str, int] = {}
+    fn_types = ("arrow_function", "function_expression", "function", "function_declaration")
+
+    def _unwrap_fp(node: Node | None) -> Node | None:
+        u = _unwrap_ts_value(node)
+        if u is not None and u.type == "call_expression":
+            fn_n = u.child_by_field_name("function")
+            if fn_n is not None and _get_node_text(fn_n, source_bytes).strip() in fp_imports:
+                args = _arg_nodes(u.child_by_field_name("arguments"))
+                if args:
+                    u = _unwrap_ts_value(args[0])
+        return u if u is not None and u.type in fn_types else None
+
+    for child in root.children:
+        if child.type in ("function_declaration", "generator_function_declaration"):
+            name_n = child.child_by_field_name("name")
+            if name_n is not None:
+                local_fns[_get_node_text(name_n, source_bytes)] = child.start_byte
+        elif child.type in ("lexical_declaration", "variable_declaration"):
+            for d in child.children:
+                if d.type != "variable_declarator":
+                    continue
+                name_n = d.child_by_field_name("name")
+                fn = _unwrap_fp(d.child_by_field_name("value"))
+                if name_n is not None and fn is not None:
+                    local_fns[_get_node_text(name_n, source_bytes)] = fn.start_byte
+        elif child.type == "export_statement":
+            is_default = any(c.type == "default" for c in child.children)
+            decl = child.child_by_field_name("declaration") or child.child_by_field_name("value")
+            if decl is None:
+                for c in child.named_children:
+                    if c.type in (
+                        *fn_types,
+                        "identifier",
+                        "call_expression",
+                        "lexical_declaration",
+                    ):
+                        decl = c
+                        break
+            if decl is not None and decl.type in ("lexical_declaration", "variable_declaration"):
+                for d in decl.children:
+                    if d.type != "variable_declarator":
+                        continue
+                    name_n = d.child_by_field_name("name")
+                    fn = _unwrap_fp(d.child_by_field_name("value"))
+                    if name_n is not None and fn is not None:
+                        nm = _get_node_text(name_n, source_bytes)
+                        local_fns[nm] = fn.start_byte
+                        exported[nm] = fn.start_byte
+            elif decl is not None:
+                fn = _unwrap_fp(decl)
+                if fn is not None:
+                    if is_default:
+                        exported[None] = fn.start_byte
+                    name_n = fn.child_by_field_name("name")
+                    if name_n is not None:
+                        nm = _get_node_text(name_n, source_bytes)
+                        local_fns[nm] = fn.start_byte
+                        if not is_default:
+                            exported[nm] = fn.start_byte
+                elif is_default and decl.type == "identifier":
+                    nm = _get_node_text(decl, source_bytes)
+                    if nm in local_fns:
+                        exported[None] = local_fns[nm]
+        elif child.type == "expression_statement":
+            expr = _unwrap_ts_value(child.named_children[0] if child.named_children else None)
+            if expr is not None and expr.type == "assignment_expression":
+                left = expr.child_by_field_name("left")
+                right = expr.child_by_field_name("right")
+                if left is not None and _get_node_text(left, source_bytes) == "module.exports":
+                    fn = _unwrap_fp(right)
+                    if fn is not None:
+                        exported[None] = fn.start_byte
+                    elif right is not None and right.type == "identifier":
+                        nm = _get_node_text(right, source_bytes)
+                        if nm in local_fns:
+                            exported[None] = local_fns[nm]
+    return exported, local_fns
+
+
+def _compose_fastify_mounts(
+    entrypoints: list[dict[str, Any]],
+    fastify_mounts: list[tuple[Any, ...]],
+    fastify_plugins: dict[str, dict[str | None, int]],
+) -> None:
+    """Compose Fastify ``register()`` prefixes via ``MountGraph``."""
+    graph: MountGraph[None] = MountGraph()
+    for parent_node, child_ref, prefix, prefix_known, order_pos, is_fp in fastify_mounts:
+        if child_ref[0] == "inline":
+            child_node = child_ref[1]
+        else:
+            _, t_file, t_sym = child_ref
+            fn_map = fastify_plugins.get(t_file, {})
+            fn_byte = fn_map.get(t_sym) if t_sym is not None else fn_map.get(None)
+            if fn_byte is None:
+                continue
+            child_node = ("fastify_fn", t_file, fn_byte)
+        graph.add_mount(
+            parent_node,
+            child_node,
+            prefix=prefix,
+            prefix_known=prefix_known,
+            order_pos=order_pos,
+            escape_guards=is_fp,
+        )
+
+    out_eps: list[dict[str, Any]] = []
+    for ep in entrypoints:
+        fnode = ep.pop("_fastify_node", None)
+        if fnode is None:
+            out_eps.append(ep)
+            continue
+        raw_path = ep.pop("_fastify_raw_path")
+        spot_pos = ep.pop("_fastify_spot")
+        autoload_pfx = ep.pop("_fastify_autoload_prefix", "")
+        composed = graph.compose_route(fnode, path=raw_path, order_pos=spot_pos)
+        for cp in composed:
+            item = dict(ep)
+            full = (
+                _normalize_route_path(autoload_pfx, cp.full_path)
+                if (autoload_pfx and len(cp.node_path) == 1)
+                else cp.full_path
+            )
+            item["route_or_trigger"] = full
+            if item["name"] == ep["route_or_trigger"]:
+                item["name"] = full
+            if cp.prefix_unknown or not cp.login_decidable:
+                item["confidence"] = "partial"
+                item["auth_status"] = AUTH_STATUS_NOT_DETERMINED
+                item["auth_status_reason"] = AUTH_REASON_UNRESOLVED_GUARD
+                item["auth_symbols_json"] = "[]"
+                item.pop("_fastify_at", None)
+            out_eps.append(item)
+    entrypoints[:] = out_eps
 
 
 def _fastify_enclosing_handler(
@@ -2066,10 +2176,10 @@ def _extract_fastify_routes_from_call(
     if not is_route_obj and not shorthand:
         return None
     receiver = fn_text.rsplit(".", 1)[0] if is_route_obj else shorthand.group(1)  # type: ignore[union-attr]
-    register_prefix = _fastify_receiver_prefix(
-        call_node, receiver, file_receivers, fp_fn_spans, const_values, source_bytes
+    fastify_node = _fastify_route_node(
+        call_node, receiver, rel_path, file_receivers, fp_fn_spans, source_bytes
     )
-    if register_prefix is None:
+    if fastify_node is None:
         return None
     arg_nodes = _arg_nodes(args_node)
     if is_route_obj:
@@ -2107,7 +2217,7 @@ def _extract_fastify_routes_from_call(
     h_name, h_fq = _resolve_fastify_handler_ref(
         handler_node, call_node, module_name, file_imports, singleton_classes, source_bytes
     )
-    full_route = _normalize_route_path(prefix, register_prefix, raw_path)
+    full_route = _normalize_route_path(prefix, raw_path)
     return [
         {
             "kind": "http",
@@ -2119,6 +2229,10 @@ def _extract_fastify_routes_from_call(
             "symbol_fqname": h_fq,
             "auth_symbols_json": "[]",
             "_fastify_at": call_node.start_byte,
+            "_fastify_node": fastify_node,
+            "_fastify_raw_path": raw_path,
+            "_fastify_spot": call_node.start_byte,
+            "_fastify_autoload_prefix": prefix,
         }
         for m in methods
     ]
@@ -4519,18 +4633,22 @@ def _apply_express_login(
     chain: list[tuple[tuple[str, str], _Spot | None, str]],
     layers: _ExpressLayers,
     names: _GuardNames,
+    *,
+    trailing_slash: bool = False,
+    unsure_prefix: bool = False,
 ) -> None:
     """Resolve a route's login from the app down to its own guards."""
     refs: list[GuardRef] = []
     for key, spot, path in reversed(chain):
-        refs += layers.guards(key, spot, path, names)
+        guard_path = f"{path}?" if trailing_slash else path
+        refs += layers.guards(key, spot, guard_path, names)
     top, _, full = chain[-1]
     if top not in layers.apps or (layers.hono and top in layers.mounted):
         # Hono: whatever runs first in an app we did not see created or mounted may store a user.
         at = 0 if layers.hono else len(refs)
         refs.insert(at, GuardRef("?", ep["file_path"]))
-    unsure = layers.loose or top in layers.mounted or top not in layers.apps
-    route = None if unsure else full
+    unsure = unsure_prefix or layers.loose or top in layers.mounted or top not in layers.apps
+    route = None if unsure else (f"{full}?" if trailing_slash else full)
     refs += ep.pop("_express_guards", [])
     login = resolve_guards(refs, names, layers.semantics, None, route, layers.hono)
     status, reason = login.status, login.reason
@@ -4546,83 +4664,123 @@ def _apply_express_login(
 
 def _apply_express_mount_prefixes(
     entrypoints: list[dict[str, Any]],
-    express_mounts: list[tuple[str, str, str, str, str, str | None]],
+    express_mounts: list[tuple[Any, ...]],
     express_export_aliases: dict[tuple[str, str], str] | None = None,
     layers: _ExpressLayers | None = None,
     guard_names: _GuardNames | None = None,
+    express_export_bindings: dict[tuple[str, str | None], str] | None = None,
+    unknown_parents: set[tuple[str, str]] | None = None,
 ) -> None:
-    """Compose Express ``.use(prefix, subRouter)`` prefixes onto mounted routes.
-
-    A cross-file mount of a named import prefixes only the receiver exported under
-    that name; a default/``require`` mount prefixes the file's receivers only when
-    the file has exactly one distinct default mount.
-    """
+    """Compose Express/Hono mount prefixes and ordered guards via ``MountGraph``."""
     aliases = express_export_aliases or {}
-    local_parents: dict[tuple[str, str], set[tuple[str, str]]] = {}
-    named_parents: dict[tuple[str, str], set[tuple[str, str, str, str]]] = {}
-    default_parents: dict[str, set[tuple[str, str, str]]] = {}
+    export_bindings = express_export_bindings or {}
     layers = layers or _ExpressLayers()
-    for parent_file, parent_recv, prefix, kind, target, binding in express_mounts:
+    graph: MountGraph[None] = MountGraph()
+    for node in unknown_parents or ():
+        graph.mark_unknown_parent(node)
+
+    mount_spots: dict[tuple[tuple[str, str], tuple[str, str], str], _Spot | str | None] = {}
+    for raw_mount in express_mounts:
+        if len(raw_mount) == 6:
+            parent_file, parent_recv, prefix, kind, target, binding = raw_mount
+            prefix_known = True
+            spot: _Spot | str | None = layers.mounts.get(
+                (parent_file, parent_recv, prefix or "", target, binding)
+            )
+        else:
+            parent_file, parent_recv, prefix, prefix_known, kind, target, binding, spot = raw_mount
+        parent_node = (parent_file, parent_recv)
         if kind == "local":
-            local_parents.setdefault((parent_file, target), set()).add((parent_recv, prefix))
+            child_nodes = [(parent_file, target)]
         elif binding is None:
-            default_parents.setdefault(target, set()).add((parent_file, parent_recv, prefix))
+            bound = export_bindings.get((target, None))
+            if bound is not None:
+                child_nodes = [(target, bound)]
+            else:
+                routers = sorted(layers.routers.get(target, ()))
+                child_nodes = [(target, r) for r in routers] or [(target, "default")]
         else:
             resolved_binding = aliases.get((target, binding), binding)
-            named_parents.setdefault((target, resolved_binding), set()).add(
-                (parent_file, parent_recv, prefix, binding)
+            actual_recv = export_bindings.get((target, resolved_binding), resolved_binding)
+            child_nodes = [(target, actual_recv)]
+        order_pos = spot.pos if isinstance(spot, _Spot) else 0
+        for child_node in child_nodes:
+            graph.add_mount(
+                parent_node,
+                child_node,
+                prefix=prefix,
+                prefix_known=prefix_known,
+                order_pos=order_pos,
             )
+            mount_spots[(parent_node, child_node, prefix or "")] = spot
 
-    def _unique(parents: dict[Any, set[Any]]) -> dict[Any, Any]:
-        return {k: next(iter(v)) for k, v in parents.items() if len(v) == 1}
-
-    local_parent = _unique(local_parents)
-    named_parent = _unique(named_parents)
-    default_parent = _unique(default_parents)
-
+    composed_eps: list[dict[str, Any]] = []
     for ep in entrypoints:
         recv = ep.pop("_express_receiver", None)
         if recv is None:
+            composed_eps.append(ep)
             continue
-        prefixes: list[str] = []
-        cur_file = ep["file_path"]
-        cur_recv = recv
-        path = ep["route_or_trigger"]
-        chain: list[tuple[tuple[str, str], _Spot | None, str]] = [
-            ((cur_file, cur_recv), ep.pop("_express_spot", None), path)
-        ]
-        visited: set[tuple[str, str]] = set()
-        while (cur_file, cur_recv) not in visited:
-            visited.add((cur_file, cur_recv))
-            child = cur_file
-            if (cur_file, cur_recv) in local_parent:
-                parent_recv, prefix = local_parent[(cur_file, cur_recv)]
-                child_binding: str | None = cur_recv
-                prefixes.append(prefix)
-                cur_recv = parent_recv
-            elif (cur_file, cur_recv) in named_parent:
-                parent_file, parent_recv, prefix, child_binding = named_parent[(cur_file, cur_recv)]
-                prefixes.append(prefix)
-                cur_file, cur_recv = parent_file, parent_recv
-            elif cur_file in default_parent:
-                parent_file, parent_recv, prefix = default_parent[cur_file]
-                child_binding = None
-                prefixes.append(prefix)
-                cur_file, cur_recv = parent_file, parent_recv
-            else:
-                break
-            path = _normalize_route_path(prefix, path)
-            spot = layers.mounts.get((cur_file, cur_recv, prefix, child, child_binding))
-            if spot == "same":  # ``basePath`` returns the same app: its routes keep their place
-                spot = chain[-1][1]
-            chain.append(((cur_file, cur_recv), spot, path))
-        if guard_names is not None:
-            _apply_express_login(ep, chain, layers, guard_names)
-        if prefixes:
-            new_route = _normalize_route_path(*reversed(prefixes), ep["route_or_trigger"])
-            if ep["name"] == ep["route_or_trigger"]:
-                ep["name"] = new_route
-            ep["route_or_trigger"] = new_route
+        ep_spot = ep.pop("_express_spot", None)
+        ep_guards = ep.pop("_express_guards", [])
+        trailing_slash = bool(ep.pop("_trailing_slash", False))
+        node_id = (ep["file_path"], recv)
+        local_prefix_unknown = bool(ep.pop("_prefix_unknown", False)) or (
+            node_id in (unknown_parents or ())
+        )
+        order_pos = ep_spot.pos if isinstance(ep_spot, _Spot) else 0
+        composed = graph.compose_route(node_id, path=ep["route_or_trigger"], order_pos=order_pos)
+        if len(composed) > 1 and node_id in (unknown_parents or ()):
+            mounted_only = [cp for cp in composed if len(cp.node_path) > 1]
+            if mounted_only:
+                composed = mounted_only
+        for cp in composed:
+            out = dict(ep)
+            out["_express_guards"] = list(ep_guards)
+            out["route_or_trigger"] = cp.full_path
+            if out["name"] == ep["route_or_trigger"]:
+                out["name"] = cp.full_path
+            is_partial = cp.prefix_unknown or local_prefix_unknown or not cp.login_decidable
+            if is_partial:
+                out["confidence"] = "partial"
+            if guard_names is not None:
+                chain: list[tuple[tuple[str, str], _Spot | None, str]] = []
+                prev_spot: _Spot | None = ep_spot if isinstance(ep_spot, _Spot) else None
+                for idx in range(len(cp.node_path) - 1, -1, -1):
+                    cur_node = cp.node_path[idx]
+                    if idx == len(cp.node_path) - 1:
+                        node_spot = prev_spot
+                    else:
+                        child_n = cp.node_path[idx + 1]
+                        raw_spot = mount_spots.get(
+                            (cur_node, child_n, ""),
+                            next(
+                                (
+                                    s
+                                    for (p_n, c_n, _), s in mount_spots.items()
+                                    if p_n == cur_node and c_n == child_n
+                                ),
+                                None,
+                            ),
+                        )
+                        if raw_spot == "same":
+                            node_spot = prev_spot
+                        elif isinstance(raw_spot, _Spot):
+                            node_spot = raw_spot
+                        else:
+                            node_spot = None
+                    chain.append((cur_node, node_spot, cp.full_path))
+                if len(composed) > 1:
+                    chain = [chain[0]]
+                _apply_express_login(
+                    out,
+                    chain,
+                    layers,
+                    guard_names,
+                    trailing_slash=trailing_slash,
+                    unsure_prefix=is_partial,
+                )
+            composed_eps.append(out)
+    entrypoints[:] = composed_eps
 
 
 _HONO_VERBS = {"get", "post", "put", "patch", "delete", "head", "options", "all", "on"}
@@ -4637,26 +4795,115 @@ def _literal_path(node: Node, src: bytes) -> str | None:
     return _string_value(node, src)
 
 
+def _resolve_hono_handler(
+    handler_node: Node | None,
+    call_node: Node,
+    rel: str,
+    src: bytes,
+    names: _GuardNames,
+    module_names: dict[str, str],
+) -> tuple[str | None, str | None]:
+    """Resolve a Hono route handler to ``(name, exact_symbol_fqname)``."""
+    target = _unwrap_ts_value(handler_node)
+    if target is None:
+        return None, None
+    mod_name = module_names.get(rel) or _module_name(rel)
+    if target.type == "identifier":
+        h_name = _get_node_text(target, src)
+        entry = names._file_imports(rel).get(h_name)
+        if entry is not None:
+            ok, imp_file, _ = names._resolve_import(entry[0], posixpath.dirname(rel))
+            if ok:
+                t_file, t_sym = names._barrel(imp_file, entry[1])
+                t_mod = module_names.get(t_file) or _module_name(t_file)
+                return h_name, f"{t_mod}.{t_sym}" if t_sym else t_mod
+        return h_name, f"{mod_name}.{h_name}"
+    if target.type == "member_expression":
+        raw = _get_node_text(target, src).strip()
+        parts = raw.split(".", 1)
+        if len(parts) == 2 and parts[0] != "this":
+            head, prop = parts
+            entry = names._file_imports(rel).get(head)
+            if entry is not None:
+                ok, imp_file, _ = names._resolve_import(entry[0], posixpath.dirname(rel))
+                if ok:
+                    t_file, t_sym = names._barrel(imp_file, entry[1])
+                    t_mod = module_names.get(t_file) or _module_name(t_file)
+                    base = f"{t_mod}.{t_sym}" if t_sym else t_mod
+                    return prop, f"{base}.{prop}"
+            return prop, f"{mod_name}.{head}.{prop}"
+    cb = _inline_callback_node(target)
+    if cb is not None:
+        cb_name_node = cb.child_by_field_name("name")
+        h_name = _get_node_text(cb_name_node, src) if cb_name_node is not None else ""
+        line = call_node.start_point[0] + 1
+        return h_name or None, f"{mod_name}.<module>#L{line}"
+    return None, None
+
+
 @dataclass
 class _HonoApps:
     """Every Hono app of the unit: what runs before each route, and where apps are mounted."""
 
     layers: _ExpressLayers
-    # Each mount: file, parent app, prefix, child app's name in that file, position.
-    mounts: list[tuple[str, str, str, str, _Spot | str]] = field(default_factory=list)
+    # Each mount: file, parent app, prefix, prefix_known, child app's name in that file, position.
+    mounts: list[tuple[str, str, str | None, bool, str, _Spot | str]] = field(default_factory=list)
     routes: list[dict[str, Any]] = field(default_factory=list)
-    bases: dict[tuple[str, str], str] = field(default_factory=dict)
+    bases: dict[tuple[str, str], tuple[str, bool]] = field(default_factory=dict)
     # Other names of an app: ``const b = a``, ``export { a as b }``, ``export default a``.
     alias: dict[tuple[str, str], str] = field(default_factory=dict)
+    module_names: dict[str, str] = field(default_factory=dict)
+    fn_locals: dict[tuple[str, int], set[str]] = field(default_factory=dict)
+
+    def _scoped_name(self, rel: str, node: Node, name: str) -> str:
+        """Scope Hono app names by enclosing function when declared/bound in that function."""
+        cur = node.parent
+        while cur is not None:
+            if cur.type in _FN_SCOPE_TYPES and name in self.fn_locals.get(
+                (rel, cur.start_byte), ()
+            ):
+                return f"{name}@{cur.start_byte}"
+            cur = cur.parent
+        return name
 
     def collect(
-        self, root: Node, rel: str, src: bytes, names: _GuardNames, named: bool = True
+        self,
+        root: Node,
+        rel: str,
+        src: bytes,
+        names: _GuardNames,
+        named: bool = True,
+        module_name: str | None = None,
     ) -> None:
         """Read one file; a file that never names Hono is read only for its ``c.set`` calls."""
+        if module_name:
+            self.module_names[rel] = module_name
         if (found := _find_decl(root, "default")) is not None and found.type == "identifier":
             self.alias[rel, "default"] = _get_node_text(found, src)
         elif found is not None and _HONO_MADE.match(_get_node_text(found, src)):
             self.layers.apps.add((rel, "default"))
+        # Pre-collect local variable/parameter names per function scope.
+        for fn_n in _walk(root):
+            if fn_n.type in _FN_SCOPE_TYPES:
+                p_n = fn_n.child_by_field_name("parameters") or fn_n.child_by_field_name(
+                    "parameter"
+                )
+                if p_n is not None:
+                    locs = self.fn_locals.setdefault((rel, fn_n.start_byte), set())
+                    for ident in _walk(p_n):
+                        if ident.type == "identifier":
+                            locs.add(_get_node_text(ident, src))
+            elif fn_n.type == "variable_declarator":
+                vn = fn_n.child_by_field_name("name")
+                if vn is not None and vn.type == "identifier":
+                    cur = fn_n.parent
+                    while cur is not None:
+                        if cur.type in _FN_SCOPE_TYPES:
+                            self.fn_locals.setdefault((rel, cur.start_byte), set()).add(
+                                _get_node_text(vn, src)
+                            )
+                            break
+                        cur = cur.parent
         stack, calls = [root], []
         while stack:
             n = stack.pop()
@@ -4664,10 +4911,11 @@ class _HonoApps:
             if n.type == "call_expression":
                 calls.append(n)
             elif n.type == "variable_declarator" and (made := n.child_by_field_name("value")):
-                name = _get_node_text(n.child_by_field_name("name"), src)
+                raw_name = _get_node_text(n.child_by_field_name("name"), src)
+                name = self._scoped_name(rel, n, raw_name)
                 made = _unwrap_ts_value(made) or made
                 if made.type == "identifier":
-                    self.alias[rel, name] = _get_node_text(made, src)
+                    self.alias[rel, name] = self._scoped_name(rel, n, _get_node_text(made, src))
                 elif _HONO_MADE.match(_get_node_text(made, src)):
                     self.layers.apps.add((rel, name))
             elif n.type == "export_specifier" and (alias := n.child_by_field_name("alias")):
@@ -4678,9 +4926,10 @@ class _HonoApps:
             for n in calls:
                 self._call(n, rel, src, names, only_base, named)
 
-    def _receiver(self, call: Node, rel: str, src: bytes) -> tuple[str, str] | None:
-        """The app a call belongs to, and the ``basePath`` added earlier in its chain."""
+    def _receiver(self, call: Node, rel: str, src: bytes) -> tuple[str, str, bool] | None:
+        """The app a call belongs to, its ``basePath``, and whether that prefix is known."""
         base = ""
+        base_known = True
         n = (call.child_by_field_name("function") or call).child_by_field_name("object")
         while n is not None and n.type == "call_expression":
             fn = n.child_by_field_name("function")
@@ -4689,22 +4938,19 @@ class _HonoApps:
             if _get_node_text(fn.child_by_field_name("property"), src) == "basePath":
                 args = _arg_nodes(n.child_by_field_name("arguments"))
                 if args:
-                    base = _normalize_route_path(_literal_path(args[0], src) or "?", base)
+                    lit = _literal_path(args[0], src)
+                    if lit is None:
+                        base_known = False
+                    else:
+                        base = _normalize_route_path(lit, base)
             n = fn.child_by_field_name("object")
         if n is None:
             return None
         if n.type == "identifier":
-            name = _get_node_text(n, src)
-            fn = n.parent
-            while fn is not None:  # an app given to a function: which one is not known
-                params = fn.child_by_field_name("parameters") or fn.child_by_field_name("parameter")
-                params = params if fn.type in _FN_SCOPE_TYPES else None
-                if params and any(_get_node_text(i, src) == name for i in _walk(params)):
-                    name = f"{name}@{fn.start_byte}"
-                    break
-                fn = fn.parent
-            own = self.bases.get((rel, name), "")
-            return name, _normalize_route_path(own, base) if own else base
+            name = self._scoped_name(rel, n, _get_node_text(n, src))
+            own, own_known = self.bases.get((rel, name), ("", True))
+            full_base = _normalize_route_path(own, base) if own else base
+            return name, full_base, own_known and base_known
         if not _HONO_NEW.match(_get_node_text(n, src)):
             return None
         top = n
@@ -4714,10 +4960,16 @@ class _HonoApps:
             top = up
         holder = top.parent
         if holder and holder.type == "variable_declarator":
-            return _get_node_text(holder.child_by_field_name("name"), src), base
+            return (
+                self._scoped_name(
+                    rel, holder, _get_node_text(holder.child_by_field_name("name"), src)
+                ),
+                base,
+                base_known,
+            )
         if holder and holder.type == "export_statement":
-            return "default", base
-        return f"<app>@{n.start_byte}", base
+            return "default", base, base_known
+        return f"<app>@{n.start_byte}", base, base_known
 
     def _call(
         self, n: Node, rel: str, src: bytes, names: _GuardNames, only_base: bool, named: bool
@@ -4737,21 +4989,27 @@ class _HonoApps:
             return
         if not named or not args or (got := self._receiver(n, rel, src)) is None:
             return
-        app, base = got
+        app, base, base_known = got
         first = _literal_path(args[0], src)
         spot = _Spot.of(n)
         if prop == "basePath":
             holder = n.parent
             if holder and holder.type == "variable_declarator":
-                child = _get_node_text(holder.child_by_field_name("name"), src)
+                child = self._scoped_name(
+                    rel, holder, _get_node_text(holder.child_by_field_name("name"), src)
+                )
                 if child != app:
-                    prefix = _normalize_route_path(base, first or "?")
-                    self.mounts.append((rel, app, prefix, child, "same"))
+                    pfx_known = base_known and first is not None
+                    prefix = _normalize_route_path(base, first) if pfx_known else None
+                    self.mounts.append((rel, app, prefix, pfx_known, child, "same"))
             root = fn.child_by_field_name("object")
             while root is not None and root.type in {"call_expression", "member_expression"}:
                 root = root.child_by_field_name("function") or root.child_by_field_name("object")
             if root is None or root.type != "identifier":
-                self.bases.setdefault((rel, app), _normalize_route_path(base, first or "?"))
+                if (rel, app) not in self.bases:
+                    pfx_known = base_known and first is not None
+                    prefix = _normalize_route_path(base, first) if pfx_known else base
+                    self.bases[rel, app] = (prefix, pfx_known)
                 self.layers.loose |= first is None
         elif prop == "use":
             path = _normalize_route_path(base, first) if first is not None else f"{base}/*"
@@ -4762,31 +5020,65 @@ class _HonoApps:
             scope = None if bad else (path.rstrip("*").rstrip("/") or "/", mode, False)
             self.layers.uses.setdefault((rel, app), []).append((spot, [scope], refs, first is None))
         elif prop == "route" and len(args) > 1:
-            # An unreadable prefix is ``?``; an unreadable child may be any app it mentions.
-            prefix = _normalize_route_path(base, "?" if first is None else first)
+            pfx_known = base_known and first is not None
+            prefix = _normalize_route_path(base, first) if pfx_known else None
             sub = _unwrap_ts_value(args[1]) or args[1]
-            if sub.type in {"identifier", "member_expression"}:
-                self.mounts.append((rel, app, prefix, _get_node_text(sub, src), spot))
+            if sub.type == "identifier":
+                self.mounts.append(
+                    (
+                        rel,
+                        app,
+                        prefix,
+                        pfx_known,
+                        self._scoped_name(rel, sub, _get_node_text(sub, src)),
+                        spot,
+                    )
+                )
+                return
+            if sub.type == "member_expression":
+                self.mounts.append((rel, app, prefix, pfx_known, _get_node_text(sub, src), spot))
+                return
+            inline_news = [
+                nd
+                for nd in _walk(sub)
+                if nd.type == "new_expression" and _HONO_NEW.match(_get_node_text(nd, src))
+            ]
+            if inline_news:
+                for nd in inline_news:
+                    app_id = f"<app>@{nd.start_byte}"
+                    self.layers.apps.add((rel, app_id))
+                    self.mounts.append((rel, app, prefix, pfx_known, app_id, spot))
                 return
             self.layers.loose = True
             for name in {_get_node_text(i, src) for i in _walk(sub) if i.type == "identifier"}:
-                self.mounts.append((rel, app, prefix, name, spot))
+                self.mounts.append(
+                    (rel, app, prefix, pfx_known, self._scoped_name(rel, sub, name), spot)
+                )
         elif prop in _HONO_VERBS:
             at = 1 if prop == "on" else 0
-            path = _literal_path(args[at], src) if len(args) > at else None
+            if len(args) < at + 2:
+                return
+            path = _literal_path(args[at], src)
             if path is None:
                 return
-            if len(path) > 1 and path.endswith("/"):
-                path += "?"  # Hono keeps the slash: an exact ``use`` path may not match
+            trailing_slash = len(path) > 1 and path.endswith("/")
+            h_name, h_fq = _resolve_hono_handler(args[-1], n, rel, src, names, self.module_names)
+            method = "ALL" if prop == "all" else ("GET" if prop == "on" else prop.upper())
             self.routes.append(
                 {
                     "file_path": rel,
                     "line": n.start_point[0] + 1,
-                    "name": "",
+                    "col": n.start_point[1],
+                    "block_end_line": n.end_point[0] + 1,
+                    "method": method,
+                    "name": h_name or "",
+                    "symbol_fqname": h_fq,
                     "route_or_trigger": _normalize_route_path(base, path),
                     "_at": spot.pos,
                     "_express_receiver": app,
                     "_express_spot": spot,
+                    "_trailing_slash": trailing_slash,
+                    "_prefix_unknown": not base_known,
                     "_express_guards": _express_guard_refs(args[at + 1 : -1], rel, src, names),
                 }
             )
@@ -4826,31 +5118,58 @@ class _HonoApps:
 
     def facts(self, names: _GuardNames) -> list[dict[str, Any]]:
         """One ``route_login`` fact per route call, read by the Hono route pack."""
-        parents: dict[tuple[str, str], list[tuple[str, str, str, _Spot | str]]] = {}
-        for rel, app, prefix, name, spot in self.mounts:
-            child = self._app(rel, name, names)
-            parents.setdefault(child, []).append((rel, app, prefix, spot))
-            self.layers.mounted.add(child)
-            self.layers.loose |= "?" in prefix or (spot != "same" and child not in self.layers.apps)
         for uses in self.layers.uses.values():
             uses.sort(key=lambda use: use[0].pos)  # the order decides what ``c.get`` returns
-        mounts: list[tuple[str, str, str, str, str, str | None]] = []
-        for child, found in parents.items():
-            if len(found) > 1:
-                continue  # mounted twice: only the app's own guards surely run
-            [(rel, app, prefix, spot)] = found
-            mounts.append((rel, app, prefix, "file", *child))
-            self.layers.add_mount((rel, app, prefix, *child), spot)
-        _apply_express_mount_prefixes(self.routes, mounts, {}, self.layers, names)
-        keys = ("_at", "auth_status", "auth_status_reason", "auth_symbols_json", "_stubs")
+        mounts: list[tuple[Any, ...]] = []
+        unknown_parents: set[tuple[str, str]] = set()
+        for rel, app, prefix, prefix_known, name, spot in self.mounts:
+            child = self._app(rel, name, names)
+            self.layers.mounted.add(child)
+            self.layers.loose |= not prefix_known or (
+                spot != "same" and child not in self.layers.apps
+            )
+            if spot != "same" and child not in self.layers.apps:
+                unknown_parents.add(child)
+            mounts.append((rel, app, prefix, prefix_known, "file", *child, spot))
+            self.layers.add_mount((rel, app, prefix or "", *child), spot)
+        for r in self.routes:
+            if "@" in r["_express_receiver"] or r.get("_prefix_unknown"):
+                unknown_parents.add((r["file_path"], r["_express_receiver"]))
+        _apply_express_mount_prefixes(
+            self.routes,
+            mounts,
+            {},
+            self.layers,
+            names,
+            unknown_parents=unknown_parents,
+        )
+        grouped: dict[tuple[str, int], list[dict[str, Any]]] = {}
+        for r in self.routes:
+            key = (r["file_path"], r["_at"])
+            grouped.setdefault(key, []).append(
+                {
+                    "path": r["route_or_trigger"],
+                    "confidence": r.get("confidence", "exact"),
+                    "handler_name": r.get("name") or None,
+                    "handler_fq": r.get("symbol_fqname"),
+                    "auth_status": r.get("auth_status", AUTH_STATUS_NOT_DETERMINED),
+                    "auth_status_reason": r.get("auth_status_reason"),
+                    "auth_symbols_json": r.get("auth_symbols_json", "[]"),
+                    "_stubs": r.get("_stubs", []),
+                    "method": r.get("method"),
+                    "line": r["line"],
+                    "col": r.get("col", 0),
+                    "block_end_line": r.get("block_end_line", r["line"]),
+                }
+            )
         return [
             {
                 "kind": "route_login",
-                "file_path": r["file_path"],
-                "line": r["line"],
-                "args_json": json.dumps([r[k] for k in keys]),
+                "file_path": fp,
+                "line": entries[0]["line"],
+                "args_json": json.dumps([at, entries]),
             }
-            for r in self.routes
+            for (fp, at), entries in grouped.items()
         ]
 
 
@@ -5934,8 +6253,12 @@ class TypeScriptPlugin(LanguagePlugin):
             singleton_classes,
             include_tests=include_tests,
         )
-        express_mounts: list[tuple[str, str, str, str, str, str | None]] = []
+        express_mounts: list[tuple[Any, ...]] = []
         express_export_aliases: dict[tuple[str, str], str] = {}
+        express_export_bindings: dict[tuple[str, str | None], str] = {}
+        express_unknown_parents: set[tuple[str, str]] = set()
+        fastify_mounts: list[tuple[Any, ...]] = []
+        fastify_plugins: dict[str, dict[str | None, int]] = {}
 
         loaded: dict[str, tuple[bytes, Node] | None] = {
             rel_path: (source_bytes, tree.root_node)
@@ -5997,6 +6320,10 @@ class TypeScriptPlugin(LanguagePlugin):
                 cjs_defaults=cjs_defaults,
                 express_mounts=express_mounts,
                 express_export_aliases=express_export_aliases,
+                express_export_bindings=express_export_bindings,
+                express_unknown_parents=express_unknown_parents,
+                fastify_mounts=fastify_mounts,
+                fastify_plugins=fastify_plugins,
                 guard_names=guard_names,
                 nest_guards=nest_guards,
                 express_layers=express_layers,
@@ -6006,17 +6333,32 @@ class TypeScriptPlugin(LanguagePlugin):
         hono = _HonoApps(_ExpressLayers(semantics=HONO_SEMANTICS, hono=HonoProject()))
         sources = [src for _rel, _mod, src, _tree in parsed_files]
         uses_hono = any(_HONO_MODULE_MARKER.search(s) or b"@hono/" in s for s in sources)
-        for rel_path, _mod, source_bytes, tree in parsed_files if uses_hono else ():
+        for rel_path, module_name, source_bytes, tree in parsed_files if uses_hono else ():
             named = _HONO_MODULE_MARKER.search(source_bytes) or b"@hono/" in source_bytes
-            hono.collect(tree.root_node, rel_path, source_bytes, guard_names, bool(named))
+            hono.collect(
+                tree.root_node,
+                rel_path,
+                source_bytes,
+                guard_names,
+                bool(named),
+                module_name=module_name,
+            )
         if uses_hono and not any(map(_EXPRESS_MODULE_MARKER.search, sources)):
             # ``app.get(...)`` in a file that never names Hono: ``app`` came from elsewhere, so
             # only the route's own guards count, read by Hono's rules.
             express_layers = _ExpressLayers(semantics=HONO_SEMANTICS, hono=hono.layers.hono)
         _apply_express_mount_prefixes(
-            entrypoints, express_mounts, express_export_aliases, express_layers, guard_names
+            entrypoints,
+            express_mounts,
+            express_export_aliases,
+            express_layers,
+            guard_names,
+            express_export_bindings=express_export_bindings,
+            unknown_parents=express_unknown_parents,
         )
         facts.extend(hono.facts(guard_names))
+        if fastify_mounts or any("_fastify_node" in ep for ep in entrypoints):
+            _compose_fastify_mounts(entrypoints, fastify_mounts, fastify_plugins)
 
         if any("_fastify_at" in ep for ep in entrypoints):
 
@@ -6145,8 +6487,12 @@ class TypeScriptPlugin(LanguagePlugin):
         exported_consts_resolver: Callable[[str], dict[str, str]] | None = None,
         ts_resolver: TsConfigResolver | None = None,
         cjs_defaults: _CjsDefaultResolver | None = None,
-        express_mounts: list[tuple[str, str, str, str, str, str | None]] | None = None,
+        express_mounts: list[tuple[Any, ...]] | None = None,
         express_export_aliases: dict[tuple[str, str], str] | None = None,
+        express_export_bindings: dict[tuple[str, str | None], str] | None = None,
+        express_unknown_parents: set[tuple[str, str]] | None = None,
+        fastify_mounts: list[tuple[Any, ...]] | None = None,
+        fastify_plugins: dict[str, dict[str | None, int]] | None = None,
         guard_names: _GuardNames | None = None,
         nest_guards: _NestGuards | None = None,
         express_layers: _ExpressLayers | None = None,
@@ -6160,6 +6506,9 @@ class TypeScriptPlugin(LanguagePlugin):
         external_type_imports: dict[str, str] = {}
         bound_names: set[str] = set()
         express_receivers: set[str] = set()
+        express_bindings: dict[str, str] = {}
+        local_call_vars: dict[str, int] = {}
+        wrapper_router_vars: set[str] = set()
         create_root_vars: set[str] = set()
         class_this_fields: dict[str, dict[str, str]] = {}
         pending_class_field_specs = _collect_class_this_field_specs(root, module_name, source_bytes)
@@ -6281,6 +6630,52 @@ class TypeScriptPlugin(LanguagePlugin):
         fastify_receivers, fastify_fp_ids = (
             _collect_fastify_file_context(root, source_bytes) if scan_fastify else (set(), set())
         )
+        fp_imports = (
+            _collect_pkg_bindings(root, ("fastify-plugin",), source_bytes)
+            if scan_fastify
+            else set()
+        )
+        exported_fastify_fns, local_fastify_fns = (
+            _collect_fastify_plugins(root, fp_imports, source_bytes) if scan_fastify else ({}, {})
+        )
+        if fastify_plugins is not None and exported_fastify_fns:
+            fastify_plugins[rel_path] = exported_fastify_fns
+        if not is_hono_only and not is_koa_only and not is_test:
+            # Pre-scan local call-initialized vars mounted via ``.use(..., r)`` (wrapper routers).
+            _use_targets: set[str] = set()
+            for _n in _walk(root):
+                if _n.type == "variable_declarator":
+                    _nn = _n.child_by_field_name("name")
+                    _nv = _unwrap_ts_value(_n.child_by_field_name("value"))
+                    if (
+                        _nn is not None
+                        and _nn.type == "identifier"
+                        and _nv is not None
+                        and _nv.type == "call_expression"
+                        and not _express_receiver_name(_n, source_bytes)
+                        and not _require_call_path(
+                            _nv.child_by_field_name("function"), source_bytes
+                        )
+                    ):
+                        _fn_n = _nv.child_by_field_name("function")
+                        _fn_txt = _get_node_text(_fn_n, source_bytes).strip() if _fn_n else ""
+                        if _fn_txt != "require":
+                            local_call_vars[_get_node_text(_nn, source_bytes)] = _n.start_byte
+                elif _n.type == "call_expression":
+                    _fn = _n.child_by_field_name("function")
+                    _prop = (
+                        _fn.child_by_field_name("property")
+                        if _fn and _fn.type == "member_expression"
+                        else None
+                    )
+                    if _prop is not None and _get_node_text(_prop, source_bytes) == "use":
+                        _args = _arg_nodes(_n.child_by_field_name("arguments"))
+                        _last = _unwrap_ts_value(_args[-1]) if _args else None
+                        if _last is not None and _last.type == "identifier":
+                            _use_targets.add(_get_node_text(_last, source_bytes))
+            for _vt in _use_targets:
+                if _vt in local_call_vars and _vt not in import_file_targets:
+                    wrapper_router_vars.add(_vt)
 
         def record_ts_call(call_site: Node, fn_node: Node) -> str:
             if _unwrap_inline_iife_fn(fn_node) is not None:
@@ -6698,9 +7093,22 @@ class TypeScriptPlugin(LanguagePlugin):
                 else:
                     bound_names.update(_require_bound_names(node, source_bytes))
                 if not is_hono_only and not is_koa_only:
+                    name_n = node.child_by_field_name("name")
+                    raw_name = (
+                        _get_node_text(name_n, source_bytes)
+                        if name_n is not None and name_n.type == "identifier"
+                        else ""
+                    )
                     express_receiver = _express_receiver_name(node, source_bytes)
+                    if not express_receiver and raw_name in wrapper_router_vars:
+                        express_receiver = raw_name
                     if express_receiver:
+                        r_bind = f"{express_receiver}@{node.start_byte}"
                         express_receivers.add(express_receiver)
+                        express_receivers.add(r_bind)
+                        express_bindings[express_receiver] = r_bind
+                        if raw_name in wrapper_router_vars and express_unknown_parents is not None:
+                            express_unknown_parents.add((rel_path, r_bind))
                         if express_layers is not None:
                             made = _unwrap_ts_value(node.child_by_field_name("value"))
                             fn = made.child_by_field_name("function") if made else None
@@ -6708,7 +7116,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                 _get_node_text(fn, source_bytes) == "express"
                                 or _require_call_path(fn, source_bytes) == "express"
                             ):
-                                express_layers.apps.add((rel_path, express_receiver))
+                                express_layers.apps.add((rel_path, r_bind))
                 name_node = node.child_by_field_name("name")
                 val_node = node.child_by_field_name("value")
                 if (
@@ -6918,6 +7326,112 @@ class TypeScriptPlugin(LanguagePlugin):
                     )
                     if fastify_eps is not None:
                         entrypoints.extend(fastify_eps)
+                    elif (
+                        scan_fastify
+                        and fastify_mounts is not None
+                        and args_node is not None
+                        and fn_node.type == "member_expression"
+                    ):
+                        reg_prop = fn_node.child_by_field_name("property")
+                        reg_obj = fn_node.child_by_field_name("object")
+                        if (
+                            reg_prop is not None
+                            and reg_obj is not None
+                            and _get_node_text(reg_prop, source_bytes) == "register"
+                        ):
+                            reg_recv = (
+                                _fastify_chain_root(fn_node, source_bytes)
+                                or _get_node_text(reg_obj, source_bytes).strip()
+                            )
+                            parent_node = _fastify_route_node(
+                                node,
+                                reg_recv,
+                                rel_path,
+                                fastify_receivers,
+                                fastify_fp_ids,
+                                source_bytes,
+                            )
+                            reg_args = _arg_nodes(args_node)
+                            if parent_node is not None and reg_args:
+                                opts_n = (
+                                    _unwrap_ts_value(reg_args[1]) if len(reg_args) > 1 else None
+                                )
+                                if len(reg_args) <= 1:
+                                    pfx, pfx_known = "", True
+                                elif opts_n is not None and opts_n.type == "object":
+                                    pfx_prop = _object_property(opts_n, "prefix", source_bytes)
+                                    if pfx_prop is None:
+                                        pfx, pfx_known = "", True
+                                    else:
+                                        pfx_val = _extract_literal_or_default_string(
+                                            pfx_prop, module_consts, source_bytes
+                                        )
+                                        pfx, pfx_known = (
+                                            (pfx_val, True)
+                                            if pfx_val is not None
+                                            else (None, False)
+                                        )
+                                else:
+                                    pfx, pfx_known = None, False
+                                tgt = _unwrap_ts_value(reg_args[0])
+                                is_fp = False
+                                if tgt is not None and tgt.type == "call_expression":
+                                    tfn = tgt.child_by_field_name("function")
+                                    if (
+                                        tfn is not None
+                                        and _get_node_text(tfn, source_bytes).strip() in fp_imports
+                                    ):
+                                        is_fp = True
+                                        t_args = _arg_nodes(tgt.child_by_field_name("arguments"))
+                                        tgt = _unwrap_ts_value(t_args[0]) if t_args else None
+                                child_ref: tuple[Any, ...] | None = None
+                                if tgt is not None and tgt.type in (
+                                    "arrow_function",
+                                    "function_expression",
+                                    "function",
+                                ):
+                                    is_fp = (
+                                        is_fp or (tgt.start_byte, tgt.end_byte) in fastify_fp_ids
+                                    )
+                                    child_ref = ("inline", ("fastify_fn", rel_path, tgt.start_byte))
+                                elif tgt is not None and tgt.type == "call_expression":
+                                    tfn = tgt.child_by_field_name("function")
+                                    targs = _arg_nodes(tgt.child_by_field_name("arguments"))
+                                    spec = _string_value(targs[0], source_bytes) if targs else None
+                                    if (
+                                        tfn is not None
+                                        and spec
+                                        and (
+                                            tfn.type == "import"
+                                            or _get_node_text(tfn, source_bytes).strip()
+                                            == "require"
+                                        )
+                                    ):
+                                        m_ok, m_res, _ = _resolve_ts_import(
+                                            spec, curr_dir, known_files, ts_resolver
+                                        )
+                                        if m_ok:
+                                            child_ref = ("file", m_res, None)
+                                elif tgt is not None and tgt.type == "identifier":
+                                    tname = _get_node_text(tgt, source_bytes)
+                                    if tname in local_fastify_fns:
+                                        child_ref = (
+                                            "inline",
+                                            ("fastify_fn", rel_path, local_fastify_fns[tname]),
+                                        )
+                                    elif tname in import_file_targets:
+                                        child_ref = ("file", *import_file_targets[tname])
+                                if child_ref is not None:
+                                    fastify_mounts.append(
+                                        (
+                                            parent_node,
+                                            child_ref,
+                                            pfx,
+                                            pfx_known,
+                                            node.start_byte,
+                                            is_fp,
+                                        )
+                                    )
 
                     # 3b. Express route entrypoint detection and sub-router mounting:
                     # app.get('/path', ...), router.post('/path', ...), app.use('/prefix', router),
@@ -6941,6 +7455,7 @@ class TypeScriptPlugin(LanguagePlugin):
                         express_recv, http_method, route_call_path = express_info
                         if express_recv == "__default__":
                             express_receivers.add(express_recv)
+                        bound_recv = express_bindings.get(express_recv, express_recv)
                         arg_nodes = _arg_nodes(args_node)
                         first_arg = arg_nodes[0] if arg_nodes else None
                         route_path = (
@@ -6955,7 +7470,7 @@ class TypeScriptPlugin(LanguagePlugin):
                             scopes = _express_scopes(first_arg, module_consts, source_bytes)
                             used = arg_nodes if scopes is None else arg_nodes[1:]
                             refs = _express_guard_refs(used, rel_path, source_bytes, guard_names)
-                            express_layers.uses.setdefault((rel_path, express_recv), []).append(
+                            express_layers.uses.setdefault((rel_path, bound_recv), []).append(
                                 (
                                     _Spot.of(node),
                                     scopes or [("/", "path", True)],
@@ -6966,6 +7481,7 @@ class TypeScriptPlugin(LanguagePlugin):
                         mounts_before = len(express_mounts or ())
                         if http_method == "USE" and route_call_path is None:
                             mount_prefix: str | None = None
+                            mount_prefix_known = True
                             mount_target: Node | None = None
                             if route_path is not None and len(arg_nodes) >= 2:
                                 mount_prefix = route_path
@@ -6973,11 +7489,30 @@ class TypeScriptPlugin(LanguagePlugin):
                             elif route_path is None and len(arg_nodes) == 1:
                                 mount_prefix = "/"
                                 mount_target = _unwrap_ts_value(arg_nodes[0])
+                            elif route_path is None and len(arg_nodes) >= 2:
+                                cand = _unwrap_ts_value(arg_nodes[-1])
+                                is_router_cand = cand is not None and (
+                                    (
+                                        cand.type == "identifier"
+                                        and _get_node_text(cand, source_bytes)
+                                        in (
+                                            express_receivers
+                                            | import_file_targets.keys()
+                                            | wrapper_router_vars
+                                        )
+                                    )
+                                    or cand.type == "call_expression"
+                                )
+                                if is_router_cand:
+                                    mount_prefix = None
+                                    mount_prefix_known = False
+                                    mount_target = cand
                             if (
-                                mount_prefix is not None
+                                (mount_prefix is not None or not mount_prefix_known)
                                 and mount_target is not None
                                 and express_mounts is not None
                             ):
+                                spot_n = _Spot.of(node)
                                 if mount_target.type == "call_expression":
                                     req_fn = mount_target.child_by_field_name("function")
                                     req_args = _arg_nodes(
@@ -7001,11 +7536,13 @@ class TypeScriptPlugin(LanguagePlugin):
                                             express_mounts.append(
                                                 (
                                                     rel_path,
-                                                    express_recv,
+                                                    bound_recv,
                                                     mount_prefix,
+                                                    mount_prefix_known,
                                                     "file",
                                                     m_resolved,
                                                     None,
+                                                    spot_n,
                                                 )
                                             )
                                 elif mount_target.type == "identifier":
@@ -7014,21 +7551,25 @@ class TypeScriptPlugin(LanguagePlugin):
                                         express_mounts.append(
                                             (
                                                 rel_path,
-                                                express_recv,
+                                                bound_recv,
                                                 mount_prefix,
+                                                mount_prefix_known,
                                                 "local",
-                                                target_name,
+                                                express_bindings.get(target_name, target_name),
                                                 None,
+                                                spot_n,
                                             )
                                         )
                                     elif target_name in import_file_targets:
                                         express_mounts.append(
                                             (
                                                 rel_path,
-                                                express_recv,
+                                                bound_recv,
                                                 mount_prefix,
+                                                mount_prefix_known,
                                                 "file",
                                                 *import_file_targets[target_name],
+                                                spot_n,
                                             )
                                         )
                                     else:
@@ -7046,11 +7587,13 @@ class TypeScriptPlugin(LanguagePlugin):
                                                     express_mounts.append(
                                                         (
                                                             rel_path,
-                                                            express_recv,
+                                                            bound_recv,
                                                             mount_prefix,
+                                                            mount_prefix_known,
                                                             "file",
                                                             kf,
                                                             None,
+                                                            spot_n,
                                                         )
                                                     )
                         elif route_path is not None and (
@@ -7077,7 +7620,7 @@ class TypeScriptPlugin(LanguagePlugin):
                                 "line": line,
                                 "symbol_fqname": handler_fqname,
                                 "auth_symbols_json": "[]",
-                                "_express_receiver": express_recv,
+                                "_express_receiver": bound_recv,
                             }
                             if block_end_line is not None:
                                 ep_dict["block_end_line"] = block_end_line
@@ -7093,10 +7636,11 @@ class TypeScriptPlugin(LanguagePlugin):
 
                         for m in (express_mounts or ())[mounts_before:]:
                             if express_layers is not None:
-                                child = rel_path if m[3] == "local" else m[4]
-                                child_binding = m[4] if m[3] == "local" else m[5]
+                                m_pf, m_pr, m_pfx, _m_known, m_kind, m_tgt, m_bind, m_spot = m
+                                child = rel_path if m_kind == "local" else m_tgt
+                                child_binding = m_tgt if m_kind == "local" else m_bind
                                 express_layers.add_mount(
-                                    (*m[:3], child, child_binding), _Spot.of(node)
+                                    (m_pf, m_pr, m_pfx or "", child, child_binding), m_spot
                                 )
 
                     # 4. Frontend API callers: fetch and axios. The URL comes from the
@@ -7234,6 +7778,31 @@ class TypeScriptPlugin(LanguagePlugin):
                                     }
                                 )
 
+            elif node.type == "assignment_expression" and not is_hono_only and not is_koa_only:
+                left_n = node.child_by_field_name("left")
+                right_n = _unwrap_ts_value(node.child_by_field_name("right"))
+                if (
+                    left_n is not None
+                    and _get_node_text(left_n, source_bytes) == "module.exports"
+                    and right_n is not None
+                    and right_n.type == "identifier"
+                    and express_export_bindings is not None
+                ):
+                    dname = _get_node_text(right_n, source_bytes)
+                    if dname in express_bindings:
+                        express_export_bindings[(rel_path, None)] = express_bindings[dname]
+                if (
+                    left_n is not None
+                    and left_n.type == "identifier"
+                    and right_n is not None
+                    and right_n.type == "call_expression"
+                ):
+                    lhs_name = _get_node_text(left_n, source_bytes)
+                    if lhs_name in express_receivers:
+                        r_bind = f"{lhs_name}@{node.start_byte}"
+                        express_receivers.add(r_bind)
+                        express_bindings[lhs_name] = r_bind
+
             elif node.type == "new_expression":
                 ctor_node = node.child_by_field_name("constructor")
                 if ctor_node is not None:
@@ -7244,6 +7813,13 @@ class TypeScriptPlugin(LanguagePlugin):
 
         if express_layers is not None:
             express_layers.routers[rel_path] = express_receivers
+        if express_export_bindings is not None and express_bindings:
+            for k, v in express_bindings.items():
+                express_export_bindings[(rel_path, k)] = v
+            if (found := _find_decl(root, "default")) is not None and found.type == "identifier":
+                dname = _get_node_text(found, source_bytes)
+                if dname in express_bindings:
+                    express_export_bindings[(rel_path, None)] = express_bindings[dname]
         if express_export_aliases is not None and express_receivers:
             _collect_express_export_aliases(
                 root, rel_path, express_receivers, source_bytes, express_export_aliases

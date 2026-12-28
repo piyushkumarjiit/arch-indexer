@@ -2300,21 +2300,69 @@ def _extract_fluent_builder_pack(
             )
         )
     if pack.framework == "hono":
-        unknown = [AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_UNRESOLVED_GUARD, "[]", []]
-        logins: dict[tuple[str, int], list[Any]] = {}
+        logins: dict[tuple[str, int], list[dict[str, Any]]] = {}
         for fp, raw in conn.execute(
             "SELECT file_path, args_json FROM facts WHERE kind = 'route_login'"
         ):
-            at, *login = json.loads(raw)
-            logins[str(fp), at] = login
+            at, entries = json.loads(raw)
+            logins[str(fp), at] = entries
+        expanded: list[dict[str, Any]] = []
+        matched_keys: set[tuple[str, int]] = set()
         for r in routes:
-            # A middleware's name never proves login: without a resolved guard nothing is known.
-            *login, stubs = logins.get((r["file_path"], r.pop("_at", -1)), unknown)
-            # A login-named function with an empty body lets nobody through.
-            named = [s for s in json.loads(r["auth_symbols_json"]) if s in stubs]
-            if named and login[0] != AUTH_STATUS_PROTECTED:
-                login = [AUTH_STATUS_PROTECTED, None, json.dumps(named)]
-            r["auth_status"], r["auth_status_reason"], r["auth_symbols_json"] = login
+            key = (r["file_path"], r.pop("_at", -1))
+            entries = logins.get(key)
+            if not entries:
+                r["auth_status"] = AUTH_STATUS_NOT_DETERMINED
+                r["auth_status_reason"] = AUTH_REASON_UNRESOLVED_GUARD
+                r["auth_symbols_json"] = "[]"
+                expanded.append(r)
+                continue
+            matched_keys.add(key)
+            for entry in entries:
+                item = dict(r)
+                item["route_or_trigger"] = entry["path"]
+                item["confidence"] = entry["confidence"]
+                if entry.get("handler_fq"):
+                    item["symbol_fqname"] = entry["handler_fq"]
+                if entry.get("handler_name"):
+                    item["name"] = entry["handler_name"]
+                elif item["name"] == f"{r['method']} {r['route_or_trigger']}":
+                    item["name"] = f"{r['method']} {entry['path']}"
+                item["auth_status"] = entry["auth_status"]
+                item["auth_status_reason"] = entry["auth_status_reason"]
+                item["auth_symbols_json"] = entry["auth_symbols_json"]
+                stubs = entry.get("_stubs") or []
+                named = [s for s in json.loads(r["auth_symbols_json"]) if s in stubs]
+                if named and item["auth_status"] != AUTH_STATUS_PROTECTED:
+                    item["auth_status"] = AUTH_STATUS_PROTECTED
+                    item["auth_status_reason"] = None
+                    item["auth_symbols_json"] = json.dumps(named)
+                expanded.append(item)
+        for (fp, _at), entries in logins.items():
+            if (fp, _at) in matched_keys:
+                continue
+            for entry in entries:
+                if not entry.get("method"):
+                    continue
+                expanded.append(
+                    {
+                        "kind": pack.kind,
+                        "name": entry.get("handler_name") or f"{entry['method']} {entry['path']}",
+                        "method": entry["method"],
+                        "route_or_trigger": entry["path"],
+                        "file_path": fp,
+                        "line": entry["line"],
+                        "col": entry.get("col", 0),
+                        "block_end_line": entry.get("block_end_line", entry["line"]),
+                        "symbol_fqname": entry.get("handler_fq"),
+                        "auth_symbols_json": entry["auth_symbols_json"],
+                        "auth_status": entry["auth_status"],
+                        "auth_status_reason": entry["auth_status_reason"],
+                        "confidence": entry["confidence"],
+                        "rule_id": pack.id,
+                    }
+                )
+        routes = expanded
     return routes
 
 

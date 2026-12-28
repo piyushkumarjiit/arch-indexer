@@ -29,22 +29,7 @@ import probes_sinks  # noqa: E402
 PATH_XFAILS: dict[str, str] = {
     "go-gin-5-struct-field": "Go mount prefix not tracked through struct field (got GET /users)",
     "go-fiber-2-func": "Fiber fiber.Router param not admitted as router type",
-    "fastify-2-require": "Fastify require() plugin prefix not propagated (got GET /user)",
-    "fastify-3-import": "Fastify imported plugin prefix not propagated (got GET /all)",
-    "fastify-4-nested": "Fastify nested register() prefixes not propagated (got GET /all)",
-    "fastify-5-local-name": "Fastify local plugin function prefix not propagated (got GET /users)",
-    "fastify-6-dynamic-import": (
-        "Fastify dynamic import() plugin prefix not propagated (got GET /all)"
-    ),
-    "hono-2-files": "Hono cross-file app.route() prefix not propagated (got GET /)",
-    "hono-3-chained-files": "Hono basePath + chained route() prefixes not propagated",
-    "hono-4-named-export": "Hono named export sub-app prefix not propagated (got GET /me)",
-    "hono-5-nested-files": "Hono nested app.route() prefixes not propagated (got GET /me)",
     "hono-6-openapi": "Hono OpenAPIHono app.openapi() routes not extracted",
-    "hono-7-factory-app": "Hono createFactory().createApp() routes not extracted",
-    "hono-8-named-handler": (
-        "Hono cross-file route() prefix not propagated with named handler (got GET /all)"
-    ),
 }
 
 LOGIN_XFAILS: dict[str, str] = {
@@ -60,7 +45,6 @@ LOGIN_XFAILS: dict[str, str] = {
     "hono-6-betterauth-var": (
         "Hono c.set('user') + c.get('user') check reads optional instead of protected"
     ),
-    "hono-7-mounted-sub-guard": "Hono mounted sub-app does not inherit /api/* guard or prefix",
     "hono-8-clerk": "Hono @hono/clerk-auth getAuth() check not recognized (status=not_determined)",
     "nest-4-app-guard": "NestJS APP_GUARD provider not propagated to controller routes",
     "nest-5-app-guard-public": "NestJS APP_GUARD + @Public() metadata not resolved on controller",
