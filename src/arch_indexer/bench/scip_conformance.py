@@ -110,6 +110,7 @@ def _classify_missed(a_edge: _ResolvedEdge, b_unresolved: set[tuple[str, int]]) 
 def _collect_side_edges(
     data: dict[str, Any],
     covered_files: set[str],
+    matching_sha_files: set[str],
     *,
     compiler_only: bool,
     lang_files: set[str],
@@ -140,6 +141,8 @@ def _collect_side_edges(
             outside += 1
             if compiler_only:
                 ambiguous_origin += 1
+            continue
+        if sym["file_path"] not in matching_sha_files:
             continue
         resolved = _ResolvedEdge(
             call_file=fp,
@@ -178,11 +181,20 @@ def _score_language(
         if a_data["files"][p]["tier"] == "scip"
         and a_data["files"][p]["sha256"] == b_data["files"][p]["sha256"]
     }
+    matching_sha_files = {
+        p
+        for p in a_data["files"].keys() & b_data["files"].keys()
+        if a_data["files"][p]["sha256"] == b_data["files"][p]["sha256"]
+    }
     total_files = len(all_lang_files)
     file_coverage = (len(covered) / total_files) if total_files else 0.0
 
-    a_side = _collect_side_edges(a_data, covered, compiler_only=True, lang_files=a_lang)
-    b_side = _collect_side_edges(b_data, covered, compiler_only=False, lang_files=b_lang)
+    a_side = _collect_side_edges(
+        a_data, covered, matching_sha_files, compiler_only=True, lang_files=a_lang
+    )
+    b_side = _collect_side_edges(
+        b_data, covered, matching_sha_files, compiler_only=False, lang_files=b_lang
+    )
 
     a_by_line: dict[tuple[str, int], list[_ResolvedEdge]] = defaultdict(list)
     b_by_line: dict[tuple[str, int], list[_ResolvedEdge]] = defaultdict(list)
@@ -192,6 +204,7 @@ def _score_language(
         b_by_line[(e.call_file, e.call_line)].append(e)
 
     matched = wrong = missed = not_judged = 0
+    mismatch_counts: dict[str, int] = defaultdict(int)
     mismatch_examples: dict[str, set[tuple[str, int]]] = defaultdict(set)
 
     for site in sorted(set(a_by_line) | set(b_by_line)):
@@ -220,14 +233,18 @@ def _score_language(
                 ae = candidates[0]
                 paired_a.add(ae.match_key)
                 wrong += 1
-                mismatch_examples[_classify_wrong(ae, be)].add(site)
+                kind = _classify_wrong(ae, be)
+                mismatch_counts[kind] += 1
+                mismatch_examples[kind].add(site)
             else:
                 not_judged += 1
 
         for ae in unmatched_a:
             missed += 1
             if ae.match_key not in paired_a:
-                mismatch_examples[_classify_missed(ae, b_data["unresolved"])].add(site)
+                kind = _classify_missed(ae, b_data["unresolved"])
+                mismatch_counts[kind] += 1
+                mismatch_examples[kind].add(site)
 
     judged = matched + wrong
     too_low = file_coverage < _COVERAGE_FLOOR
@@ -236,10 +253,10 @@ def _score_language(
     mismatches = [
         {
             "kind": kind,
-            "count": len(sites),
-            "examples": [f"{f}:{ln}" for f, ln in sorted(sites)[:3]],
+            "count": count,
+            "examples": [f"{f}:{ln}" for f, ln in sorted(mismatch_examples[kind])[:3]],
         }
-        for kind, sites in sorted(mismatch_examples.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+        for kind, count in sorted(mismatch_counts.items(), key=lambda kv: (-kv[1], kv[0]))
     ][:10]
 
     return {

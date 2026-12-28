@@ -495,3 +495,74 @@ def test_cli_json_output_and_determinism(tmp_path: Path) -> None:
     data = json.loads(out_json.read_text(encoding="utf-8"))
     assert data["languages"]["python"]["precision"] == 1.0
     assert data["languages"]["python"]["recall"] == 1.0
+
+
+def test_target_file_with_different_sha256_left_out(tmp_path: Path) -> None:
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[
+            _file_rec("app.py", sha256="same", tier="scip"),
+            _file_rec("lib.py", sha256="old", tier="scip"),
+        ],
+        symbols=[
+            _sym_rec("app.main", "main", "app.py", 1),
+            _sym_rec("lib.helper", "helper", "lib.py", 10),
+        ],
+        call_edges=[_edge_rec("app.main", "lib.helper", "app.py", 3)],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("app.py", sha256="same", tier="tree-sitter"),
+            _file_rec("lib.py", sha256="new", tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("app.main", "main", "app.py", 1),
+            _sym_rec("lib.helper", "helper", "lib.py", 15),
+        ],
+        call_edges=[_edge_rec("app.main", "lib.helper", "app.py", 3)],
+    )
+
+    report = compare_indexes(a_db, b_db)
+    py = report["languages"]["python"]
+    assert py["files_covered"] == 1
+    assert py["files_total"] == 2
+    assert py["matched"] == 0
+    assert py["wrong"] == 0
+    assert py["missed"] == 0
+    assert py["not_judged"] == 0
+
+
+def test_same_line_multiple_mismatches_counted_per_edge(tmp_path: Path) -> None:
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[_file_rec("app.py", tier="scip"), _file_rec("lib.py", tier="scip")],
+        symbols=[
+            _sym_rec("app.main", "main", "app.py", 1),
+            _sym_rec("lib.first", "first", "lib.py", 5),
+            _sym_rec("lib.second", "second", "lib.py", 20),
+        ],
+        call_edges=[
+            _edge_rec("app.main", "lib.first", "app.py", 10),
+            _edge_rec("app.main", "lib.second", "app.py", 10),
+        ],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("app.py", tier="tree-sitter"),
+            _file_rec("lib.py", tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("app.main", "main", "app.py", 1),
+            _sym_rec("lib.first", "first", "lib.py", 5),
+            _sym_rec("lib.second", "second", "lib.py", 20),
+        ],
+    )
+
+    report = compare_indexes(a_db, b_db)
+    py = report["languages"]["python"]
+    assert py["missed"] == 2
+    kinds = {m["kind"]: m for m in py["mismatches"]}
+    assert kinds["missed_cross_file_call"]["count"] == 2
+    assert kinds["missed_cross_file_call"]["examples"] == ["app.py:10"]
