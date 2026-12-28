@@ -863,6 +863,7 @@ def _go_refuses_strangers(decl: Node, src: bytes, imports: Mapping[str, str]) ->
 
     if inner[0].type == "if_statement":
         if_node = inner[0]
+        rest = inner[1:]
         init = if_node.child_by_field_name("initializer")
         if init is not None:
             tok = _go_header_var_copy(init, hdrs, src)
@@ -876,6 +877,7 @@ def _go_refuses_strangers(decl: Node, src: bytes, imports: Mapping[str, str]) ->
         if not tok or tok in protected_names or len(inner) < 2 or inner[1].type != "if_statement":
             return False
         if_node = inner[1]
+        rest = inner[2:]
         if if_node.child_by_field_name("initializer") is not None:
             return False
         check_targets = {tok}
@@ -889,73 +891,149 @@ def _go_refuses_strangers(decl: Node, src: bytes, imports: Mapping[str, str]) ->
         return False
     refused = _GO_REFUSED if imports.get("http") == "net/http" else ("401", "403")
 
-    if fw == "gin":
-        if len(then) == 2 and text(then[1]) == "return":
-            cp = _go_call_parts(then[0], src)
-            if cp is None:
-                return False
-            fn_t, args = cp
-            return (
-                fn_t
-                in (
-                    f"{c_name}.AbortWithStatus",
-                    f"{c_name}.AbortWithStatusJSON",
-                    f"{c_name}.AbortWithError",
+    def _block_refuses(steps: list[Node]) -> bool:
+        if not steps:
+            return False
+        if fw == "gin":
+            if len(steps) == 2 and text(steps[1]) == "return":
+                cp = _go_call_parts(steps[0], src)
+                if cp is None:
+                    return False
+                fn_t, args = cp
+                return (
+                    fn_t
+                    in (
+                        f"{c_name}.AbortWithStatus",
+                        f"{c_name}.AbortWithStatusJSON",
+                        f"{c_name}.AbortWithError",
+                    )
+                    and bool(args)
+                    and text(args[0]) in refused
                 )
-                and bool(args)
-                and text(args[0]) in refused
-            )
-        if len(then) == 3 and text(then[2]) == "return":
-            calls = [_go_call_parts(then[0], src), _go_call_parts(then[1], src)]
-            if any(x is None for x in calls):
+            if len(steps) == 3 and text(steps[2]) == "return":
+                calls = [_go_call_parts(steps[0], src), _go_call_parts(steps[1], src)]
+                if any(x is None for x in calls):
+                    return False
+                has_abort = any(x[0] == f"{c_name}.Abort" and not x[1] for x in calls if x)
+                has_status = any(
+                    x[0] in (f"{c_name}.JSON", f"{c_name}.String", f"{c_name}.Status")
+                    and bool(x[1])
+                    and text(x[1][0]) in refused
+                    for x in calls
+                    if x
+                )
+                return has_abort and has_status
+            return False
+
+        if fw == "net_http":
+            if text(steps[-1]) != "return" or len(steps) not in (2, 3):
                 return False
-            has_abort = any(x[0] == f"{c_name}.Abort" and not x[1] for x in calls if x)
-            has_status = any(
-                x[0] in (f"{c_name}.JSON", f"{c_name}.String", f"{c_name}.Status")
-                and bool(x[1])
-                and text(x[1][0]) in refused
-                for x in calls
-                if x
+            cp0 = _go_call_parts(steps[0], src)
+            if cp0 is None:
+                return False
+            if len(steps) == 2 and cp0[0] == "http.Error" and len(cp0[1]) == 3:
+                return text(cp0[1][0]) == w_name and text(cp0[1][2]) in refused
+            if (
+                cp0[0] == f"{w_name}.WriteHeader"
+                and len(cp0[1]) == 1
+                and text(cp0[1][0]) in refused
+            ):
+                if len(steps) == 2:
+                    return True
+                return next_name not in _get_node_text(steps[1], src)
+            return False
+
+        # Echo
+        if len(steps) == 1 and steps[0].type == "return_statement":
+            vals = [v for e in steps[0].named_children for v in e.named_children]
+            if len(vals) != 1 or vals[0].type != "call_expression":
+                return False
+            cp = _go_call_parts(vals[0], src)
+            if cp is None or not cp[1]:
+                return False
+            return (
+                cp[0]
+                in (
+                    "echo.NewHTTPError",
+                    f"{c_name}.NoContent",
+                    f"{c_name}.String",
+                    f"{c_name}.JSON",
+                )
+                and text(cp[1][0]) in refused
             )
-            return has_abort and has_status
+        if len(steps) == 2 and text(steps[1]) == "returnnil":
+            cp = _go_call_parts(steps[0], src)
+            return (
+                cp is not None
+                and bool(cp[1])
+                and cp[0] in (f"{c_name}.NoContent", f"{c_name}.String", f"{c_name}.JSON")
+                and text(cp[1][0]) in refused
+            )
         return False
 
-    if fw == "net_http":
-        if text(then[-1]) != "return" or len(then) not in (2, 3):
-            return False
-        cp0 = _go_call_parts(then[0], src)
-        if cp0 is None:
-            return False
-        if len(then) == 2 and cp0[0] == "http.Error" and len(cp0[1]) == 3:
-            return text(cp0[1][0]) == w_name and text(cp0[1][2]) in refused
-        if cp0[0] == f"{w_name}.WriteHeader" and len(cp0[1]) == 1 and text(cp0[1][0]) in refused:
-            if len(then) == 2:
+    def _has_further_refusal(steps: list[Node]) -> bool:
+        if _block_refuses(steps):
+            return True
+        for st in steps:
+            if st.type == "if_statement":
+                if _has_further_refusal(_go_steps(st.child_by_field_name("consequence"))):
+                    return True
+                alt = st.child_by_field_name("alternative")
+                if alt is not None:
+                    alt_steps = [alt] if alt.type == "if_statement" else _go_steps(alt)
+                    if _has_further_refusal(alt_steps):
+                        return True
+            elif st.type in ("expression_switch_statement", "type_switch_statement"):
+                for case in st.named_children:
+                    if case.type == "default_case":
+                        case_steps = [c for c in case.named_children if c.type != "comment"]
+                    elif case.type in ("expression_case", "type_case"):
+                        case_steps = [c for c in case.named_children[1:] if c.type != "comment"]
+                    else:
+                        continue
+                    if _has_further_refusal(case_steps):
+                        return True
+            elif st.type == "block" and _has_further_refusal(_go_steps(st)):
                 return True
-            return next_name not in _get_node_text(then[1], src)
         return False
 
-    # Echo
-    if len(then) == 1 and then[0].type == "return_statement":
-        vals = [v for e in then[0].named_children for v in e.named_children]
-        if len(vals) != 1 or vals[0].type != "call_expression":
+    def _has_call(node: Node | None) -> bool:
+        if node is None:
             return False
-        cp = _go_call_parts(vals[0], src)
-        if cp is None or not cp[1]:
-            return False
-        return (
-            cp[0]
-            in ("echo.NewHTTPError", f"{c_name}.NoContent", f"{c_name}.String", f"{c_name}.JSON")
-            and text(cp[1][0]) in refused
-        )
-    if len(then) == 2 and text(then[1]) == "returnnil":
-        cp = _go_call_parts(then[0], src)
-        return (
-            cp is not None
-            and bool(cp[1])
-            and cp[0] in (f"{c_name}.NoContent", f"{c_name}.String", f"{c_name}.JSON")
-            and text(cp[1][0]) in refused
-        )
-    return False
+        stack = [node]
+        while stack:
+            cur = stack.pop()
+            if cur.type == "call_expression":
+                return True
+            stack.extend(cur.named_children)
+        return False
+
+    def _rest_suspicious(steps: list[Node]) -> bool:
+        stack = list(steps)
+        while stack:
+            cur = stack.pop()
+            if cur.type in ("if_statement", "expression_switch_statement", "type_switch_statement"):
+                return True
+            if cur.type in ("assignment_statement", "short_var_declaration"):
+                lhs = cur.child_by_field_name("left")
+                rhs = cur.child_by_field_name("right")
+                if (
+                    lhs is not None
+                    and any(c.type == "identifier" and c.text == b"_" for c in lhs.named_children)
+                    and _has_call(rhs)
+                ):
+                    return True
+            elif cur.type == "var_spec":
+                name_n = cur.child_by_field_name("name")
+                val_n = cur.child_by_field_name("value")
+                if name_n is not None and name_n.text == b"_" and _has_call(val_n):
+                    return True
+            stack.extend(cur.named_children)
+        return False
+
+    if not _block_refuses(then):
+        return False
+    return _has_further_refusal(rest) or not _rest_suspicious(rest)
 
 
 def _go_runs_always(call: Node) -> bool:
@@ -2560,6 +2638,8 @@ class GoPlugin(LanguagePlugin):
                     recv_struct_fq: str | None = recv_struct_fq,
                     _has_pb: bool = _has_pb,
                     raw_imps: dict[str, str] = raw_imps,
+                    mod: str = mod,
+                    imports: dict[str, str] = imports,
                 ) -> NodeId | None:
                     while n is not None and n.type == "call_expression":
                         fn = n.child_by_field_name("function")
@@ -2574,6 +2654,8 @@ class GoPlugin(LanguagePlugin):
                             "BindFunc",
                             "Bind",
                         ):
+                            return None
+                        if callee(n, src, mod, imports, ltypes) in fn_fqs:
                             return None
                         n = fn.child_by_field_name("operand")
                     if n is None or n.type not in ("identifier", "selector_expression"):
@@ -2597,13 +2679,21 @@ class GoPlugin(LanguagePlugin):
                         return nid
                     return (rel_path, fq, text(n, src))  # a package variable
 
-                def group_prefix(n: Node | None, src: bytes = src) -> tuple[str, bool]:
+                def group_prefix(
+                    n: Node | None,
+                    src: bytes = src,
+                    mod: str = mod,
+                    imports: dict[str, str] = imports,
+                    ltypes: dict[str, str] = ltypes,
+                ) -> tuple[str, bool]:
                     parts: list[tuple[str, bool]] = []
                     cur = n
                     while cur is not None and cur.type == "call_expression":
                         fn = cur.child_by_field_name("function")
                         fld = fn.child_by_field_name("field") if fn is not None else None
                         mname = text(fld, src) if fld is not None else ""
+                        if callee(cur, src, mod, imports, ltypes) in fn_fqs:
+                            return "", True
                         if mname in ("Group", "PathPrefix"):
                             ca = _arg_nodes(cur.child_by_field_name("arguments"))
                             if ca:
@@ -2635,6 +2725,8 @@ class GoPlugin(LanguagePlugin):
                         fn = cur.child_by_field_name("function")
                         fld = fn.child_by_field_name("field") if fn is not None else None
                         mname = text(fld, src) if fld is not None else ""
+                        if callee(cur, src, mod, imports, ltypes) in fn_fqs:
+                            return []
                         ca = _arg_nodes(cur.child_by_field_name("arguments"))
                         mw_nodes: list[Node] = []
                         if mname in ("Use", "With", "BindFunc", "Bind"):
@@ -3686,8 +3778,16 @@ class GoPlugin(LanguagePlugin):
             fn = node.child_by_field_name("function")
             if fn is None or fn.type != "selector_expression":
                 return None
+            operand = fn.child_by_field_name("operand")
+            if operand is not None and operand.type != "call_expression":
+                fn_txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
+                fq, _ = resolve_callee(
+                    fn_txt, local_types or {}, recv_struct_fq, allow_known_names=False
+                )
+                if fq in known_fqnames and fq not in non_callable_fqnames:
+                    return None
             base = resolve_chain(
-                fn.child_by_field_name("operand"),
+                operand,
                 routers,
                 auth,
                 local_types,
@@ -4690,15 +4790,15 @@ class GoPlugin(LanguagePlugin):
             )
         ):
             kind = "net_http"
-        elif (fw == "gin" or (not fw and has_gin)) and (
+        elif (fw == "gin" or (not fw and has_gin and recv not in raw_imports_by_local)) and (
             method_name in _GIN_VERBS or method_name in ("Any", "Handle", "Match", "StaticFS")
         ):
             kind = "gin"
-        elif (fw == "echo" or (not fw and has_echo)) and (
+        elif (fw == "echo" or (not fw and has_echo and recv not in raw_imports_by_local)) and (
             method_name in _GIN_VERBS or method_name in ("Any", "Add")
         ):
             kind = "echo"
-        elif (fw == "chi" or (not fw and has_chi)) and (
+        elif (fw == "chi" or (not fw and has_chi and recv not in raw_imports_by_local)) and (
             method_name in _CHI_VERBS or method_name in ("Method", "MethodFunc")
         ):
             kind = "chi"
