@@ -21,7 +21,7 @@ from arch_indexer.core.auth_status import (
     parse_auth_symbols,
 )
 from arch_indexer.core.config import DEFAULT_CHUNK_FILES
-from arch_indexer.core.source_scope import is_test_path
+from arch_indexer.core.source_scope import find_csharp_test_project_dirs, is_test_path
 from arch_indexer.core.toolchain import EXCLUDED_DIR_NAMES, get_repo_files
 from arch_indexer.facts.columns import LineColumns
 from arch_indexer.facts.definitions import definition_extras
@@ -475,6 +475,7 @@ class CSharpPlugin(LanguagePlugin):
         self, unit: IndexUnit
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         repo_root = unit.root_dir.resolve()
+        csharp_test_dirs = find_csharp_test_project_dirs(repo_root)
         root_ns = str(unit.metadata.get("root_namespace") or "")
         file_records: list[dict[str, Any]] = []
         symbol_records: list[dict[str, Any]] = []
@@ -496,7 +497,7 @@ class CSharpPlugin(LanguagePlugin):
                     "tier": IndexingTier.TIER2.value,
                     "fallback_reason": "tool_unavailable",
                     "ecosystem": ecosystem_for_language("csharp"),
-                    "is_test": is_test_path(rel_path),
+                    "is_test": is_test_path(rel_path, csharp_test_dirs=csharp_test_dirs),
                 }
             )
             for tnode, tfq, tname, _ns in _walk_types(tree.root_node, src):
@@ -934,6 +935,7 @@ class CSharpPlugin(LanguagePlugin):
                 self._resolve_base(raw_t, m_ns, m_imp, m_ali, known_fqs, type_by_name),
             )
 
+        csharp_test_dirs = find_csharp_test_project_dirs(repo_root)
         global_prefixes, group_convs = _collect_global_route_conventions(
             self,
             [*parsed_files, *sibling_parsed],
@@ -942,6 +944,7 @@ class CSharpPlugin(LanguagePlugin):
             type_by_name,
             str(unit.metadata.get("root_namespace") or ""),
             include_tests=include_tests,
+            csharp_test_dirs=csharp_test_dirs,
         )
 
         known_type_fqs: set[str] = set(type_kinds)
@@ -988,7 +991,9 @@ class CSharpPlugin(LanguagePlugin):
 
         for rel_path, src, root_node, imported_ns, aliases in parsed_files:
             cols = LineColumns(src)
-            is_test = not include_tests and is_test_path(rel_path)
+            is_test = not include_tests and is_test_path(
+                rel_path, csharp_test_dirs=csharp_test_dirs
+            )
             for tnode, child_fq, tname, current_ns in _walk_types(root_node, src):
                 self._extract_type_calls(
                     tnode,
@@ -1158,12 +1163,12 @@ class CSharpPlugin(LanguagePlugin):
             [
                 (rel_path, src, root_node)
                 for rel_path, src, root_node, *_ in [*parsed_files, *sibling_parsed]
-                if not is_test_path(rel_path)
+                if not is_test_path(rel_path, csharp_test_dirs=csharp_test_dirs)
             ],
         )
         method_nodes_by_fq: dict[str, tuple[Node, bytes]] = {}
         for rel_path, src, root_node, *_ in [*parsed_files, *sibling_parsed]:
-            if is_test_path(rel_path):
+            if is_test_path(rel_path, csharp_test_dirs=csharp_test_dirs):
                 continue
             for tnode, tfq, _tname, _ns in _walk_types(root_node, src):
                 tbody = tnode.child_by_field_name("body")
@@ -3463,12 +3468,13 @@ def _collect_global_route_conventions(
     type_by_name: dict[str, list[str]],
     root_ns: str,
     include_tests: bool = False,
+    csharp_test_dirs: frozenset[str] | None = None,
 ) -> tuple[list[str], dict[str, tuple[str, bool]]]:
     """Discover IApplicationModelConvention prefixes and IEndpointGroup MapGroup templates."""
     conv_defaults: dict[str, str] = {}
     conv_simple: dict[str, str] = {}
     for rel_path, src, root_node, _imp, _ali in parsed_files:
-        if not include_tests and is_test_path(rel_path):
+        if not include_tests and is_test_path(rel_path, csharp_test_dirs=csharp_test_dirs):
             continue
         for tnode, child_fq, tname, _ns in _walk_types(root_node, src):
             if tnode.type != "class_declaration" or not any(
@@ -3494,7 +3500,7 @@ def _collect_global_route_conventions(
     global_prefixes: list[str] = []
     group_convs: dict[str, tuple[str, bool]] = {}
     for rel_path, src, root_node, imported_ns, aliases in parsed_files:
-        if not include_tests and is_test_path(rel_path):
+        if not include_tests and is_test_path(rel_path, csharp_test_dirs=csharp_test_dirs):
             continue
         primary_ns = _primary_namespace(root_node, src, root_ns)
         for n in _iter_nodes(root_node):

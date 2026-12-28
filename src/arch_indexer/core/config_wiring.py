@@ -52,6 +52,137 @@ _PY_AS_PAIR_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s+as\s+([A-Za-z_][A-Za-
 _GENERIC_PY_ATTR_NAMES = frozenset(
     {"url", "base_url", "host", "uri", "endpoint", "addr", "address"}
 )
+_NON_HOST_URL_HOSTS = frozenset(
+    {
+        "schemas.openid.net",
+        "schemas.xmlsoap.org",
+        "schemas.microsoft.com",
+        "www.w3.org",
+        "w3.org",
+        "xmlns.com",
+        "purl.org",
+        "ns.adobe.com",
+        "xmlns.jcp.org",
+        "java.sun.com",
+        "maven.apache.org",
+    }
+)
+_LICENSE_HOSTS = frozenset(
+    {
+        "opensource.org",
+        "spdx.org",
+        "creativecommons.org",
+        "choosealicense.com",
+        "unlicense.org",
+    }
+)
+_LICENSE_ORG_HOSTS = frozenset(
+    {"www.gnu.org", "gnu.org", "www.apache.org", "apache.org", "www.mozilla.org", "mozilla.org"}
+)
+_DOC_HOSTS = frozenset(
+    {
+        "docs.rs",
+        "pkg.go.dev",
+        "readthedocs.io",
+        "readthedocs.org",
+        "developer.mozilla.org",
+        "learn.microsoft.com",
+        "docs.microsoft.com",
+        "docs.oracle.com",
+        "docs.python.org",
+        "en.wikipedia.org",
+        "wikipedia.org",
+    }
+)
+_NON_HOST_IDENT_RE = re.compile(
+    r"(?:^|_)(?:user_?agent|ua|referer|referrer|xmlns|xml_?ns|namespace|schema|claims?|"
+    r"licen[cs]e|spdx|docs?_?url|documentation(?:_?url)?|help_?url|wiki_?url|homepage(?:_?url)?|"
+    r"readme(?:_?url)?|manual_?url|guide_?url|issue_?url|bug_?url)(?:$|_)|"
+    r"(?:UserAgent|Namespace|Schema|Claims?|Licen[cs]e|Docs?Url|DocumentationUrl|HelpUrl|"
+    r"HomepageUrl)$",
+    re.IGNORECASE,
+)
+_BASE_ADDRESS_IDENT_RE = re.compile(
+    r"(?:^|_)(?:base_?(?:url|uri|addr(?:ess)?|path)|(?:api|server|service|client|endpoint)_?"
+    r"(?:url|uri|host|addr(?:ess)?)|url|uri|endpoint|host|addr(?:ess)?)(?:$|_)|"
+    r"(?:BaseUrl|BaseUri|BaseAddress|ApiUrl|ServerUrl|ServiceUrl|Endpoint)$",
+    re.IGNORECASE,
+)
+_HEADER_CALL_NAMES = frozenset(
+    {
+        "header",
+        "setheader",
+        "addheader",
+        "withheader",
+        "defaultheader",
+        "setdefaultheader",
+        "setrequestproperty",
+        "addrequestproperty",
+        "addrequestheader",
+        "withuseragent",
+        "useragent",
+    }
+)
+_USER_AGENT_PREFIXES = ("mozilla/", "dalvik/", "curl/")
+_HEADER_KEY_NAMES = frozenset(
+    {
+        "user-agent",
+        "referer",
+        "referrer",
+        "origin",
+        "accept",
+        "content-type",
+        "authorization",
+    }
+)
+
+
+def is_user_agent_url_literal(full_literal: str) -> bool:
+    """Return True when ``full_literal`` is a User-Agent string containing a URL."""
+    lit_l = full_literal.strip().strip("\"'`").lower().lstrip()
+    return "(+http://" in lit_l or "(+https://" in lit_l or lit_l.startswith(_USER_AGENT_PREFIXES)
+
+
+def is_non_host_url_literal(url: str, *, full_literal: str = "", ident: str = "") -> bool:
+    """Return True when a URL string literal is a header, namespace, licence, or doc link."""
+    if is_user_agent_url_literal(full_literal):
+        return True
+    if ident and _NON_HOST_IDENT_RE.search(ident):
+        return True
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    path_l = (parsed.path or "").lower()
+    if host in _NON_HOST_URL_HOSTS:
+        return True
+    if "/ws/2005/05/identity/" in path_l or "/xmlschema" in path_l or "/xmlns/" in path_l:
+        return True
+    if host in _LICENSE_HOSTS or (host in _LICENSE_ORG_HOSTS and "/license" in path_l):
+        return True
+    return host in _DOC_HOSTS
+
+
+def is_base_address_ident(ident: str) -> bool:
+    """Return True when ``ident`` names a base-address or endpoint setting."""
+    if not ident or _NON_HOST_IDENT_RE.search(ident):
+        return False
+    return bool(_BASE_ADDRESS_IDENT_RE.search(ident))
+
+
+def is_header_setting_call(name_text: str, receiver_text: str = "", first_arg: str = "") -> bool:
+    """Return True when a call sets an HTTP header rather than an outbound URL."""
+    leaf = name_text.rsplit(".", 1)[-1].lower()
+    if leaf in _HEADER_CALL_NAMES:
+        return True
+    if leaf in {"put", "set", "add"}:
+        effective_receiver = receiver_text or (
+            name_text.rsplit(".", 1)[0] if "." in name_text else ""
+        )
+        if "header" in effective_receiver.lower():
+            return True
+        arg_key = first_arg.strip().strip("\"'`").lower()
+        if arg_key in _HEADER_KEY_NAMES or arg_key.startswith("x-"):
+            return True
+    return False
 
 
 @dataclass(frozen=True)

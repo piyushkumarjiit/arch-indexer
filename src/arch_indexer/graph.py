@@ -34,7 +34,13 @@ from arch_indexer.core.boundaries import (  # noqa: F401
     _repository_stores,
     collect_call_arg_site_overrides,
 )
-from arch_indexer.core.config_wiring import resolve_config_wired_sinks
+from arch_indexer.core.config_wiring import (
+    is_base_address_ident,
+    is_header_setting_call,
+    is_non_host_url_literal,
+    is_user_agent_url_literal,
+    resolve_config_wired_sinks,
+)
 from arch_indexer.core.dispatch_events import resolve_event_job_and_sidecar_dispatches
 from arch_indexer.core.graph_io import git_head, load_graph  # noqa: F401
 from arch_indexer.core.http_wrappers import (  # noqa: F401
@@ -78,7 +84,7 @@ from arch_indexer.rule_engine import (
     merge_boundary_rules,
     merge_entrypoint_rules,
 )
-from arch_indexer.source_scope import filter_rows, in_scope
+from arch_indexer.source_scope import filter_rows, find_csharp_test_project_dirs, in_scope
 from arch_indexer.store import IndexStore
 from arch_indexer.synthetic import module_boot_edges
 from arch_indexer.toolchain import get_repo_files
@@ -339,9 +345,11 @@ def _is_frontend_api_call(
     return not _is_non_local_http_url(str(ep.get("route_or_trigger") or ""))
 
 
-def _is_non_host_url_call(name_text: str, receiver_text: str = "") -> bool:
+def _is_non_host_url_call(name_text: str, receiver_text: str = "", first_arg: str = "") -> bool:
     """Return True for header setters, string predicates, and logger calls."""
     if receiver_text in ("log", "logger", "LOG") or _LOGGER_CALL_RE.search(name_text):
+        return True
+    if is_header_setting_call(name_text, receiver_text, first_arg):
         return True
     leaf = name_text.rsplit(".", 1)[-1]
     return leaf in _SKIP_URL_CALL_NAMES or leaf.startswith("equals")
@@ -363,6 +371,66 @@ def _python_docstring_lines(source: str) -> set[int]:
             end = node.end_lineno or node.lineno
             lines.update(range(node.lineno, end + 1))
     return lines
+
+
+def _opens_block_comment(line: str) -> bool:
+    """Return True if ``line`` has an unquoted ``/*`` before any ``//`` left unclosed."""
+    quote: str | None = None
+    escaped = False
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ('"', "'", "`"):
+            quote = ch
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n:
+            nxt = line[i + 1]
+            if nxt == "/":
+                return False
+            if nxt == "*":
+                end_pos = line.find("*/", i + 2)
+                if end_pos == -1:
+                    return True
+                i = end_pos + 2
+                continue
+        i += 1
+    return False
+
+
+def _extract_quoted_literal_at(line: str, pos: int) -> str:
+    """Return the enclosing quoted string literal content around ``pos``, or ``""``."""
+    quote: str | None = None
+    str_start: int | None = None
+    escaped = False
+    for idx, ch in enumerate(line):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                if str_start is not None and str_start < pos <= idx:
+                    return line[str_start + 1 : idx]
+                quote = None
+                str_start = None
+            continue
+        if ch in ('"', "'", "`"):
+            quote = ch
+            str_start = idx
+    if quote is not None and str_start is not None and str_start < pos:
+        return line[str_start + 1 :]
+    return ""
 
 
 def _should_skip_url_line(line: str, url_start: int) -> bool:
@@ -411,6 +479,13 @@ def _should_skip_url_line(line: str, url_start: int) -> bool:
 
     if any(c and _is_non_host_url_call(c) for c in call_stack):
         return True
+    if call_stack:
+        inner_call = call_stack[-1]
+        if inner_call and bracket_stack:
+            call_args_prefix = prefix[bracket_stack[-1] + 1 :]
+            first_arg_m = re.match(r"""\s*(["'`][^"'`]+["'`])\s*,""", call_args_prefix)
+            if first_arg_m and is_header_setting_call(inner_call, inner_call, first_arg_m.group(1)):
+                return True
     if quote is None or str_start is None:
         return False
 
@@ -1066,6 +1141,7 @@ def _collect_infra_boundaries(
     include_tests: bool = False,
     scope_options: ScopeOptions | None = None,
     ref_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    csharp_test_dirs: frozenset[str] | None = None,
 ) -> tuple[
     dict[str, dict[str, Any]],
     list[dict[str, Any]],
@@ -1241,7 +1317,14 @@ def _collect_infra_boundaries(
         with contextlib.suppress(Exception):
             candidate_paths.update(get_repo_files(repo, include_tests=include_tests))
     scoped_paths = sorted(
-        p for p in candidate_paths if in_scope(p, include_tests, scope_options=scope_options)
+        p
+        for p in candidate_paths
+        if in_scope(
+            p,
+            include_tests,
+            scope_options=scope_options,
+            csharp_test_dirs=csharp_test_dirs,
+        )
     )
     for eco, raw_coord, rel_path, line in manifest_raw_entries(
         discover_manifests(repo, scoped_paths), include_dev=False
@@ -1371,6 +1454,9 @@ def _collect_infra_boundaries(
             if isinstance(pl, dict) and isinstance(pl.get("value"), str):
                 m = _URL_LITERAL_RE.search(pl["value"])
                 if m:
+                    ident = str(fact.get("name_text") or "").strip()
+                    if is_non_host_url_literal(m.group(0), full_literal=pl["value"], ident=ident):
+                        continue
                     parsed = urlparse(m.group(0))
                     if parsed.hostname:
                         host = parsed.hostname.lower()
@@ -1379,19 +1465,24 @@ def _collect_infra_boundaries(
                         file_host_bindings.setdefault(fp, []).append(
                             (host, m.group(0), line_no, fp)
                         )
-                        ident = str(fact.get("name_text") or "").strip()
                         if ident:
                             file_host_idents.setdefault((fp, line_no, host), set()).add(ident)
         elif fkind == "call":
+            call_args = _json_list(fact.get("args_json"))
+            first_arg_text = str(call_args[0].get("text") or "") if call_args else ""
             if _is_non_host_url_call(
                 str(fact.get("name_text") or ""),
                 str(fact.get("receiver_text") or ""),
+                first_arg_text,
             ):
                 continue
-            for arg in _json_list(fact.get("args_json")):
+            for arg in call_args:
                 if arg.get("kind") == "literal":
-                    m = _URL_LITERAL_RE.search(str(arg.get("text") or ""))
+                    arg_text = str(arg.get("text") or "")
+                    m = _URL_LITERAL_RE.search(arg_text)
                     if m:
+                        if is_user_agent_url_literal(arg_text):
+                            continue
                         parsed = urlparse(m.group(0))
                         if parsed.hostname:
                             enc = _enclosing_symbol(
@@ -1422,7 +1513,18 @@ def _collect_infra_boundaries(
 
         cfg_prefixes: list[str] = []
         py_docstring_lines = _python_docstring_lines(text) if rel.endswith(".py") else set()
+        in_block_comment = False
+        is_c_comment_lang = not rel.endswith(".py")
         for idx, line in enumerate(lines, start=1):
+            if is_c_comment_lang:
+                if in_block_comment:
+                    end_pos = line.find("*/")
+                    if end_pos == -1:
+                        continue
+                    in_block_comment = False
+                    line = line[end_pos + 2 :]
+                if _opens_block_comment(line):
+                    in_block_comment = True
             if idx in py_docstring_lines:
                 continue
             pm = _CFG_PROPS_PREFIX_RE.search(line)
@@ -1461,11 +1563,23 @@ def _collect_infra_boundaries(
                 for um in _URL_LITERAL_RE.finditer(line):
                     if _should_skip_url_line(line, um.start()):
                         continue
+                    full_lit = _extract_quoted_literal_at(line, um.start())
+                    ident = _extract_env_lhs_ident(line, um.start(), rel)
+                    if ident is not None and is_non_host_url_literal(
+                        um.group(0), full_literal=full_lit, ident=ident
+                    ):
+                        continue
+                    if is_user_agent_url_literal(full_lit or line):
+                        continue
                     parsed = urlparse(um.group(0))
                     if parsed.hostname:
                         host_l = parsed.hostname.lower()
                         enc = _enclosing_symbol(symbols_by_file, rel, idx)
-                        if enc and enc.get("kind") != "class":
+                        if (
+                            enc
+                            and enc.get("kind") != "class"
+                            and (ident is None or is_base_address_ident(ident))
+                        ):
                             symbol_host_bindings.setdefault(enc["fqname"], []).append(
                                 (host_l, {"path": rel, "line": idx})
                             )
@@ -1473,7 +1587,6 @@ def _collect_infra_boundaries(
                             file_host_bindings.setdefault(rel, []).append(
                                 (host_l, um.group(0), idx, rel)
                             )
-                            ident = _extract_env_lhs_ident(line, um.start(), rel)
                             if not ident:
                                 depth = 0
                                 for back in range(idx - 2, max(-1, idx - 12), -1):
@@ -1570,12 +1683,16 @@ def _collect_infra_boundaries(
         return bool(idents & tokens)
 
     def _hit_eligible(source_fq: str, fp: str, hit: tuple[str, str, int, str]) -> bool:
+        host, key_or_lit, line_no, _ = hit
         if _is_single_client_file(fp):
-            return True
-        _host, _key_or_lit, line_no, _ = hit
+            if "://" not in key_or_lit:
+                return True
+            idents = file_host_idents.get((fp, line_no, host), ())
+            if any(is_base_address_ident(i) for i in idents):
+                return True
         sym = symbols_by_fqname.get(source_fq)
         s_start, s_end = (sym.get("start_line"), sym.get("end_line")) if sym else (None, None)
-        if s_start and s_end and s_start <= line_no <= s_end:
+        if s_start and s_end and s_start <= line_no <= s_end and "://" not in key_or_lit:
             return True
         for c in _top_classes(fp):
             if c["start_line"] <= line_no <= c["end_line"]:
@@ -2190,7 +2307,14 @@ def build_graph(
             store,
             "SELECT path, language, module, tier, line_count, unit_id FROM files ORDER BY path",
         )
-    file_rows = filter_rows(all_file_rows, include_tests, key="path", scope_options=scope_options)
+    csharp_test_dirs = frozenset() if include_tests else find_csharp_test_project_dirs(repo)
+    file_rows = filter_rows(
+        all_file_rows,
+        include_tests,
+        key="path",
+        scope_options=scope_options,
+        csharp_test_dirs=csharp_test_dirs,
+    )
     eco_by_file = {
         row["path"]: row.get("ecosystem") or ecosystem_for_language(row.get("language"))
         for row in all_file_rows
@@ -2214,6 +2338,7 @@ def build_graph(
         ),
         include_tests,
         scope_options=scope_options,
+        csharp_test_dirs=csharp_test_dirs,
     )
     synthetic_rows = filter_rows(
         _row_dicts(
@@ -2223,6 +2348,7 @@ def build_graph(
         ),
         include_tests,
         scope_options=scope_options,
+        csharp_test_dirs=csharp_test_dirs,
     )
     symbol_relations = filter_rows(
         _row_dicts(
@@ -2232,6 +2358,7 @@ def build_graph(
         ),
         include_tests,
         scope_options=scope_options,
+        csharp_test_dirs=csharp_test_dirs,
     )
 
     all_fact_rows = filter_rows(
@@ -2243,6 +2370,7 @@ def build_graph(
         ),
         include_tests,
         scope_options=scope_options,
+        csharp_test_dirs=csharp_test_dirs,
     )
 
     reference_rows = filter_rows(
@@ -2253,6 +2381,7 @@ def build_graph(
         ),
         include_tests,
         scope_options=scope_options,
+        csharp_test_dirs=csharp_test_dirs,
     )
 
     symbols_by_fqname = {row["fqname"]: row for row in symbol_rows}
@@ -2269,6 +2398,7 @@ def build_graph(
         ),
         include_tests,
         scope_options=scope_options,
+        csharp_test_dirs=csharp_test_dirs,
     )
 
     # Evaluate TOML entrypoint rules cleanly even when callers populate store directly in tests.
@@ -2347,6 +2477,7 @@ def build_graph(
         ),
         include_tests,
         scope_options=scope_options,
+        csharp_test_dirs=csharp_test_dirs,
     )
     unresolved_rows = filter_rows(
         _row_dicts(
@@ -2356,6 +2487,7 @@ def build_graph(
         ),
         include_tests,
         scope_options=scope_options,
+        csharp_test_dirs=csharp_test_dirs,
     )
     module_dependencies = _module_dependencies(
         ref_rows, unresolved_rows, file_rows, module_by_file, symbols_by_fqname
@@ -2370,6 +2502,7 @@ def build_graph(
         ),
         include_tests,
         scope_options=scope_options,
+        csharp_test_dirs=csharp_test_dirs,
     )
 
     wrapper_analysis = _analyze_http_wrappers(
@@ -2481,6 +2614,7 @@ def build_graph(
             include_tests=include_tests,
             scope_options=scope_options,
             ref_rows=reference_rows,
+            csharp_test_dirs=csharp_test_dirs,
         )
     )
     config_symbols_by_file = {fp: list(syms) for fp, syms in symbols_by_file.items()}
@@ -3236,6 +3370,7 @@ def export_graph_artifacts(
             for r in all_files
         }
         internal_mods = {r["module"] for r in all_files if r.get("module")}
+        csharp_test_dirs = frozenset() if include_tests else find_csharp_test_project_dirs(repo)
         import_facts = filter_rows(
             _row_dicts(
                 store,
@@ -3244,6 +3379,7 @@ def export_graph_artifacts(
             ),
             include_tests,
             scope_options=effective_scope,
+            csharp_test_dirs=csharp_test_dirs,
         )
         unresolved = filter_rows(
             _row_dicts(
@@ -3253,6 +3389,7 @@ def export_graph_artifacts(
             ),
             include_tests,
             scope_options=effective_scope,
+            csharp_test_dirs=csharp_test_dirs,
         )
     else:
         file_eco = {}

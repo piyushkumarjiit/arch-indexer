@@ -568,3 +568,43 @@ def test_is_fixture_path_and_default_exclusion(tmp_path: Path, capsys):
     assert "python:src" in unit_ids
     assert "java:root" not in unit_ids
     assert "go:root" not in unit_ids
+
+
+def test_csharp_test_project_scope_and_prod_test_suffix(tmp_path: Path):
+    # Folder conventions
+    assert is_test_path("MyApp.Tests/HttpClientTests.cs") is True
+    assert is_test_path("MyApp.Test/HttpClientTest.cs") is True
+    assert is_test_path("src/MyApp.UnitTests/BillingHelper.cs") is True
+    assert is_test_path("tests/MyApp.IntegrationTests/ApiTests.cs") is True
+    assert is_test_path("src/MyApp.Api/BillingClient.cs") is False
+
+    # Production file whose name merely ends in Test.cs or Tests.cs outside a test project
+    assert is_test_path("src/MyApp.Api/ABTest.cs") is False
+    assert is_test_path("src/MyApp.Api/SpeedTests.cs") is False
+
+    # .csproj conventions (filename, IsTestProject, Microsoft.NET.Test.Sdk)
+    (tmp_path / "CustomByName").mkdir()
+    (tmp_path / "CustomByName" / "Custom.Tests.csproj").write_text(
+        '<Project Sdk="Microsoft.NET.Sdk"></Project>\n', encoding="utf-8"
+    )
+    (tmp_path / "CustomByFlag").mkdir()
+    (tmp_path / "CustomByFlag" / "Suite.csproj").write_text(
+        "<Project><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "CustomBySdk").mkdir()
+    (tmp_path / "CustomBySdk" / "Spec.csproj").write_text(
+        "<Project><ItemGroup>"
+        '<PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />'
+        "</ItemGroup></Project>\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "ProdProj").mkdir()
+    (tmp_path / "ProdProj" / "ProdProj.csproj").write_text(
+        '<Project Sdk="Microsoft.NET.Sdk"></Project>\n', encoding="utf-8"
+    )
+
+    assert is_test_path("CustomByName/Helper.cs", repo_root=tmp_path) is True
+    assert is_test_path("CustomByFlag/ClientTests.cs", repo_root=tmp_path) is True
+    assert is_test_path("CustomBySdk/ClientTest.cs", repo_root=tmp_path) is True
+    assert is_test_path("ProdProj/ABTest.cs", repo_root=tmp_path) is False

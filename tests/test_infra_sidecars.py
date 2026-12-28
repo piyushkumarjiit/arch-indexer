@@ -728,3 +728,351 @@ def test_python_for_loop_over_url_literals_still_binds_hosts(tmp_path: Path) -> 
     ext_ids = {s["id"] for s in graph["external_sinks"]}
     assert "ext:host:member.example.org" not in ext_ids
     assert ("sym:src.loops.fetch_filtered", "ext:http") in http_pairs
+
+
+def test_non_call_url_strings_ignored_with_real_call_counterparts(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    # 1. Non-call URLs: User-Agent, OIDC claim/namespace, license, docs, multiline block comment
+    parser_java = (
+        "class Parser {\n"
+        '    String UA = "MyApp/1.0 (+https://github.com/org/repo)";\n'
+        '    String CLAIM = "http://schemas.openid.net/ws/2005/05/identity/claims/email";\n'
+        '    String LICENSE = "https://opensource.org/licenses/MIT";\n'
+        '    String DOCS_URL = "https://docs.example.org/guide";\n'
+        "    /*\n"
+        "     * See https://comment.example.org/spec for details\n"
+        "     */\n"
+        "    void run(RestTemplate rt) {\n"
+        '        headers.put("User-Agent", "MyApp/1.0 (+https://ua-call.example.org/bot)");\n'
+        '        rt.getForObject("https://api.ranobedb.org/v1", String.class);\n'
+        "    }\n"
+        "    void runDynamic(RestTemplate rt, String dynamicUrl) {\n"
+        "        rt.getForObject(dynamicUrl, String.class);\n"
+        "    }\n"
+        "}\n"
+    )
+    # 2. Real counterparts: same hosts used in real HTTP calls or base-address settings
+    real_java = (
+        "class RealCalls {\n"
+        '    static final String BASE_URL = "https://docs.example.org/api";\n'
+        "    void callAll(RestTemplate rt) {\n"
+        '        rt.getForObject("https://github.com/org/repo", String.class);\n'
+        '        rt.getForObject("http://schemas.openid.net/metadata", String.class);\n'
+        '        rt.getForObject("https://opensource.org/api/licenses", String.class);\n'
+        '        rt.getForObject(BASE_URL + "/v1", String.class);\n'
+        '        rt.getForObject("https://comment.example.org/spec", String.class);\n'
+        "    }\n"
+        "}\n"
+    )
+    (repo / "src" / "Parser.java").write_text(parser_java, encoding="utf-8")
+    (repo / "src" / "RealCalls.java").write_text(real_java, encoding="utf-8")
+
+    with IndexStore(tmp_path / "s.db") as store:
+        store.insert_files(
+            [
+                {
+                    "path": "src/Parser.java",
+                    "language": "java",
+                    "sha256": "p" * 64,
+                    "line_count": len(parser_java.splitlines()),
+                    "module": "src",
+                    "tier": "tree-sitter",
+                    "ecosystem": "maven",
+                },
+                {
+                    "path": "src/RealCalls.java",
+                    "language": "java",
+                    "sha256": "r" * 64,
+                    "line_count": len(real_java.splitlines()),
+                    "module": "src",
+                    "tier": "tree-sitter",
+                    "ecosystem": "maven",
+                },
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": "Parser",
+                    "name": "Parser",
+                    "kind": "class",
+                    "file_path": "src/Parser.java",
+                    "start_line": 1,
+                    "end_line": 15,
+                    "body_sha256": "pc" * 32,
+                },
+                {
+                    "fqname": "Parser.run",
+                    "name": "run",
+                    "kind": "method",
+                    "file_path": "src/Parser.java",
+                    "start_line": 9,
+                    "end_line": 12,
+                    "body_sha256": "pm" * 32,
+                },
+                {
+                    "fqname": "Parser.runDynamic",
+                    "name": "runDynamic",
+                    "kind": "method",
+                    "file_path": "src/Parser.java",
+                    "start_line": 13,
+                    "end_line": 15,
+                    "body_sha256": "pd" * 32,
+                },
+                {
+                    "fqname": "RealCalls",
+                    "name": "RealCalls",
+                    "kind": "class",
+                    "file_path": "src/RealCalls.java",
+                    "start_line": 1,
+                    "end_line": 10,
+                    "body_sha256": "rc" * 32,
+                },
+                {
+                    "fqname": "RealCalls.callAll",
+                    "name": "callAll",
+                    "kind": "method",
+                    "file_path": "src/RealCalls.java",
+                    "start_line": 3,
+                    "end_line": 9,
+                    "body_sha256": "rm" * 32,
+                },
+            ]
+        )
+        store.insert_facts(
+            [
+                {
+                    "file_path": "src/Parser.java",
+                    "line": 2,
+                    "col": 12,
+                    "kind": "literal_const",
+                    "name_text": "UA",
+                    "args_json": json.dumps({"value": "MyApp/1.0 (+https://github.com/org/repo)"}),
+                },
+                {
+                    "file_path": "src/Parser.java",
+                    "line": 3,
+                    "col": 12,
+                    "kind": "literal_const",
+                    "name_text": "CLAIM",
+                    "args_json": json.dumps(
+                        {"value": "http://schemas.openid.net/ws/2005/05/identity/claims/email"}
+                    ),
+                },
+                {
+                    "file_path": "src/Parser.java",
+                    "line": 4,
+                    "col": 12,
+                    "kind": "literal_const",
+                    "name_text": "LICENSE",
+                    "args_json": json.dumps({"value": "https://opensource.org/licenses/MIT"}),
+                },
+                {
+                    "file_path": "src/Parser.java",
+                    "line": 5,
+                    "col": 12,
+                    "kind": "literal_const",
+                    "name_text": "DOCS_URL",
+                    "args_json": json.dumps({"value": "https://docs.example.org/guide"}),
+                },
+                {
+                    "file_path": "src/RealCalls.java",
+                    "line": 2,
+                    "col": 25,
+                    "kind": "literal_const",
+                    "name_text": "BASE_URL",
+                    "args_json": json.dumps({"value": "https://docs.example.org/api"}),
+                },
+            ]
+        )
+        store.insert_unresolved_refs(
+            [
+                {
+                    "file_path": "src/Parser.java",
+                    "line": 11,
+                    "raw_symbol": "org.springframework.web.client.RestTemplate.getForObject",
+                    "language": "java",
+                    "ref_kind": "call",
+                },
+                {
+                    "file_path": "src/Parser.java",
+                    "line": 14,
+                    "raw_symbol": "org.springframework.web.client.RestTemplate.getForObject",
+                    "language": "java",
+                    "ref_kind": "call",
+                },
+                *[
+                    {
+                        "file_path": "src/RealCalls.java",
+                        "line": ln,
+                        "raw_symbol": "org.springframework.web.client.RestTemplate.getForObject",
+                        "language": "java",
+                        "ref_kind": "call",
+                    }
+                    for ln in (4, 5, 6, 7, 8)
+                ],
+            ]
+        )
+        graph = build_graph(store, repo)
+
+    http_pairs = {(e["source"], e["target"]) for e in graph["edges"] if e["kind"] == "http_request"}
+    # Parser.run must ONLY call api.ranobedb.org, and Parser.runDynamic must remain unresolved
+    # ext:http — never github.com, schemas.openid.net, opensource.org, docs.example.org,
+    # or ua-call.example.org.
+    parser_targets = {t for s, t in http_pairs if s == "sym:Parser.run"}
+    assert parser_targets == {"ext:host:api.ranobedb.org"}
+    dynamic_targets = {t for s, t in http_pairs if s == "sym:Parser.runDynamic"}
+    assert dynamic_targets == {"ext:http"}
+
+    # RealCalls.callAll must report all 5 real call/base-address hosts
+    real_targets = {t for s, t in http_pairs if s == "sym:RealCalls.callAll"}
+    assert real_targets == {
+        "ext:host:github.com",
+        "ext:host:schemas.openid.net",
+        "ext:host:opensource.org",
+        "ext:host:docs.example.org",
+        "ext:host:comment.example.org",
+    }
+
+
+def test_review_regressions_comment_ua_and_header_calls(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    svc_java = (
+        "class Svc {\n"
+        '    String AGENT_URL = "Mozilla/5.0 (compatible; https://bot-const.example.org)";\n'
+        "    // Match routes like /api/*\n"
+        "    void call(RestTemplate rt, HttpClient client) {\n"
+        "        /*\n"
+        "         * https://before-close.example.org */ "
+        'rt.getForObject("https://after-close.example.org/api", String.class);\n'
+        '        headers.put(HttpHeaders.USER_AGENT, "https://header-const.example.org");\n'
+        '        request.Headers.Add(HeaderNames.UserAgent, "https://csharp-header.example.org");\n'
+        '        client.AddHeader("X-Custom", "https://pascal-header.example.org");\n'
+        '        rt.getForObject("Mozilla/5.0 (compatible; https://bot-call.example.org)", '
+        "String.class);\n"
+        '        rt.getForObject("https://after-slash-star.example.org/v1", String.class);\n'
+        "        rt.getForObject(AGENT_URL, String.class);\n"
+        "    }\n"
+        "}\n"
+    )
+    (repo / "src" / "Svc.java").write_text(svc_java, encoding="utf-8")
+
+    with IndexStore(tmp_path / "s.db") as store:
+        store.insert_files(
+            [
+                {
+                    "path": "src/Svc.java",
+                    "language": "java",
+                    "sha256": "s" * 64,
+                    "line_count": len(svc_java.splitlines()),
+                    "module": "src",
+                    "tier": "tree-sitter",
+                    "ecosystem": "maven",
+                },
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": "Svc",
+                    "name": "Svc",
+                    "kind": "class",
+                    "file_path": "src/Svc.java",
+                    "start_line": 1,
+                    "end_line": 14,
+                    "body_sha256": "sc" * 32,
+                },
+                {
+                    "fqname": "Svc.call",
+                    "name": "call",
+                    "kind": "method",
+                    "file_path": "src/Svc.java",
+                    "start_line": 4,
+                    "end_line": 13,
+                    "body_sha256": "sm" * 32,
+                },
+            ]
+        )
+        store.insert_facts(
+            [
+                {
+                    "file_path": "src/Svc.java",
+                    "line": 2,
+                    "col": 12,
+                    "kind": "literal_const",
+                    "name_text": "AGENT_URL",
+                    "args_json": json.dumps(
+                        {"value": "Mozilla/5.0 (compatible; https://bot-const.example.org)"}
+                    ),
+                },
+                {
+                    "file_path": "src/Svc.java",
+                    "line": 10,
+                    "col": 9,
+                    "kind": "call",
+                    "name_text": "rt.getForObject",
+                    "receiver_text": "rt",
+                    "args_json": json.dumps(
+                        [
+                            {
+                                "kind": "literal",
+                                "text": '"Mozilla/5.0 (compatible; https://bot-call.example.org)"',
+                            }
+                        ]
+                    ),
+                },
+            ]
+        )
+        store.insert_unresolved_refs(
+            [
+                {
+                    "file_path": "src/Svc.java",
+                    "line": ln,
+                    "raw_symbol": "org.springframework.web.client.RestTemplate.getForObject",
+                    "language": "java",
+                    "ref_kind": "call",
+                }
+                for ln in (6, 10, 11, 12)
+            ]
+        )
+        graph = build_graph(store, repo)
+
+    http_targets = {
+        e["target"]
+        for e in graph["edges"]
+        if e["kind"] == "http_request" and e["source"] == "sym:Svc.call"
+    }
+    assert http_targets == {
+        "ext:host:after-slash-star.example.org",
+        "ext:host:after-close.example.org",
+    }
+    all_targets = {e["target"] for e in graph["edges"] if e["kind"] == "http_request"}
+    for forbidden in (
+        "ext:host:before-close.example.org",
+        "ext:host:bot-const.example.org",
+        "ext:host:bot-call.example.org",
+        "ext:host:header-const.example.org",
+        "ext:host:csharp-header.example.org",
+        "ext:host:pascal-header.example.org",
+    ):
+        assert forbidden not in all_targets
+
+
+def test_backtick_glob_does_not_open_block_comment(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "package.json").write_text('{"name": "bt-test"}\n', encoding="utf-8")
+    (repo / "tsconfig.json").write_text("{}\n", encoding="utf-8")
+    (repo / "src" / "client.ts").write_text(
+        "export function fetchAfterBacktick() {\n"
+        "    const glob = `/api/*`;\n"
+        '    return fetch("https://after-backtick.example.org/v1");\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    assert main(["index", str(repo)]) in (0, 2)
+    graph = json.loads((repo / "docs" / "graph.json").read_text(encoding="utf-8"))
+    http_targets = {e["target"] for e in graph["edges"] if e["kind"] == "http_request"}
+    assert "ext:host:after-backtick.example.org" in http_targets
