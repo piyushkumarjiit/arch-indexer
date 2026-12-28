@@ -4485,9 +4485,7 @@ class PythonPlugin(LanguagePlugin):
                         resolver.cache[m_name] = _gather_module_facts(
                             root_node, src_bytes, m_name, importable, is_package, project
                         )
-                self._scan_router_mounts(
-                    root_node, src_bytes, rel_path, m_name, resolver
-                )
+                self._scan_router_mounts(root_node, src_bytes, rel_path, m_name, resolver)
 
             self._mount_cache[key] = {
                 target: list(entries) for target, entries in resolver.mounts.items()
@@ -5059,6 +5057,7 @@ class PythonPlugin(LanguagePlugin):
         used to resolve a router's effective routes and auth; the two call sites pass
         exactly one of them.
         """
+
         def _func_scope() -> str | None:
             idx = (
                 tree_index

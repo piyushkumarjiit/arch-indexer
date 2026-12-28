@@ -512,15 +512,15 @@ top_call()
         src_bytes,
         "python",
         [
-            (2, 7),   # os in `import os`
-            (5, 1),   # dec_mod
+            (2, 7),  # os in `import os`
+            (5, 1),  # dec_mod
             (6, 13),  # Helper in `x: Helper`
             (9, 19),  # Helper in `class InnerCls(Helper)`
-            (12, 24), # call in `self.call()`
-            (17, 25), # deep in `x.deep()`
-            (24, 11), # os in `os.getcwd()`
+            (12, 24),  # call in `self.call()`
+            (17, 25),  # deep in `x.deep()`
+            (24, 11),  # os in `os.getcwd()`
             (26, 0),  # top_lambda
-            (26, 25), # attr in `z.attr`
+            (26, 25),  # attr in `z.attr`
             (27, 0),  # top_call
         ],
     )

@@ -736,10 +736,7 @@ class _Extractor:
         """Names of the enclosing classes/functions, the class fqname and function node."""
         chain: list[tuple[str, str, Node]] = []
         nearest = self._nearest_scope
-        if nearest is not None and node.id in nearest:
-            current = nearest[node.id]
-        else:
-            current = node.parent
+        current = nearest[node.id] if nearest is not None and node.id in nearest else node.parent
         while current is not None:
             kind = self._scope_kind(current)
             if kind is not None:
