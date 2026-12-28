@@ -206,7 +206,7 @@ def test_nestjs_throttler_swagger_custom_decorator_base_class_and_global_guard(
     assert by_route["/cats/custom-dec"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
     assert by_route["/cats/passport-protected"]["login_status"] == AUTH_STATUS_PROTECTED
     assert by_route["/cats/public-plain"]["login_status"] == AUTH_STATUS_PUBLIC
-    assert by_route["/dogs/inherited"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert by_route["/dogs/inherited"]["login_status"] == AUTH_STATUS_PROTECTED
     assert by_route["/dogs/explicit-protected"]["login_status"] == AUTH_STATUS_PROTECTED
 
 

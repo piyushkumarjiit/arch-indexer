@@ -636,6 +636,8 @@ class TypeScriptReader:
                     raise _Exit("unresolved", UNDEF)
                 self.code = v.data
             elif base.kind in {"req", "res"}:
+                if self.ctx.framework.nest_guard and len(self.stack) > 1:
+                    raise _Exit("unresolved", UNDEF)
                 norm = key.lower() if base.data == "headers" else key
                 self.env.maps[-1][f"{base.kind}:{base.data}.{norm}"] = v
             elif base.kind == "obj":
@@ -819,6 +821,13 @@ class TypeScriptReader:
                 if taken is not (op == "&&"):
                     return Val("truthy" if taken else "falsy") if a.kind in _UNKNOWN_TRUTH else a
             b = self.ev(_f(n, "right"))
+            if (
+                a.kind == "id"
+                and (r := _f(n, "right")) is not None
+                and r.type == "array"
+                and not _kids(r)
+            ):
+                return Val("id", ("held", 0))
             empty = b.kind == "lit" and b.data in (None, (), "")
             return Val("id", ("lit", b.data)) if a.kind == "id" and empty else b
         b = self.ev(_f(n, "right"))
@@ -872,6 +881,15 @@ class TypeScriptReader:
             return next((a for a in given if a.kind == "fn"), Val("promise", (True, found)))
         if plain and root not in _NAMES:
             target = self.ctx.resolve_name(name, self.fp)
+        elif (
+            self.ctx.framework.nest_guard
+            and root == "this"
+            and prop
+            and "." not in prop
+            and self.stack
+            and (cls := self.stack[-1][1].partition(".")[0])
+        ):
+            target = self.ctx.resolve_name(f"{cls}.{prop}", self.fp)
         if target:
             if target.file_path:
                 self.ctx.files_read.append(target.file_path)
@@ -1071,6 +1089,8 @@ class TypeScriptReader:
         if key not in self.results:
             self.results[key] = self.explore(fn, args)
         if (found := self.results[key]) is None:
+            if self.ctx.framework.nest_guard:
+                raise _Exit("unresolved", UNDEF)
             return self.invoke(fn, args)
         for i, (how, val, seen) in enumerate(found):
             last = i == len(found) - 1
