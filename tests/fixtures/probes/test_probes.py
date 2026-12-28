@@ -36,9 +36,6 @@ LOGIN_XFAILS: dict[str, str] = {
     "next-1-verifySession-null": (
         "Next.js DAL verifySession returning null not recognized (status=not_determined)"
     ),
-    "next-7-supabase-getUser": (
-        "Next.js Supabase createClient().auth.getUser() not recognized (status=not_determined)"
-    ),
     "next-10-clerk-middleware": (
         "Next.js clerkMiddleware + createRouteMatcher not propagated to route"
     ),
@@ -57,11 +54,7 @@ LOGIN_XFAILS: dict[str, str] = {
 
 NEXT2_XFAILS: dict[str, str] = {
     "a-throw-try": "Next.js try/catch throw Error('Unauthorized') reads not_determined",
-    "s-user": "Next.js Supabase getUser() (!user) reads not_determined",
-    "s-error-or": "Next.js Supabase getUser() (error || !user) reads not_determined",
-    "s-data-user": "Next.js Supabase getUser() (error || !data?.user) reads not_determined",
     "c-jwt-cookie": "Next.js cookies().get() + jwtVerify() reads not_determined",
-    "i-iron": "Next.js getIronSession() check reads not_determined",
     "m-chain-map": "Next.js NextAuth middleware wrapper not propagated to route",
 }
 

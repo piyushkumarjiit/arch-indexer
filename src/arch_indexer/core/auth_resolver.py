@@ -109,7 +109,9 @@ SESSION_CALLS: dict[str, tuple[str, ...]] = {
     "next-auth/jwt.getToken": (),
     "@clerk/nextjs/server.currentUser": (),
     "@clerk/nextjs/server.auth": ("userId", "sessionId", "orgId"),
+    "@hono/clerk-auth.getAuth": ("userId", "sessionId", "orgId"),
 }
+SYNC_SESSION_CALLS = {"@hono/clerk-auth.getAuth"}
 # Library factories, and the member of their result that looks up the session.
 SESSION_FACTORIES = {
     "next-auth.default": "auth",
@@ -130,13 +132,32 @@ NEXT_EXITS = {
 # Library wrappers that return the function they are given.
 SAME_FUNCTION = {"react.cache", "hono/factory.createMiddleware", "express-async-handler.default"}
 
-NON_LOGIN_LIBRARIES |= {"@hono/sentry", "@hono/otel", "@hono/zod-validator", "hono-rate-limiter"}
+NON_LOGIN_LIBRARIES |= {
+    "@hono/clerk-auth",
+    "@hono/sentry",
+    "@hono/otel",
+    "@hono/zod-validator",
+    "hono-rate-limiter",
+}
 NON_LOGIN_LIBRARIES |= {
     f"hono/{m}"
     for m in ("cors", "logger", "secure-headers", "pretty-json", "timing", "request-id", "etag")
     + ("compress", "body-limit", "csrf", "cache", "timeout", "context-storage", "powered-by")
 }
 _CONTEXT_IDENTITY = {"user", "userId", "auth", "session", "currentUser", "account", "jwtPayload"}
+_SESSION_IDENTITY = {
+    "user",
+    "userId",
+    "user_id",
+    "auth",
+    "isLoggedIn",
+    "loggedIn",
+    "isAuthenticated",
+    "authenticated",
+    "currentUser",
+    "account",
+    "principal",
+}
 _ANSWERS = {"json", "text", "html", "body", "newResponse", "notFound", "redirect"}
 
 
@@ -228,6 +249,7 @@ SENT = Val("unknown", "sent")
 UNREAD = Val("unread")
 # One cookie or session value whose name is known and may be a login.
 TOKEN = Val("unread", "token")
+_IRON_SESSION = Val("unread", "session")
 ID = Val("id")
 CMP = Val("cmp")
 MIXED = Val("cmp", "sent")  # a login value together with something from the body or the query
@@ -382,6 +404,8 @@ class TypeScriptReader:
         self.opaque: set[tuple[str, str]] = set()
         self.plan: list[bool] = []
         whole = ctx.framework.is_handler
+        # A sign-in or cookie write found on one path counts on every later path.
+        self.session_written = False
         outs: set[str] = set()
         cmp_outs: dict[tuple[bool, ...], set[str]] = {}
         for tried in range(MAX_PATHS):
@@ -641,6 +665,8 @@ class TypeScriptReader:
                 norm = key.lower() if base.data == "headers" else key
                 self.env.maps[-1][f"{base.kind}:{base.data}.{norm}"] = v
             elif base.kind == "obj":
+                if base.data.get("...") == _IRON_SESSION:
+                    self.session_written = True
                 self.bind(_f(pat, "object"), Val("obj", {**base.data, key: v}))
             else:
                 self.nest_unread()
@@ -703,8 +729,25 @@ class TypeScriptReader:
             return UNREAD if key == "?" or _NOT_LOGIN_HEADER.search(key) else v
         if v in (UNDEF, Val("lit", None)):
             return UNDEF
+        if v.kind == "supabase":
+            if v.data[0] == "client" and key == "auth":
+                return Val("supabase", ("auth", v.data[1]))
+            return UNKNOWN
         if v.kind == "obj":
-            return v.data.get(key, UNKNOWN if "..." in v.data else UNDEF)
+            if key in v.data:
+                return v.data[key]
+            if (default := v.data.get("...", UNDEF)) != _IRON_SESSION:
+                return default
+            if self.session_written:
+                return UNREAD
+            if key == "?":
+                return UNREAD
+            if _NOT_IDENTITY.match(key) or _NOT_LOGIN_HEADER.search(key):
+                return UNKNOWN
+            if key in _SESSION_IDENTITY:
+                self.reads_identity = True
+                return Val("id", ("lit", None))
+            return TOKEN
         if v.kind in {"req", "res"}:
             norm = key.lower() if v.data == "headers" else key
             if (known := self.env.get(f"{v.kind}:{v.data}.{norm}")) is not None:
@@ -747,8 +790,14 @@ class TypeScriptReader:
             for c in _kids(n):
                 if c.type == "spread_element":
                     sp = self.ev(_kids(c)[0])
-                    if sp.kind == "obj" and "..." not in sp.data:
+                    if sp.kind == "obj" and (
+                        "..." not in sp.data or sp.data.get("...") == _IRON_SESSION
+                    ):
+                        # A session never settles the fields of an earlier value we cannot read.
+                        unread = props.get("...", _IRON_SESSION)
                         props.update(sp.data)
+                        if unread != _IRON_SESSION:
+                            props["..."] = unread
                     else:
                         props = dict(sp.data) if sp.kind == "obj" else {"...": UNKNOWN}
                 else:
@@ -869,6 +918,16 @@ class TypeScriptReader:
 
     def call(self, n: Node) -> Val:
         fn = _f(n, "function")
+        if (
+            fn is not None
+            and fn.type == "await_expression"
+            and _f(n, "type_arguments") is not None
+            and _kids(fn)
+        ):
+            return self.awaited(self._call(n, _kids(fn)[0]))
+        return self._call(n, fn)
+
+    def _call(self, n: Node, fn: Node | None) -> Val:
         name = _txt(fn)
         root, _, prop = name.partition(".")
         obj = target = None
@@ -877,8 +936,10 @@ class TypeScriptReader:
         if plain and (found := self.session(name)) is not None:
             self.reads_identity = True
             given = self.args(_f(n, "arguments"))
-            # Without ``await`` this is a promise, which is never empty.
-            return next((a for a in given if a.kind == "fn"), Val("promise", (True, found)))
+            if found.kind == "promise":
+                # Without ``await`` this is a promise, which is never empty.
+                return next((a for a in given if a.kind == "fn"), found)
+            return found
         if plain and root not in _NAMES:
             target = self.ctx.resolve_name(name, self.fp)
         elif (
@@ -954,9 +1015,27 @@ class TypeScriptReader:
                     return self.settle(lambda: self.invoke(args[0], [obj.data[1]]))
                 return obj
             raise _Exit("unresolved", UNDEF)
+        if obj and obj.kind == "supabase" and obj.data[0] == "auth":
+            if prop in {"getUser", "getSession", "getClaims"}:
+                if self.session_written or not obj.data[1][0]:
+                    return Val("promise", (True, UNREAD))
+                if prop == "getUser":
+                    self.reads_identity = True
+                    user_null = Val("id", ("lit", None))
+                    res = Val("obj", {"data": Val("obj", {"user": user_null}), "error": UNKNOWN})
+                    return Val("promise", (True, res))
+            else:
+                obj.data[1][0] = False
+                self.session_written = True
         if obj and obj.kind == "err" and prop.lower().endswith("response"):
             return Val("resp", obj.data)
         if target and target.kind == "library":
+            if target.symbol == "@supabase/ssr.createServerClient":
+                args_node = _f(n, "arguments")
+                raw_args = (args_node.text or b"").decode("utf-8", "replace") if args_node else ""
+                if not re.search(r"service[_-]?role", raw_args, re.IGNORECASE):
+                    return Val("supabase", ("client", [True]))
+                return UNKNOWN
             if target.symbol in TOKEN_CHECKS and args and self.from_caller(args[0]):
                 self.seen.add("id")
                 self.reads_identity = True
@@ -977,12 +1056,16 @@ class TypeScriptReader:
             return self.unread(name, prop, args, obj)
         if callee.kind != "function" or {a.kind for a in args} - {"lit", "unknown"}:
             try:
-                return self.summary(callee, args)
+                out = self.summary(callee, args)
+                self._taint_escaped(args)
+                return out
             except _Exit as left:
                 if left.args[0] != "unread":
                     raise
+                self.session_written = True
                 return self.unread(name, prop, args, obj)
         if (self.fp, name) in self.opaque:
+            self.session_written = True
             return UNKNOWN
         start = self.pos
         saved = (
@@ -1000,11 +1083,13 @@ class TypeScriptReader:
             return self.invoke(callee, args)
         except _Exit as left:
             if left.args[0] == "unread":
+                self.session_written = True
                 return self.unread(name, prop, args, obj)
             if left.args[0] != "unresolved":
                 raise
             # A settings lookup we cannot read: its value is unknown, the guard is not.
             self.opaque.add((self.fp, name))
+            self.session_written = True  # the part we did not read may sign the caller in
             del self.plan[start:]
             self.pos = start
             (
@@ -1059,11 +1144,16 @@ class TypeScriptReader:
             if target is None:
                 return None
             if target.kind == "library":
-                if (fields := SESSION_CALLS.get(target.symbol or "")) is None:
+                sym = target.symbol or ""
+                if sym == "iron-session.getIronSession":
+                    default = UNREAD if self.session_written else _IRON_SESSION
+                    return Val("promise", (True, Val("obj", {"...": default})))
+                if (fields := SESSION_CALLS.get(sym)) is None:
                     return None
-                return (
+                val = (
                     Val("obj", {"...": UNKNOWN, **dict.fromkeys(fields, null)}) if fields else null
                 )
+                return val if sym in SYNC_SESSION_CALLS else Val("promise", (True, val))
             if target.file_path is None:
                 return None
             fp, sym = target.file_path, target.symbol or name
@@ -1074,7 +1164,7 @@ class TypeScriptReader:
             maker, member = made
             lib = self.ctx.resolve_name(maker, fp)
             if lib and lib.kind == "library" and (want := SESSION_FACTORIES.get(lib.symbol or "")):
-                return null if member == want else None
+                return Val("promise", (True, null)) if member == want else None
             return None
         return None
 
@@ -1084,7 +1174,15 @@ class TypeScriptReader:
             return self.invoke(fn, args)
         writes = {k: v for k, v in self.env.maps[-1].items() if ":" in k}
         key = repr(
-            (fn.data.file_path, fn.data.symbol, args, writes, self.in_try > 0, len(self.stack))
+            (
+                fn.data.file_path,
+                fn.data.symbol,
+                args,
+                writes,
+                self.in_try > 0,
+                len(self.stack),
+                self.session_written,
+            )
         )
         if key not in self.results:
             self.results[key] = self.explore(fn, args)
@@ -1106,7 +1204,7 @@ class TypeScriptReader:
         outer = (self.plan, self.pos, self.seen, self.cmp_prefixes)
         found: dict[str, tuple[str, Val, set[str]]] = {}
         shared = self.env.maps[-1]
-        before, sent = dict(shared), (self.code, self.sent)
+        before, sent, was_written = dict(shared), (self.code, self.sent), self.session_written
         self.plan = []
         try:
             for _ in range(MAX_PATHS):
@@ -1118,7 +1216,7 @@ class TypeScriptReader:
                 same = shared.keys() == before.keys()
                 if not same or any(shared[k] is not v for k, v in before.items()):
                     return None
-                if (self.code, self.sent) != sent:
+                if (self.code, self.sent, self.session_written) != (*sent, was_written):
                     return None
                 key = repr((how, val, "id" in self.seen, "cmp" in self.seen))
                 old = found.setdefault(key, (how, val, set()))
@@ -1304,7 +1402,26 @@ class TypeScriptReader:
         if self.ctx.framework.nest_guard:
             raise _Exit("unresolved", UNDEF)
 
+    def _taint_escaped(self, args: list[Val]) -> None:
+        pending = deque(args)
+        seen: set[int] = set()
+        while pending:
+            v = pending.popleft()
+            if id(v) in seen:
+                continue
+            seen.add(id(v))
+            if v.kind == "obj":
+                pending.extend(v.data.values())
+                if v.data.get("...") == _IRON_SESSION:
+                    v.data.clear()
+                    v.data["..."] = UNREAD
+                    self.session_written = True
+            elif v.kind == "supabase":
+                v.data[1][0] = False
+                self.session_written = True
+
     def unread(self, name: str, prop: str, args: list[Val], obj: Val | None = None) -> Val:
+        self._taint_escaped(args)
         if obj is not None and obj == Val("req", "") and prop in _BODY_METHODS | {"clone"}:
             return obj if prop == "clone" else SENT
         lits = [a.data for a in args if a.kind == "lit"]
