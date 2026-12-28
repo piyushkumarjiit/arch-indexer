@@ -2469,18 +2469,21 @@ def _is_non_mutating_config_accessor(target_fqname: str, target_sym: dict[str, A
 
 
 _JAVA_CLIENT_FACTORIES = frozenset(
-    {"build", "builder", "create", "createDefault", "defaultClient", "newBuilder", "standard"}
+    {"build", "builder", "createDefault", "defaultClient", "newBuilder", "standard"}
 )
 
 
 def _is_java_client_factory(fqname: str) -> bool:
     """Whether a Java call only makes a client (``S3Client.builder()``) and sends nothing.
 
-    Elasticsearch clients write a document with ``create``, so that one stays a request.
+    ``create`` is a real request in many clients (OpenAI, Anthropic, Elasticsearch), so it
+    counts as a factory only on the MongoDB factory class and on AWS client classes.
     """
-    name = fqname.rsplit(".", 1)[-1]
-    if name == "create" and fqname.startswith("co.elastic."):
-        return False
+    owner, _, name = fqname.rpartition(".")
+    if name == "create":
+        return owner.endswith(".MongoClients") or (
+            owner.startswith("software.amazon.awssdk.") and owner.endswith("Client")
+        )
     return name in _JAVA_CLIENT_FACTORIES
 
 

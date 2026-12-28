@@ -371,3 +371,26 @@ def test_java_client_factories_emit_no_store_edge_but_real_calls_do(tmp_path: Pa
         if e.get("kind") in ("reads", "writes", "publishes")
     }
     assert edges == {("read", "ds:s3")}, edges
+
+
+def test_java_llm_create_calls_stay_requests(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "pom.xml", _POM_XML)
+    _write(
+        repo / "src" / "main" / "java" / "a" / "Ai.java",
+        (
+            "package a;\n"
+            "import com.anthropic.services.blocking.MessageService;\n"
+            "import com.openai.services.blocking.chat.ChatCompletionService;\n"
+            "public class Ai {\n"
+            "  private MessageService messages;\n"
+            "  private ChatCompletionService chat;\n"
+            "  public Object ask(Object p) { return messages.create(p); }\n"
+            "  public Object gpt(Object p) { return chat.create(p); }\n"
+            "}\n"
+        ),
+    )
+
+    graph, _ = _index_and_graph(repo, tmp_path)
+    edges = {(str(e["source"]).rsplit(".", 1)[-1], e["target"]) for e in _http_edges(graph)}
+    assert edges == {("ask", "ext:anthropic"), ("gpt", "ext:openai")}, edges
