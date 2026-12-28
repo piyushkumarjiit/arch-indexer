@@ -21,7 +21,7 @@ from arch_indexer.core.auth_status import (
     parse_auth_symbols,
 )
 from arch_indexer.core.config import DEFAULT_CHUNK_FILES
-from arch_indexer.core.source_scope import is_test_path
+from arch_indexer.core.source_scope import find_csharp_test_project_dirs, is_test_path
 from arch_indexer.core.toolchain import EXCLUDED_DIR_NAMES, get_repo_files
 from arch_indexer.facts.columns import LineColumns
 from arch_indexer.facts.definitions import definition_extras
@@ -475,6 +475,7 @@ class CSharpPlugin(LanguagePlugin):
         self, unit: IndexUnit
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         repo_root = unit.root_dir.resolve()
+        csharp_test_dirs = find_csharp_test_project_dirs(repo_root)
         root_ns = str(unit.metadata.get("root_namespace") or "")
         file_records: list[dict[str, Any]] = []
         symbol_records: list[dict[str, Any]] = []
@@ -496,7 +497,7 @@ class CSharpPlugin(LanguagePlugin):
                     "tier": IndexingTier.TIER2.value,
                     "fallback_reason": "tool_unavailable",
                     "ecosystem": ecosystem_for_language("csharp"),
-                    "is_test": is_test_path(rel_path),
+                    "is_test": is_test_path(rel_path, csharp_test_dirs=csharp_test_dirs),
                 }
             )
             for tnode, tfq, tname, _ns in _walk_types(tree.root_node, src):
@@ -986,9 +987,12 @@ class CSharpPlugin(LanguagePlugin):
                     rnode, rsrc, known_fqs, known_type_fqs, type_by_name, ext_methods
                 )
 
+        csharp_test_dirs = find_csharp_test_project_dirs(repo_root)
         for rel_path, src, root_node, imported_ns, aliases in parsed_files:
             cols = LineColumns(src)
-            is_test = not include_tests and is_test_path(rel_path)
+            is_test = not include_tests and is_test_path(
+                rel_path, csharp_test_dirs=csharp_test_dirs
+            )
             for tnode, child_fq, tname, current_ns in _walk_types(root_node, src):
                 self._extract_type_calls(
                     tnode,
@@ -1158,12 +1162,12 @@ class CSharpPlugin(LanguagePlugin):
             [
                 (rel_path, src, root_node)
                 for rel_path, src, root_node, *_ in [*parsed_files, *sibling_parsed]
-                if not is_test_path(rel_path)
+                if not is_test_path(rel_path, csharp_test_dirs=csharp_test_dirs)
             ],
         )
         method_nodes_by_fq: dict[str, tuple[Node, bytes]] = {}
         for rel_path, src, root_node, *_ in [*parsed_files, *sibling_parsed]:
-            if is_test_path(rel_path):
+            if is_test_path(rel_path, csharp_test_dirs=csharp_test_dirs):
                 continue
             for tnode, tfq, _tname, _ns in _walk_types(root_node, src):
                 tbody = tnode.child_by_field_name("body")

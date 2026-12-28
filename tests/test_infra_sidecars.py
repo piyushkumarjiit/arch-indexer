@@ -728,3 +728,209 @@ def test_python_for_loop_over_url_literals_still_binds_hosts(tmp_path: Path) -> 
     ext_ids = {s["id"] for s in graph["external_sinks"]}
     assert "ext:host:member.example.org" not in ext_ids
     assert ("sym:src.loops.fetch_filtered", "ext:http") in http_pairs
+
+
+def test_non_call_url_strings_ignored_with_real_call_counterparts(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    # 1. Non-call URLs: User-Agent, OIDC claim/namespace, license, docs, multiline block comment
+    parser_java = (
+        "class Parser {\n"
+        '    String UA = "MyApp/1.0 (+https://github.com/org/repo)";\n'
+        '    String CLAIM = "http://schemas.openid.net/ws/2005/05/identity/claims/email";\n'
+        '    String LICENSE = "https://opensource.org/licenses/MIT";\n'
+        '    String DOCS_URL = "https://docs.example.org/guide";\n'
+        "    /*\n"
+        "     * See https://comment.example.org/spec for details\n"
+        "     */\n"
+        "    void run(RestTemplate rt) {\n"
+        '        headers.put("User-Agent", "MyApp/1.0 (+https://ua-call.example.org/bot)");\n'
+        '        rt.getForObject("https://api.ranobedb.org/v1", String.class);\n'
+        "    }\n"
+        "    void runDynamic(RestTemplate rt, String dynamicUrl) {\n"
+        "        rt.getForObject(dynamicUrl, String.class);\n"
+        "    }\n"
+        "}\n"
+    )
+    # 2. Real counterparts: same hosts used in real HTTP calls or base-address settings
+    real_java = (
+        "class RealCalls {\n"
+        '    static final String BASE_URL = "https://docs.example.org/api";\n'
+        "    void callAll(RestTemplate rt) {\n"
+        '        rt.getForObject("https://github.com/org/repo", String.class);\n'
+        '        rt.getForObject("http://schemas.openid.net/metadata", String.class);\n'
+        '        rt.getForObject("https://opensource.org/api/licenses", String.class);\n'
+        '        rt.getForObject(BASE_URL + "/v1", String.class);\n'
+        '        rt.getForObject("https://comment.example.org/spec", String.class);\n'
+        "    }\n"
+        "}\n"
+    )
+    (repo / "src" / "Parser.java").write_text(parser_java, encoding="utf-8")
+    (repo / "src" / "RealCalls.java").write_text(real_java, encoding="utf-8")
+
+    with IndexStore(tmp_path / "s.db") as store:
+        store.insert_files(
+            [
+                {
+                    "path": "src/Parser.java",
+                    "language": "java",
+                    "sha256": "p" * 64,
+                    "line_count": len(parser_java.splitlines()),
+                    "module": "src",
+                    "tier": "tree-sitter",
+                    "ecosystem": "maven",
+                },
+                {
+                    "path": "src/RealCalls.java",
+                    "language": "java",
+                    "sha256": "r" * 64,
+                    "line_count": len(real_java.splitlines()),
+                    "module": "src",
+                    "tier": "tree-sitter",
+                    "ecosystem": "maven",
+                },
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": "Parser",
+                    "name": "Parser",
+                    "kind": "class",
+                    "file_path": "src/Parser.java",
+                    "start_line": 1,
+                    "end_line": 15,
+                    "body_sha256": "pc" * 32,
+                },
+                {
+                    "fqname": "Parser.run",
+                    "name": "run",
+                    "kind": "method",
+                    "file_path": "src/Parser.java",
+                    "start_line": 9,
+                    "end_line": 12,
+                    "body_sha256": "pm" * 32,
+                },
+                {
+                    "fqname": "Parser.runDynamic",
+                    "name": "runDynamic",
+                    "kind": "method",
+                    "file_path": "src/Parser.java",
+                    "start_line": 13,
+                    "end_line": 15,
+                    "body_sha256": "pd" * 32,
+                },
+                {
+                    "fqname": "RealCalls",
+                    "name": "RealCalls",
+                    "kind": "class",
+                    "file_path": "src/RealCalls.java",
+                    "start_line": 1,
+                    "end_line": 10,
+                    "body_sha256": "rc" * 32,
+                },
+                {
+                    "fqname": "RealCalls.callAll",
+                    "name": "callAll",
+                    "kind": "method",
+                    "file_path": "src/RealCalls.java",
+                    "start_line": 3,
+                    "end_line": 9,
+                    "body_sha256": "rm" * 32,
+                },
+            ]
+        )
+        store.insert_facts(
+            [
+                {
+                    "file_path": "src/Parser.java",
+                    "line": 2,
+                    "col": 12,
+                    "kind": "literal_const",
+                    "name_text": "UA",
+                    "args_json": json.dumps({"value": "MyApp/1.0 (+https://github.com/org/repo)"}),
+                },
+                {
+                    "file_path": "src/Parser.java",
+                    "line": 3,
+                    "col": 12,
+                    "kind": "literal_const",
+                    "name_text": "CLAIM",
+                    "args_json": json.dumps(
+                        {"value": "http://schemas.openid.net/ws/2005/05/identity/claims/email"}
+                    ),
+                },
+                {
+                    "file_path": "src/Parser.java",
+                    "line": 4,
+                    "col": 12,
+                    "kind": "literal_const",
+                    "name_text": "LICENSE",
+                    "args_json": json.dumps({"value": "https://opensource.org/licenses/MIT"}),
+                },
+                {
+                    "file_path": "src/Parser.java",
+                    "line": 5,
+                    "col": 12,
+                    "kind": "literal_const",
+                    "name_text": "DOCS_URL",
+                    "args_json": json.dumps({"value": "https://docs.example.org/guide"}),
+                },
+                {
+                    "file_path": "src/RealCalls.java",
+                    "line": 2,
+                    "col": 25,
+                    "kind": "literal_const",
+                    "name_text": "BASE_URL",
+                    "args_json": json.dumps({"value": "https://docs.example.org/api"}),
+                },
+            ]
+        )
+        store.insert_unresolved_refs(
+            [
+                {
+                    "file_path": "src/Parser.java",
+                    "line": 11,
+                    "raw_symbol": "org.springframework.web.client.RestTemplate.getForObject",
+                    "language": "java",
+                    "ref_kind": "call",
+                },
+                {
+                    "file_path": "src/Parser.java",
+                    "line": 14,
+                    "raw_symbol": "org.springframework.web.client.RestTemplate.getForObject",
+                    "language": "java",
+                    "ref_kind": "call",
+                },
+                *[
+                    {
+                        "file_path": "src/RealCalls.java",
+                        "line": ln,
+                        "raw_symbol": "org.springframework.web.client.RestTemplate.getForObject",
+                        "language": "java",
+                        "ref_kind": "call",
+                    }
+                    for ln in (4, 5, 6, 7, 8)
+                ],
+            ]
+        )
+        graph = build_graph(store, repo)
+
+    http_pairs = {(e["source"], e["target"]) for e in graph["edges"] if e["kind"] == "http_request"}
+    # Parser.run must ONLY call api.ranobedb.org, and Parser.runDynamic must remain unresolved
+    # ext:http — never github.com, schemas.openid.net, opensource.org, docs.example.org,
+    # or ua-call.example.org.
+    parser_targets = {t for s, t in http_pairs if s == "sym:Parser.run"}
+    assert parser_targets == {"ext:host:api.ranobedb.org"}
+    dynamic_targets = {t for s, t in http_pairs if s == "sym:Parser.runDynamic"}
+    assert dynamic_targets == {"ext:http"}
+
+    # RealCalls.callAll must report all 5 real call/base-address hosts
+    real_targets = {t for s, t in http_pairs if s == "sym:RealCalls.callAll"}
+    assert real_targets == {
+        "ext:host:github.com",
+        "ext:host:schemas.openid.net",
+        "ext:host:opensource.org",
+        "ext:host:docs.example.org",
+        "ext:host:comment.example.org",
+    }
