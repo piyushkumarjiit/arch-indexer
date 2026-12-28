@@ -4675,6 +4675,7 @@ class GoPlugin(LanguagePlugin):
                             has_gorilla_mux=has_gorilla_mux,
                             has_pocketbase=has_pocketbase,
                             raw_imports_by_local=raw_imports_by_local,
+                            internal_import_map=internal_import_map,
                             proven_names=proven_names,
                             resolve_handler=resolve_handler,
                             eval_str=eval_str,
@@ -4785,6 +4786,7 @@ class GoPlugin(LanguagePlugin):
         has_gorilla_mux: bool,
         has_pocketbase: bool = False,
         raw_imports_by_local: dict[str, str],
+        internal_import_map: dict[str, str],
         proven_names: Callable[[list[Node]], list[str]],
         resolve_handler: Any,
         eval_str: Any,
@@ -4813,6 +4815,25 @@ class GoPlugin(LanguagePlugin):
             fw, node_id, inline_pfx, inline_known = "", None, "", True
             base_mw, base_pmw = [], []
 
+        def _untyped_recv_ok(fw_pkg: str) -> bool:
+            if not recv:
+                return False
+            cur = operand
+            while cur is not None:
+                if cur.type == "selector_expression":
+                    cur = cur.child_by_field_name("operand")
+                elif cur.type == "call_expression":
+                    cur = cur.child_by_field_name("function")
+                elif cur.type == "identifier":
+                    root = _get_node_text(cur, source_bytes).strip()
+                    if root in raw_imports_by_local:
+                        imp = raw_imports_by_local[root]
+                        return fw_pkg in imp or imp in internal_import_map
+                    return True
+                else:
+                    return True
+            return True
+
         if method_name in ("HandleFunc", "Handle") and (
             fw in ("net_http", "chi")
             or "net/http" in raw_imports_by_local.get(recv, "")
@@ -4823,15 +4844,15 @@ class GoPlugin(LanguagePlugin):
             )
         ):
             kind = "net_http"
-        elif (fw == "gin" or (not fw and has_gin and recv not in raw_imports_by_local)) and (
+        elif (fw == "gin" or (not fw and has_gin and _untyped_recv_ok("gin-gonic/gin"))) and (
             method_name in _GIN_VERBS or method_name in ("Any", "Handle", "Match", "StaticFS")
         ):
             kind = "gin"
-        elif (fw == "echo" or (not fw and has_echo and recv not in raw_imports_by_local)) and (
+        elif (fw == "echo" or (not fw and has_echo and _untyped_recv_ok("labstack/echo"))) and (
             method_name in _GIN_VERBS or method_name in ("Any", "Add")
         ):
             kind = "echo"
-        elif (fw == "chi" or (not fw and has_chi and recv not in raw_imports_by_local)) and (
+        elif (fw == "chi" or (not fw and has_chi and _untyped_recv_ok("go-chi/chi"))) and (
             method_name in _CHI_VERBS or method_name in ("Method", "MethodFunc")
         ):
             kind = "chi"

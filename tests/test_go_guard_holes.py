@@ -470,3 +470,94 @@ def test_zap_any_beside_gin_route_is_not_a_route(tmp_path: Path) -> None:
     )
     routes = [(ep["method"], ep["route_or_trigger"]) for ep in eps]
     assert routes == [("GET", "/ok")]
+
+
+@pytest.mark.parametrize(
+    ("name", "files"),
+    [
+        (
+            "zerolog_chained_any",
+            {
+                "go.mod": "module example.com/app\n\ngo 1.22\n",
+                "main.go": (
+                    "package main\n"
+                    "import (\n"
+                    '\t"github.com/gin-gonic/gin"\n'
+                    '\t"github.com/rs/zerolog/log"\n'
+                    ")\n"
+                    "func ok(c *gin.Context) {\n"
+                    '\tlog.Info().Any("data", c.Request.URL.Path).Msg("hi")\n'
+                    "}\n"
+                    "func main() {\n"
+                    "\tr := gin.New()\n"
+                    '\tr.GET("/ok", ok)\n'
+                    "}\n"
+                ),
+            },
+        ),
+        (
+            "bare_any",
+            {
+                "go.mod": "module example.com/app\n\ngo 1.22\n",
+                "main.go": (
+                    "package main\n"
+                    "import (\n"
+                    '\t"github.com/gin-gonic/gin"\n'
+                    '\t. "go.uber.org/zap"\n'
+                    ")\n"
+                    "func ok(c *gin.Context) {\n"
+                    '\t_ = Any("data", c.Request.URL.Path)\n'
+                    "}\n"
+                    "func main() {\n"
+                    "\tr := gin.New()\n"
+                    '\tr.GET("/ok", ok)\n'
+                    "}\n"
+                ),
+            },
+        ),
+        (
+            "gin_new_chained_get",
+            {
+                "go.mod": "module example.com/app\n\ngo 1.22\n",
+                "main.go": (
+                    "package main\n"
+                    'import "github.com/gin-gonic/gin"\n'
+                    "func ok(c *gin.Context) {}\n"
+                    "func main() {\n"
+                    '\tgin.New().GET("/ok", ok)\n'
+                    "}\n"
+                ),
+            },
+        ),
+        (
+            "own_module_factory_chained_get",
+            {
+                "go.mod": "module example.com/app\n\ngo 1.22\n",
+                "routes/routes.go": (
+                    "package routes\n"
+                    "type Router struct{}\n"
+                    "func NewRouter() *Router { return &Router{} }\n"
+                    "func (r *Router) GET(p string, h any) {}\n"
+                ),
+                "main.go": (
+                    "package main\n"
+                    "import (\n"
+                    '\t"example.com/app/routes"\n'
+                    '\t"github.com/gin-gonic/gin"\n'
+                    ")\n"
+                    "func ok(c *gin.Context) {}\n"
+                    "func main() {\n"
+                    '\troutes.NewRouter().GET("/ok", ok)\n'
+                    "}\n"
+                ),
+            },
+        ),
+    ],
+)
+def test_untyped_route_receiver_filtering(
+    tmp_path: Path, name: str, files: dict[str, str]
+) -> None:
+    """Chained external log builders and bare calls are ignored; router factories stay routes."""
+    eps = _index_go_eps(tmp_path, name, files)
+    routes = [(ep["method"], ep["route_or_trigger"]) for ep in eps]
+    assert routes == [("GET", "/ok")]
