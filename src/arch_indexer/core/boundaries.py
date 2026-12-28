@@ -123,16 +123,20 @@ def _dedup_boundary_edges(raw_edges: Iterable[dict[str, Any]]) -> list[dict[str,
     return deduped
 
 
-_DUAL_PROPERTY_CANONICALS: frozenset[str] = frozenset({"s3", "kafka", "mqtt"})
+_DUAL_PROPERTY_KINDS: frozenset[str] = frozenset(
+    {"queue", "filesystem", "object", "object_store", "file_store"}
+)
 
 
-def boundary_properties(boundary: str, canonical: str) -> tuple[bool, bool]:
+def boundary_properties(boundary: str, canonical: str, *, kind: str = "") -> tuple[bool, bool]:
     """Return ``(stores_data, leaves_system)`` properties for a boundary."""
-    if canonical.strip().lower() in _DUAL_PROPERTY_CANONICALS:
+    if boundary != "datastore":
+        return False, True
+    k = kind.strip().lower()
+    c = canonical.strip().lower()
+    if k in _DUAL_PROPERTY_KINDS and c != "filesystem":
         return True, True
-    if boundary == "datastore":
-        return True, False
-    return False, True
+    return True, False
 
 
 def _boundary_id(boundary: str, canonical: str) -> str:
@@ -148,7 +152,7 @@ def _record_boundary_evidence(
 ) -> str:
     boundary, kind, canonical, label, rule_id = classified
     target_id = _boundary_id(boundary, canonical)
-    stores_data, leaves_system = boundary_properties(boundary, canonical)
+    stores_data, leaves_system = boundary_properties(boundary, canonical, kind=kind)
     record = boundaries.setdefault(
         target_id,
         {
@@ -1124,7 +1128,7 @@ def _java_send_wrapper_candidates(
             (boundary, kind, canonical, label, rule_id), token = hit
             target_id = _boundary_id(boundary, canonical)
             if boundaries is not None:
-                stores_data, leaves_system = boundary_properties(boundary, canonical)
+                stores_data, leaves_system = boundary_properties(boundary, canonical, kind=kind)
                 rec = boundaries.setdefault(
                     target_id,
                     {

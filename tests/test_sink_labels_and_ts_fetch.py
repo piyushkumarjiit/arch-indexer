@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from arch_indexer.bench.score import compute_totals, format_totals_summary, score_repo
 from arch_indexer.core.config import RepoCachePaths
 from arch_indexer.graph import build_graph
@@ -65,6 +67,34 @@ def test_s3_kafka_mqtt_carry_dual_properties(tmp_path: Path) -> None:
     assert "ext:stripe" in ext_all
     assert ext_all["ext:stripe"].get("stores_data") is False
     assert ext_all["ext:stripe"].get("leaves_system") is True
+
+
+@pytest.mark.parametrize(
+    ("canonical", "code", "expected_leaves_system"),
+    [
+        ("gcs", "import google.cloud.storage\ndef f(): return google.cloud.storage.Client()\n", True),
+        (
+            "azure-blob",
+            "from azure.storage.blob import BlobServiceClient\ndef f(): return BlobServiceClient('u')\n",
+            True,
+        ),
+        ("sqs", "import boto3\ndef f(): return boto3.client('sqs')\n", True),
+        ("rabbitmq", "import pika\ndef f(): return pika.BlockingConnection()\n", True),
+        ("postgres", "import psycopg2\ndef f(): return psycopg2.connect('d')\n", False),
+        ("filesystem", "def f():\n    with open('local.txt', 'w') as fh:\n        fh.write('x')\n", False),
+    ],
+)
+def test_file_stores_queues_and_databases_dual_properties(
+    tmp_path: Path, canonical: str, code: str, expected_leaves_system: bool
+) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "app.py", code)
+    graph = _index_and_graph(repo, tmp_path)
+    ds_by_id = {d["id"]: d for d in graph["data_stores"]}
+    bid = f"ds:{canonical}"
+    assert bid in ds_by_id, f"missing {bid} in {list(ds_by_id)}"
+    assert ds_by_id[bid].get("stores_data") is True
+    assert ds_by_id[bid].get("leaves_system") is expected_leaves_system
 
 
 def test_score_dual_property_printed_beside_official_without_changing_official(

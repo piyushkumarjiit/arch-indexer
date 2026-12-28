@@ -1299,7 +1299,7 @@ def _collect_infra_boundaries(
         rule_id: str | None = None,
     ) -> str:
         bid = _boundary_id(boundary, canonical)
-        stores_data, leaves_system = boundary_properties(boundary, canonical)
+        stores_data, leaves_system = boundary_properties(boundary, canonical, kind=kind)
         rec = boundaries.setdefault(
             bid,
             {
@@ -3559,7 +3559,9 @@ def build_graph(
             if has_edges is not None and (boundary_id in incident_targets) != has_edges:
                 continue
             canonical = str(record.get("canonical") or boundary_id.split(":", 1)[-1])
-            stores_data, leaves_system = boundary_properties(which, canonical)
+            stores_data, leaves_system = boundary_properties(
+                which, canonical, kind=str(record.get("kind") or "")
+            )
             entry: dict[str, Any] = {
                 "id": boundary_id,
                 "kind": record["kind"],
