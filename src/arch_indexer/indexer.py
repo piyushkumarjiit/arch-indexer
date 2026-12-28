@@ -675,6 +675,24 @@ def _django_rest_route_files(db_path: Path, changed: list[Path]) -> set[str]:
     return routes | _query_impacted_files(db_path, owners, set(), http_route_config_changed=False)
 
 
+def _load_entrypoint_sources(store: IndexStore) -> dict[str, list[str]]:
+    """Load ``source_file -> [target_file, ...]`` map from ``meta``."""
+    raw = store.get_meta("entrypoint_sources")
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        str(src): [str(t) for t in targets]
+        for src, targets in data.items()
+        if isinstance(targets, list)
+    }
+
+
 def _promote_impacted_dependents(
     db_path: Path,
     plans: list[_UnitPlan],
@@ -739,6 +757,53 @@ def _promote_impacted_dependents(
             if rel in reindexed_paths
         ],
     )
+    with IndexStore(db_path, read_only=True) as store:
+        ep_sources = _load_entrypoint_sources(store)
+    reverse_ep_sources: dict[str, set[str]] = {}
+    for src, targets in ep_sources.items():
+        for tgt in targets:
+            reverse_ep_sources.setdefault(tgt, set()).add(src)
+
+    all_reindexed = reindexed_paths | impacted
+    prev_matching_by_plan: dict[int, list[str]] = {}
+    while True:
+        changed = False
+        for f in list(all_reindexed):
+            for dep in reverse_ep_sources.get(f, ()):
+                if dep not in all_reindexed:
+                    impacted.add(dep)
+                    all_reindexed.add(dep)
+                    changed = True
+            for tgt in ep_sources.get(f, ()):
+                if tgt not in all_reindexed:
+                    impacted.add(tgt)
+                    all_reindexed.add(tgt)
+                    changed = True
+        for plan in plans:
+            if plan.action == "full_unit":
+                continue
+            matching = sorted(rel for rel in plan.path_by_rel if rel in all_reindexed)
+            if not matching or matching == prev_matching_by_plan.get(id(plan)):
+                continue
+            prev_matching_by_plan[id(plan)] = matching
+            prev_u = prev_units.get(plan.unit.unit_id)
+            if (
+                plan.action == "skip"
+                and prev_u is not None
+                and prev_u.get("tier") == IndexingTier.TIER1.value
+                and plan.plugin.has_tier1_indexer
+            ):
+                expanded = set(plan.path_by_rel)
+            else:
+                expanded = set(plan.plugin.partial_reindex_paths(plan.path_by_rel, matching))
+            new_files = expanded - all_reindexed
+            if new_files:
+                impacted.update(new_files)
+                all_reindexed.update(new_files)
+                changed = True
+        if not changed:
+            break
+
     impacted -= reindexed_paths
     if not impacted:
         return
@@ -747,7 +812,6 @@ def _promote_impacted_dependents(
         matching = sorted(rel for rel in plan.path_by_rel if rel in impacted)
         if not matching:
             continue
-        matching = plan.plugin.partial_reindex_paths(plan.path_by_rel, matching)
         prev_u = prev_units.get(plan.unit.unit_id)
         if plan.action == "skip":
             if (
@@ -1563,6 +1627,33 @@ def run_index(
                 store.purge_files(deleted_file_paths)
 
         store.set_meta("include_tests", "true" if include_tests else "false")
+        ep_sources: dict[str, set[str]] = (
+            {} if needs_clear else {k: set(v) for k, v in _load_entrypoint_sources(store).items()}
+        )
+        if not needs_clear and deleted_file_paths:
+            gone_files = set(deleted_file_paths)
+            for src in list(ep_sources):
+                if src in gone_files:
+                    del ep_sources[src]
+                else:
+                    ep_sources[src] -= gone_files
+        if not needs_clear:
+            for plan in unit_plans:
+                if plan.action == "skip" or not plan.changed_rel_paths:
+                    continue
+                non_py_purge = [p for p in plan.changed_rel_paths if not is_python_config_file(p)]
+                py_purge = [p for p in plan.changed_rel_paths if is_python_config_file(p)]
+                if non_py_purge:
+                    store.purge_files(non_py_purge)
+                    for purged_rel in non_py_purge:
+                        ep_sources.pop(purged_rel, None)
+                if py_purge:
+                    if plan.plugin.name == "infra":
+                        store.purge_infra_artifacts(py_purge)
+                    else:
+                        store.purge_files(py_purge, exclude_tables=("infra_artifacts",))
+                        for purged_rel in py_purge:
+                            ep_sources.pop(purged_rel, None)
         purge_sec = max(0.0, time.perf_counter() - t_purge)
         upsert_sec = 0.0
         tier2_only_units = 0
@@ -1574,19 +1665,6 @@ def run_index(
                 plan.file_records = []
                 plan.symbol_records = []
                 continue
-
-            if not needs_clear and plan.changed_rel_paths:
-                t_p = time.perf_counter()
-                non_py_purge = [p for p in plan.changed_rel_paths if not is_python_config_file(p)]
-                py_purge = [p for p in plan.changed_rel_paths if is_python_config_file(p)]
-                if non_py_purge:
-                    store.purge_files(non_py_purge)
-                if py_purge:
-                    if plan.plugin.name == "infra":
-                        store.purge_infra_artifacts(py_purge)
-                    else:
-                        store.purge_files(py_purge, exclude_tables=("infra_artifacts",))
-                purge_sec += max(0.0, time.perf_counter() - t_p)
 
             t_u = time.perf_counter()
             if plan.action == "partial_tier2":
@@ -1610,6 +1688,10 @@ def run_index(
                             facts=res.facts,
                             symbol_relations=res.symbol_relations,
                         )
+                        for ep in res.entrypoints:
+                            src = ep.get("source_file")
+                            if src and src != ep.get("file_path"):
+                                ep_sources.setdefault(str(src), set()).add(str(ep["file_path"]))
                 store.insert_unit_record(
                     unit_id=plan.unit.unit_id,
                     language=plan.plugin.name,
@@ -1666,6 +1748,10 @@ def run_index(
                         facts=res.facts,
                         symbol_relations=res.symbol_relations,
                     )
+                    for ep in res.entrypoints:
+                        src = ep.get("source_file")
+                        if src and src != ep.get("file_path"):
+                            ep_sources.setdefault(str(src), set()).add(str(ep["file_path"]))
                     unit_tier = (
                         IndexingTier.TIER2.value if _all_files_fell_back(res) else res.tier.value
                     )
@@ -1685,6 +1771,10 @@ def run_index(
             plan.file_records = []
             plan.symbol_records = []
 
+        store.set_meta(
+            "entrypoint_sources",
+            json.dumps({k: sorted(v) for k, v in sorted(ep_sources.items()) if v}),
+        )
         if tier2_only_units:
             sys.stderr.write(
                 f"Note: --tier2-only skipped Tier 1 for {tier2_only_units} unit(s) "

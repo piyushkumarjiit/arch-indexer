@@ -1005,7 +1005,7 @@ _PY_IMPORT_RE = re.compile(
     r"^\s*(?:from\s+([\w.]+\s+import\s+(?:\([^)]*\)|.*))|import\s+(.+))", re.MULTILINE
 )
 # A route in a file without any of these cannot depend on another file's guards.
-_ROUTE_MARKER_RE = re.compile(r"^\s*@|urlpatterns|add_url_rule", re.MULTILINE)
+_ROUTE_MARKER_RE = re.compile(r"^\s*@|urlpatterns|add_url_rule|\.register\(", re.MULTILINE)
 _DJANGO_REFUSALS = {"HttpResponseNotAllowed", "HttpResponseBadRequest", "HttpResponseNotFound"}
 _DJANGO_CONVERTER_RE = re.compile(r"<(?:[A-Za-z_][A-Za-z0-9_]*:)?([A-Za-z_][A-Za-z0-9_]*)>")
 _DJANGO_NAMED_GROUP_RE = re.compile(r"\(\?P<([A-Za-z_][A-Za-z0-9_]*)>")
@@ -6640,13 +6640,15 @@ class PythonPlugin(LanguagePlugin):
                             continue
                         vtxt = re.sub(r"\s+", "", _get_node_text(v_node, af.source_bytes))
                         h_nm = vtxt.rsplit(".", 1)[-1]
+                        target_file = resolver.paths.get(at[1], rel_path)
                         add_entrypoint(
                             {
                                 "kind": "http",
                                 "name": h_nm,
                                 "method": "ANY",
                                 "route_or_trigger": _join_route_paths(admin_prefix, n_route),
-                                "file_path": resolver.paths.get(at[1], rel_path),
+                                "file_path": target_file,
+                                "source_file": rel_path if target_file != rel_path else None,
                                 "line": cnode.start_point[0] + 1,
                                 "symbol_fqname": f"{at[1]}.{at[2]}.{h_nm}",
                                 "auth_symbols_json": "[]",
