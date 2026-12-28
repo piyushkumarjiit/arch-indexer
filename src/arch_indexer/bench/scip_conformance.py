@@ -16,19 +16,29 @@ _COVERAGE_FLOOR = 0.50
 
 
 @dataclass(frozen=True)
+class _TargetSymbol:
+    file_path: str
+    start_line: int
+    end_line: int
+    name: str
+    kind: str
+
+    @property
+    def span_size(self) -> int:
+        return self.end_line - self.start_line
+
+
+@dataclass(frozen=True)
 class _ResolvedEdge:
     call_file: str
     call_line: int
-    target_file: str
-    target_line: int
-    target_name: str
-    target_kind: str
+    targets: tuple[_TargetSymbol, ...]
     caller_fqname: str
     callee_fqname: str
 
     @property
-    def match_key(self) -> tuple[str, int, str, int]:
-        return (self.call_file, self.call_line, self.target_file, self.target_line)
+    def target_names(self) -> frozenset[str]:
+        return frozenset(t.name.lower() for t in self.targets)
 
 
 def _open_readonly(db_path: Path) -> sqlite3.Connection:
@@ -45,16 +55,22 @@ def _load_index(db_path: Path) -> dict[str, Any]:
             r[0]: {"path": r[0], "language": r[1], "sha256": r[2], "tier": r[3]}
             for r in conn.execute("SELECT path, language, sha256, tier FROM files")
         }
-        symbols = {
-            r[0]: {
-                "fqname": r[0],
-                "name": r[1],
-                "kind": r[2],
-                "file_path": r[3],
-                "start_line": r[4],
-            }
-            for r in conn.execute("SELECT fqname, name, kind, file_path, start_line FROM symbols")
-        }
+        symbols: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for r in conn.execute(
+            "SELECT fqname, name, kind, file_path, start_line, end_line FROM symbols"
+        ):
+            start_line = int(r[4])
+            end_line = max(start_line, int(r[5]))
+            symbols[r[0]].append(
+                {
+                    "fqname": r[0],
+                    "name": r[1],
+                    "kind": r[2],
+                    "file_path": r[3],
+                    "start_line": start_line,
+                    "end_line": end_line,
+                }
+            )
         edges = [
             {
                 "caller_fqname": r[0],
@@ -86,9 +102,13 @@ def _is_reexport(path: str) -> bool:
 
 
 def _classify_wrong(a_edge: _ResolvedEdge, b_edge: _ResolvedEdge) -> str:
-    if _is_reexport(a_edge.target_file) or _is_reexport(b_edge.target_file):
+    if any(_is_reexport(t.file_path) for t in a_edge.targets) or any(
+        _is_reexport(t.file_path) for t in b_edge.targets
+    ):
         return "wrong_target_reexport"
-    if a_edge.target_kind == "method" or b_edge.target_kind == "method":
+    if any(t.kind == "method" for t in a_edge.targets) or any(
+        t.kind == "method" for t in b_edge.targets
+    ):
         return "wrong_target_method_on_value"
     return "wrong_target_same_name"
 
@@ -96,15 +116,51 @@ def _classify_wrong(a_edge: _ResolvedEdge, b_edge: _ResolvedEdge) -> str:
 def _classify_missed(a_edge: _ResolvedEdge, b_unresolved: set[tuple[str, int]]) -> str:
     if (a_edge.call_file, a_edge.call_line) in b_unresolved:
         return "missed_no_target_found"
-    if _is_reexport(a_edge.target_file):
+    if any(_is_reexport(t.file_path) for t in a_edge.targets):
         return "missed_reexport"
-    if a_edge.target_kind == "method":
+    if any(t.kind == "method" for t in a_edge.targets):
         return "missed_method_call_on_value"
-    if a_edge.target_kind in _CONSTRUCTOR_KINDS:
+    if any(t.kind in _CONSTRUCTOR_KINDS for t in a_edge.targets):
         return "missed_constructor_or_class"
-    if a_edge.call_file != a_edge.target_file:
+    if any(a_edge.call_file != t.file_path for t in a_edge.targets):
         return "missed_cross_file_call"
     return "missed_same_file_call"
+
+
+def _target_match_score(
+    a_target: _TargetSymbol, b_target: _TargetSymbol
+) -> tuple[int, int, int] | None:
+    if a_target.file_path != b_target.file_path:
+        return None
+    if a_target.name.lower() != b_target.name.lower():
+        return None
+    a_contains_b = a_target.start_line <= b_target.start_line <= a_target.end_line
+    b_contains_a = b_target.start_line <= a_target.start_line <= b_target.end_line
+    if not (a_contains_b or b_contains_a):
+        return None
+    if a_contains_b and b_contains_a:
+        enclosing = min(a_target.span_size, b_target.span_size)
+    elif a_contains_b:
+        enclosing = a_target.span_size
+    else:
+        enclosing = b_target.span_size
+    return (
+        enclosing,
+        abs(a_target.start_line - b_target.start_line),
+        a_target.span_size + b_target.span_size,
+    )
+
+
+def _edge_match_score(
+    a_edge: _ResolvedEdge, b_edge: _ResolvedEdge
+) -> tuple[int, int, int] | None:
+    best: tuple[int, int, int] | None = None
+    for at in a_edge.targets:
+        for bt in b_edge.targets:
+            score = _target_match_score(at, bt)
+            if score is not None and (best is None or score < best):
+                best = score
+    return best
 
 
 def _collect_side_edges(
@@ -116,7 +172,7 @@ def _collect_side_edges(
     lang_files: set[str],
 ) -> dict[str, Any]:
     in_repo: list[_ResolvedEdge] = []
-    seen_keys: set[tuple[str, int, str, int]] = set()
+    seen_keys: set[tuple[str, int, tuple[_TargetSymbol, ...]]] = set()
     outside = 0
     excluded_non_call = 0
     excluded_non_compiler_file = 0
@@ -136,27 +192,43 @@ def _collect_side_edges(
             continue
         if fp not in covered_files:
             continue
-        sym = data["symbols"].get(edge["callee_fqname"])
-        if sym is None or not sym["file_path"]:
+        syms = data["symbols"].get(edge["callee_fqname"], ())
+        in_repo_syms = [s for s in syms if s["file_path"]]
+        if not in_repo_syms:
             outside += 1
             if compiler_only:
                 ambiguous_origin += 1
             continue
-        if sym["file_path"] not in matching_sha_files:
+        valid_syms = [s for s in in_repo_syms if s["file_path"] in matching_sha_files]
+        if not valid_syms:
             continue
-        resolved = _ResolvedEdge(
-            call_file=fp,
-            call_line=edge["line"],
-            target_file=sym["file_path"],
-            target_line=int(sym["start_line"]),
-            target_name=sym["name"] or _short_name(edge["callee_fqname"]),
-            target_kind=sym["kind"] or "",
-            caller_fqname=edge["caller_fqname"],
-            callee_fqname=edge["callee_fqname"],
+        targets = tuple(
+            sorted(
+                {
+                    _TargetSymbol(
+                        file_path=s["file_path"],
+                        start_line=int(s["start_line"]),
+                        end_line=int(s["end_line"]),
+                        name=_short_name(s["name"]) if s["name"] else _short_name(edge["callee_fqname"]),
+                        kind=s["kind"] or "",
+                    )
+                    for s in valid_syms
+                },
+                key=lambda t: (t.file_path, t.start_line, t.end_line, t.name, t.kind),
+            )
         )
-        if resolved.match_key not in seen_keys:
-            seen_keys.add(resolved.match_key)
-            in_repo.append(resolved)
+        dedup_key = (fp, edge["line"], targets)
+        if dedup_key not in seen_keys:
+            seen_keys.add(dedup_key)
+            in_repo.append(
+                _ResolvedEdge(
+                    call_file=fp,
+                    call_line=edge["line"],
+                    targets=targets,
+                    caller_fqname=edge["caller_fqname"],
+                    callee_fqname=edge["callee_fqname"],
+                )
+            )
 
     return {
         "in_repo": in_repo,
@@ -203,49 +275,76 @@ def _score_language(
     for e in b_side["in_repo"]:
         b_by_line[(e.call_file, e.call_line)].append(e)
 
-    matched = wrong = missed = not_judged = 0
+    matched = wrong = missed = 0
+    not_judged_no_compiler_link = 0
+    not_judged_other_name = 0
+    not_judged_other_name_sites: set[tuple[str, int]] = set()
     mismatch_counts: dict[str, int] = defaultdict(int)
     mismatch_examples: dict[str, set[tuple[str, int]]] = defaultdict(set)
 
     for site in sorted(set(a_by_line) | set(b_by_line)):
         a_edges = a_by_line.get(site, [])
         b_edges = b_by_line.get(site, [])
-        a_keys = {e.match_key: e for e in a_edges}
-        b_keys = {e.match_key: e for e in b_edges}
-        common = set(a_keys) & set(b_keys)
-        matched += len(common)
 
-        unmatched_a = [e for k, e in sorted(a_keys.items()) if k not in common]
-        unmatched_b = [e for k, e in sorted(b_keys.items()) if k not in common]
+        candidate_matches: list[tuple[tuple[int, int, int], int, int]] = []
+        for ai, ae in enumerate(a_edges):
+            for bi, be in enumerate(b_edges):
+                score = _edge_match_score(ae, be)
+                if score is not None:
+                    candidate_matches.append((score, ai, bi))
+        candidate_matches.sort(key=lambda item: (item[0], item[1], item[2]))
 
-        a_by_name: dict[str, list[_ResolvedEdge]] = defaultdict(list)
-        for ae in unmatched_a:
-            a_by_name[ae.target_name.lower()].append(ae)
+        matched_a: set[int] = set()
+        matched_b: set[int] = set()
+        for _, ai, bi in candidate_matches:
+            if ai not in matched_a and bi not in matched_b:
+                matched_a.add(ai)
+                matched_b.add(bi)
+                matched += 1
 
-        paired_a: set[tuple[str, int, str, int]] = set()
+        unmatched_a = [ae for ai, ae in enumerate(a_edges) if ai not in matched_a]
+        unmatched_b = [be for bi, be in enumerate(b_edges) if bi not in matched_b]
+
+        a_by_name: dict[str, list[int]] = defaultdict(list)
+        for idx, ae in enumerate(unmatched_a):
+            for name in ae.target_names:
+                a_by_name[name].append(idx)
+
+        paired_a: set[int] = set()
+        unpaired_b: list[_ResolvedEdge] = []
         for be in unmatched_b:
             candidates = [
-                ae
-                for ae in a_by_name.get(be.target_name.lower(), ())
-                if ae.match_key not in paired_a
+                idx
+                for name in sorted(be.target_names)
+                for idx in a_by_name.get(name, ())
+                if idx not in paired_a
             ]
             if candidates:
-                ae = candidates[0]
-                paired_a.add(ae.match_key)
+                idx = candidates[0]
+                paired_a.add(idx)
                 wrong += 1
-                kind = _classify_wrong(ae, be)
+                kind = _classify_wrong(unmatched_a[idx], be)
                 mismatch_counts[kind] += 1
                 mismatch_examples[kind].add(site)
             else:
-                not_judged += 1
+                unpaired_b.append(be)
 
-        for ae in unmatched_a:
+        has_remaining_unmatched_a = any(idx not in paired_a for idx in range(len(unmatched_a)))
+        for _ in unpaired_b:
+            if has_remaining_unmatched_a:
+                not_judged_other_name += 1
+                not_judged_other_name_sites.add(site)
+            else:
+                not_judged_no_compiler_link += 1
+
+        for idx, ae in enumerate(unmatched_a):
             missed += 1
-            if ae.match_key not in paired_a:
+            if idx not in paired_a:
                 kind = _classify_missed(ae, b_data["unresolved"])
                 mismatch_counts[kind] += 1
                 mismatch_examples[kind].add(site)
 
+    not_judged = not_judged_no_compiler_link + not_judged_other_name
     judged = matched + wrong
     too_low = file_coverage < _COVERAGE_FLOOR
     precision = None if too_low or judged == 0 else round(matched / judged, 4)
@@ -271,6 +370,11 @@ def _score_language(
         "wrong": wrong,
         "missed": missed,
         "not_judged": not_judged,
+        "not_judged_no_compiler_link": not_judged_no_compiler_link,
+        "not_judged_other_name": not_judged_other_name,
+        "not_judged_other_name_examples": [
+            f"{f}:{ln}" for f, ln in sorted(not_judged_other_name_sites)[:3]
+        ],
         "outside_repo_compiler": a_side["outside"],
         "outside_repo_fast": b_side["outside"],
         "excluded_non_compiler_file_edges": a_side["excluded_non_compiler_file"],
@@ -326,8 +430,15 @@ def format_report(report: dict[str, Any]) -> str:
                 f"{lang}: coverage={cov_str} precision={prec} recall={rec} "
                 f"matched={stats['matched']} judged={stats['judged']} wrong={stats['wrong']} "
                 f"missed={stats['missed']} not_judged={stats['not_judged']} "
+                f"not_judged_no_compiler_link={stats['not_judged_no_compiler_link']} "
+                f"not_judged_other_name={stats['not_judged_other_name']} "
                 f"outside_repo={stats['outside_repo_compiler']}/{stats['outside_repo_fast']}"
             )
+            if stats["not_judged_other_name_examples"]:
+                ex = ", ".join(stats["not_judged_other_name_examples"])
+                lines.append(
+                    f"  not_judged_other_name: {stats['not_judged_other_name']} ({ex})"
+                )
         if (
             stats["excluded_non_compiler_file_edges"]
             or stats["excluded_non_call_edges"]

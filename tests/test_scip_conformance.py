@@ -59,6 +59,7 @@ def _sym_rec(
     file_path: str,
     start_line: int,
     *,
+    end_line: int | None = None,
     kind: str = "function",
 ) -> dict:
     return {
@@ -67,8 +68,8 @@ def _sym_rec(
         "kind": kind,
         "file_path": file_path,
         "start_line": start_line,
-        "end_line": start_line + 3,
-        "body_sha256": f"body-{fqname}",
+        "end_line": end_line if end_line is not None else start_line + 3,
+        "body_sha256": f"body-{fqname}-{start_line}",
     }
 
 
@@ -428,10 +429,15 @@ def test_not_judged_when_compiler_has_no_link_on_line(tmp_path: Path) -> None:
     report = compare_indexes(a_db, b_db)
     py = report["languages"]["python"]
     assert py["not_judged"] == 1
+    assert py["not_judged_no_compiler_link"] == 1
+    assert py["not_judged_other_name"] == 0
     assert py["wrong"] == 0
     assert py["judged"] == 0
     assert py["matched"] == 0
     assert py["missed"] == 0
+    text = format_report(report)
+    assert "not_judged_no_compiler_link=1" in text
+    assert "not_judged_other_name=0" in text
 
 
 def test_cli_json_output_and_determinism(tmp_path: Path) -> None:
@@ -566,3 +572,191 @@ def test_same_line_multiple_mismatches_counted_per_edge(tmp_path: Path) -> None:
     kinds = {m["kind"]: m for m in py["mismatches"]}
     assert kinds["missed_cross_file_call"]["count"] == 2
     assert kinds["missed_cross_file_call"]["examples"] == ["app.py:10"]
+
+
+def test_decorated_python_function_matches_by_span(tmp_path: Path) -> None:
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[_file_rec("app.py", tier="scip"), _file_rec("lib.py", tier="scip")],
+        symbols=[
+            _sym_rec("scip::app.run", "run", "app.py", 1, end_line=8),
+            _sym_rec("scip::lib.compute", "compute", "lib.py", 11, end_line=15),
+        ],
+        call_edges=[_edge_rec("scip::app.run", "scip::lib.compute", "app.py", 4)],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("app.py", tier="tree-sitter"),
+            _file_rec("lib.py", tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("app.run", "run", "app.py", 1, end_line=8),
+            _sym_rec("lib.compute", "compute", "lib.py", 10, end_line=15),
+        ],
+        call_edges=[_edge_rec("app.run", "lib.compute", "app.py", 4)],
+    )
+
+    report = compare_indexes(a_db, b_db)
+    py = report["languages"]["python"]
+    assert py["matched"] == 1
+    assert py["wrong"] == 0
+    assert py["missed"] == 0
+    assert py["precision"] == 1.0
+    assert py["recall"] == 1.0
+
+
+def test_annotated_java_method_matches_by_span(tmp_path: Path) -> None:
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[
+            _file_rec("App.java", language="java", tier="scip"),
+            _file_rec("Service.java", language="java", tier="scip"),
+        ],
+        symbols=[
+            _sym_rec("scip::App.main", "main", "App.java", 2, end_line=10, kind="method"),
+            _sym_rec("scip::Service.save", "save", "Service.java", 11, end_line=16, kind="method"),
+        ],
+        call_edges=[_edge_rec("scip::App.main", "scip::Service.save", "App.java", 5)],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("App.java", language="java", tier="tree-sitter"),
+            _file_rec("Service.java", language="java", tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("App.main", "main", "App.java", 1, end_line=10, kind="method"),
+            _sym_rec("Service.save", "save", "Service.java", 10, end_line=16, kind="method"),
+        ],
+        call_edges=[_edge_rec("App.main", "Service.save", "App.java", 5)],
+    )
+
+    report = compare_indexes(a_db, b_db)
+    java = report["languages"]["java"]
+    assert java["matched"] == 1
+    assert java["wrong"] == 0
+    assert java["missed"] == 0
+    assert java["precision"] == 1.0
+    assert java["recall"] == 1.0
+
+
+def test_nested_symbols_same_name_choose_smallest_enclosing_span(tmp_path: Path) -> None:
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[_file_rec("app.py", tier="scip"), _file_rec("lib.py", tier="scip")],
+        symbols=[
+            _sym_rec("app.main", "main", "app.py", 1, end_line=10),
+            _sym_rec("lib.outer_helper", "helper", "lib.py", 1, end_line=50),
+            _sym_rec("lib.inner_helper", "helper", "lib.py", 10, end_line=15),
+        ],
+        call_edges=[
+            _edge_rec("app.main", "lib.outer_helper", "app.py", 5),
+            _edge_rec("app.main", "lib.inner_helper", "app.py", 5),
+        ],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("app.py", tier="tree-sitter"),
+            _file_rec("lib.py", tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("app.main", "main", "app.py", 1, end_line=10),
+            _sym_rec("lib.inner_helper", "helper", "lib.py", 11, end_line=14),
+        ],
+        call_edges=[_edge_rec("app.main", "lib.inner_helper", "app.py", 5)],
+    )
+
+    report = compare_indexes(a_db, b_db)
+    py = report["languages"]["python"]
+    assert py["matched"] == 1
+    assert py["missed"] == 1
+    assert py["wrong"] == 0
+    kinds = {m["kind"]: m for m in py["mismatches"]}
+    assert "missed_cross_file_call" in kinds
+
+
+def test_not_judged_other_name_reported_with_examples(tmp_path: Path) -> None:
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[_file_rec("app.py", tier="scip"), _file_rec("lib.py", tier="scip")],
+        symbols=[
+            _sym_rec("app.main", "main", "app.py", 1),
+            _sym_rec("lib.alpha", "alpha", "lib.py", 5),
+            _sym_rec("lib.beta", "beta", "lib.py", 15),
+        ],
+        call_edges=[
+            _edge_rec("app.main", "lib.alpha", "app.py", 10),
+            _edge_rec("app.main", "lib.alpha", "app.py", 11),
+            _edge_rec("app.main", "lib.alpha", "app.py", 12),
+            _edge_rec("app.main", "lib.alpha", "app.py", 13),
+        ],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("app.py", tier="tree-sitter"),
+            _file_rec("lib.py", tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("app.main", "main", "app.py", 1),
+            _sym_rec("lib.alpha", "alpha", "lib.py", 5),
+            _sym_rec("lib.beta", "beta", "lib.py", 15),
+        ],
+        call_edges=[
+            _edge_rec("app.main", "lib.beta", "app.py", 10),
+            _edge_rec("app.main", "lib.beta", "app.py", 11),
+            _edge_rec("app.main", "lib.beta", "app.py", 12),
+            _edge_rec("app.main", "lib.beta", "app.py", 13),
+        ],
+    )
+
+    report = compare_indexes(a_db, b_db)
+    py = report["languages"]["python"]
+    assert py["not_judged"] == 4
+    assert py["not_judged_other_name"] == 4
+    assert py["not_judged_no_compiler_link"] == 0
+    assert py["not_judged_other_name_examples"] == ["app.py:10", "app.py:11", "app.py:12"]
+    text = format_report(report)
+    assert "not_judged_no_compiler_link=0" in text
+    assert "not_judged_other_name=4" in text
+    assert "app.py:10, app.py:11, app.py:12" in text
+
+
+def test_duplicate_fqname_symbols_match_any_row(tmp_path: Path) -> None:
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[
+            _file_rec("app.py", tier="scip"),
+            _file_rec("a_mod.py", tier="scip"),
+            _file_rec("b_mod.py", tier="scip"),
+        ],
+        symbols=[
+            _sym_rec("app.main", "main", "app.py", 1),
+            _sym_rec("shared.helper", "helper", "a_mod.py", 5, end_line=8),
+            _sym_rec("shared.helper", "helper", "b_mod.py", 20, end_line=24),
+        ],
+        call_edges=[_edge_rec("app.main", "shared.helper", "app.py", 3)],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("app.py", tier="tree-sitter"),
+            _file_rec("a_mod.py", tier="tree-sitter"),
+            _file_rec("b_mod.py", tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("app.main", "main", "app.py", 1),
+            _sym_rec("a_mod.helper", "helper", "a_mod.py", 5, end_line=8),
+        ],
+        call_edges=[_edge_rec("app.main", "a_mod.helper", "app.py", 3)],
+    )
+
+    report = compare_indexes(a_db, b_db)
+    py = report["languages"]["python"]
+    assert py["matched"] == 1
+    assert py["wrong"] == 0
+    assert py["missed"] == 0
+    assert py["precision"] == 1.0
+    assert py["recall"] == 1.0
