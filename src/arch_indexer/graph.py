@@ -8,7 +8,7 @@ import contextlib
 import json
 import re
 import tomllib
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -1491,10 +1491,70 @@ def _collect_infra_boundaries(
     file_host_idents: dict[tuple[str, int, str], set[str]] = {}
     file_lines_by_path: dict[str, list[str]] = {}
     symbol_host_bindings: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    feign_unknown_host_syms: set[str] = set()
+    feign_syms_by_file: dict[str, list[dict[str, Any]]] | None = None
 
     for fact in fact_rows:
         fkind = fact.get("kind")
-        if fkind == "literal_const":
+        if fkind == "decorator":
+            fname_fq = str(fact.get("name_fqname") or "")
+            fname_txt = str(fact.get("name_text") or "")
+            if fname_fq == "org.springframework.cloud.openfeign.FeignClient" or fname_txt in (
+                "FeignClient",
+                "org.springframework.cloud.openfeign.FeignClient",
+            ):
+                fp = fact["file_path"]
+                d_line = int(fact["line"])
+                d_args = _json_list(fact.get("args_json"))
+                url_val: str | None = None
+                for arg in d_args:
+                    atext = str(arg.get("text") or "").strip()
+                    m_url = re.match(r'^url\s*=\s*"([^"]*)"$', atext)
+                    if m_url:
+                        url_val = m_url.group(1)
+                        break
+                host_l: str | None = None
+                if url_val and "${" not in url_val and "#{" not in url_val:
+                    m_lit = _URL_LITERAL_RE.search(url_val)
+                    if m_lit:
+                        parsed_url = urlparse(m_lit.group(0))
+                        if parsed_url.hostname:
+                            host_l = parsed_url.hostname.lower()
+                # symbols_by_file is the caller index and omits interface symbols, so
+                # gather this file's declared symbols from symbols_by_fqname instead.
+                if feign_syms_by_file is None:
+                    feign_syms_by_file = defaultdict(list)
+                    for sym in symbols_by_fqname.values():
+                        feign_syms_by_file[str(sym.get("file_path"))].append(sym)
+                file_syms = feign_syms_by_file.get(fp, [])
+                iface_syms = [
+                    s
+                    for s in file_syms
+                    if s.get("kind") in ("interface", "class")
+                    and int(s.get("start_line") or 0) <= d_line <= int(s.get("end_line") or 0)
+                ]
+                iface_sym = (
+                    min(
+                        iface_syms,
+                        key=lambda s: int(s.get("end_line") or 0) - int(s.get("start_line") or 0),
+                    )
+                    if iface_syms
+                    else None
+                )
+                if iface_sym and iface_sym.get("fqname"):
+                    iface_fq = str(iface_sym["fqname"])
+                    target_fqs = [iface_fq] + [
+                        str(s["fqname"])
+                        for s in file_syms
+                        if s.get("fqname") and str(s["fqname"]).startswith(f"{iface_fq}.")
+                    ]
+                    if host_l:
+                        ev = {"path": fp, "line": d_line}
+                        for tfq in target_fqs:
+                            symbol_host_bindings.setdefault(tfq, []).append((host_l, ev))
+                    else:
+                        feign_unknown_host_syms.update(target_fqs)
+        elif fkind == "literal_const":
             pl = _json_obj(fact.get("args_json"))
             if isinstance(pl, dict) and isinstance(pl.get("value"), str):
                 m = _URL_LITERAL_RE.search(pl["value"])
@@ -1825,6 +1885,8 @@ def _collect_infra_boundaries(
     def best_host_for(
         source_fq: str, file_path: str, line: int | None = None
     ) -> tuple[str, dict[str, Any]] | None:
+        if source_fq in feign_unknown_host_syms:
+            return None
         sym_hits = symbol_host_bindings.get(source_fq)
         if sym_hits and line is not None:
             for host, ev in sym_hits:
@@ -2411,6 +2473,28 @@ def _is_non_mutating_config_accessor(target_fqname: str, target_sym: dict[str, A
     return not _MUTATING_CONFIG_METHOD_RE.match(short[:1].lower() + short[1:])
 
 
+_JAVA_CLIENT_FACTORIES = frozenset(
+    ["build", "builder", "createDefault", "defaultClient", "fromEnv", "newBuilder", "standard"]
+)
+_JAVA_FACTORY_OWNERS = ("Client", "Clients", "Services", "Factory")
+
+
+def _is_java_client_factory(fact: dict[str, Any]) -> bool:
+    """Whether a Java call only makes a client (``S3Client.builder()``) and sends nothing.
+
+    ``create`` and ``with...`` are requests in many SDKs, on objects (``messages.create``) and
+    on types (Stripe's ``Charge.create``). They count as setup only when called on a type:
+    ``with...`` on any, ``create`` on one named as a client or factory (``S3Client.create``).
+    """
+    fqname, text = str(fact["name_fqname"]), str(fact.get("name_text") or "")
+    owner, _, name = fqname.rpartition(".")
+    if name in _JAVA_CLIENT_FACTORIES:
+        return True
+    if "." not in text or "(" in text or not f".{fqname}".endswith(f".{text}"):
+        return False
+    return name.startswith("with") or (name == "create" and owner.endswith(_JAVA_FACTORY_OWNERS))
+
+
 def build_graph(
     store: IndexStore,
     repo_path: str | Path,
@@ -2669,8 +2753,33 @@ def build_graph(
         classifier=boundary_classifier,
         eco_by_file=eco_by_file,
     )
+    known_calls = {(r["file_path"], int(r["line"]), str(r["symbol_fqname"])) for r in ref_rows}
+    fact_calls = [
+        {
+            "symbol_fqname": f["name_fqname"],
+            "file_path": f["file_path"],
+            "line": int(f["line"]),
+            "col": f.get("col"),
+            "ref_kind": "call",
+            "ref_role": (
+                "constructor_call"
+                if (
+                    isinstance(extra := _json_obj(f.get("extra_json")), dict)
+                    and extra.get("new") is True
+                )
+                or _is_java_client_factory(f)
+                else "method_call"
+            ),
+        }
+        for f in all_fact_rows
+        if f.get("kind") == "call"
+        and str(f.get("file_path")).endswith(".java")
+        and f.get("name_fqname")
+        and f["name_fqname"] not in symbols_by_fqname
+        and (f["file_path"], int(f["line"]), f["name_fqname"]) not in known_calls
+    ]
     boundaries, boundary_candidates = _collect_boundaries(
-        ref_rows,
+        [*ref_rows, *fact_calls],
         unresolved_rows,
         symbols_by_file,
         symbols_by_fqname,

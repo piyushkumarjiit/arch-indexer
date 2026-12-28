@@ -1481,6 +1481,7 @@ def _class_entry_context(
         "grpc": grpc_service,
         "jaxrs_path": _annotation_path(_annotation_args(names["Path"])) if "Path" in names else "",
         "listener": listener,
+        "is_feign": node.type == "interface_declaration" and "FeignClient" in names,
     }
 
 
@@ -1591,6 +1592,135 @@ def _strip_java_type_name(type_node: Node | None, source_bytes: bytes) -> str:
     return declared.rsplit(None, 1)[-1]
 
 
+_EXTERNAL_HTTP_CLIENT_TYPES: dict[str, str] = {
+    "RestTemplate": "org.springframework.web.client.RestTemplate",
+    "RestClient": "org.springframework.web.client.RestClient",
+    "RestClient.Builder": "org.springframework.web.client.RestClient.Builder",
+    "WebClient": "org.springframework.web.reactive.function.client.WebClient",
+    "WebClient.Builder": "org.springframework.web.reactive.function.client.WebClient.Builder",
+    "HttpClient": "java.net.http.HttpClient",
+    "HttpClient.Builder": "java.net.http.HttpClient.Builder",
+}
+
+
+def _build_wildcard_pkg_map(types_by_short: dict[str, str]) -> dict[str, dict[str, str]]:
+    by_pkg: dict[str, dict[str, str]] = {}
+    for short_name, fq_name in types_by_short.items():
+        suffix = f".{short_name}"
+        if fq_name.endswith(suffix):
+            by_pkg.setdefault(fq_name[: -len(suffix)], {})[short_name] = fq_name
+    return by_pkg
+
+
+_EXTERNAL_HTTP_CLIENT_TYPE_SET: frozenset[str] = frozenset(_EXTERNAL_HTTP_CLIENT_TYPES.values())
+_EXTERNAL_HTTP_CLIENT_WILDCARD_PKGS: dict[str, dict[str, str]] = _build_wildcard_pkg_map(
+    _EXTERNAL_HTTP_CLIENT_TYPES
+)
+_EXTERNAL_HTTP_PACKAGE_PREFIXES: tuple[str, ...] = (
+    "org.springframework.web.client.",
+    "org.springframework.web.reactive.function.client.",
+    "java.net.http.",
+)
+_HTTP_CLIENT_STATIC_OR_BUILD_RETURN_TYPES: dict[str, str] = {
+    "org.springframework.web.reactive.function.client.WebClient.Builder.build": (
+        "org.springframework.web.reactive.function.client.WebClient"
+    ),
+    "org.springframework.web.reactive.function.client.WebClient.create": (
+        "org.springframework.web.reactive.function.client.WebClient"
+    ),
+    "org.springframework.web.reactive.function.client.WebClient.builder": (
+        "org.springframework.web.reactive.function.client.WebClient.Builder"
+    ),
+    "org.springframework.web.reactive.function.client.WebClient.mutate": (
+        "org.springframework.web.reactive.function.client.WebClient.Builder"
+    ),
+    "org.springframework.web.client.RestClient.Builder.build": (
+        "org.springframework.web.client.RestClient"
+    ),
+    "org.springframework.web.client.RestClient.create": (
+        "org.springframework.web.client.RestClient"
+    ),
+    "org.springframework.web.client.RestClient.builder": (
+        "org.springframework.web.client.RestClient.Builder"
+    ),
+    "org.springframework.web.client.RestClient.mutate": (
+        "org.springframework.web.client.RestClient.Builder"
+    ),
+    "java.net.http.HttpClient.newHttpClient": "java.net.http.HttpClient",
+    "java.net.http.HttpClient.newBuilder": "java.net.http.HttpClient.Builder",
+    "java.net.http.HttpClient.Builder.build": "java.net.http.HttpClient",
+}
+_HTTP_CLIENT_VERB_METHODS: frozenset[str] = frozenset(
+    {"get", "head", "post", "put", "patch", "delete", "options", "method"}
+)
+_HTTP_CLIENT_SPEC_TERMINAL_METHODS: frozenset[str] = frozenset(
+    {"retrieve", "exchange", "exchangeToMono", "exchangeToFlux"}
+)
+
+
+def _resolve_external_http_type(
+    declared: str,
+    external_imports: dict[str, str] | None = None,
+    wildcard_imports: tuple[str, ...] | list[str] = (),
+) -> str | None:
+    """Resolve an external HTTP client type only from explicit/wildcard imports or FQN."""
+    if not declared:
+        return None
+    if declared in _EXTERNAL_HTTP_CLIENT_TYPE_SET:
+        return declared
+    if external_imports:
+        if declared in external_imports:
+            cand = external_imports[declared]
+            if cand in _EXTERNAL_HTTP_CLIENT_TYPE_SET:
+                return cand
+        if "." in declared:
+            head, rest = declared.split(".", 1)
+            if head in external_imports:
+                cand = f"{external_imports[head]}.{rest}"
+                if cand in _EXTERNAL_HTTP_CLIENT_TYPE_SET:
+                    return cand
+    for pkg in wildcard_imports:
+        pkg_map = _EXTERNAL_HTTP_CLIENT_WILDCARD_PKGS.get(pkg)
+        if pkg_map and declared in pkg_map:
+            return pkg_map[declared]
+    return None
+
+
+def _resolve_external_http_return_type(target_fq: str) -> str | None:
+    """Return the next receiver type in a Java HTTP client fluent chain, if known."""
+    if not target_fq:
+        return None
+    if target_fq in _HTTP_CLIENT_STATIC_OR_BUILD_RETURN_TYPES:
+        return _HTTP_CLIENT_STATIC_OR_BUILD_RETURN_TYPES[target_fq]
+    if "." not in target_fq:
+        return None
+    owner, method = target_fq.rsplit(".", 1)
+    if owner in (
+        "org.springframework.web.reactive.function.client.WebClient.Builder",
+        "org.springframework.web.client.RestClient.Builder",
+        "java.net.http.HttpClient.Builder",
+    ):
+        return owner
+    if owner == "org.springframework.web.reactive.function.client.WebClient":
+        if method in _HTTP_CLIENT_VERB_METHODS:
+            return "org.springframework.web.reactive.function.client.WebClient.RequestHeadersSpec"
+        return None
+    if owner == "org.springframework.web.client.RestClient":
+        if method in _HTTP_CLIENT_VERB_METHODS:
+            return "org.springframework.web.client.RestClient.RequestHeadersSpec"
+        return None
+    if (
+        owner
+        in (
+            "org.springframework.web.reactive.function.client.WebClient.RequestHeadersSpec",
+            "org.springframework.web.client.RestClient.RequestHeadersSpec",
+        )
+        and method not in _HTTP_CLIENT_SPEC_TERMINAL_METHODS
+    ):
+        return owner
+    return None
+
+
 def _resolve_java_type(
     type_node: Node | None,
     file_imports: dict[str, str],
@@ -1599,6 +1729,8 @@ def _resolve_java_type(
     known_prefixes: set[str],
     known_names: dict[str, str],
     source_bytes: bytes,
+    external_imports: dict[str, str] | None = None,
+    wildcard_imports: tuple[str, ...] | list[str] = (),
 ) -> str | None:
     declared = _strip_java_type_name(type_node, source_bytes)
     if not declared or declared == "var":
@@ -1609,8 +1741,14 @@ def _resolve_java_type(
         cand = f"{pkg_name}.{declared}"
         if cand in known_fqnames or cand in known_prefixes:
             return cand
+    ext_type = _resolve_external_http_type(declared, external_imports, ())
+    if ext_type is not None:
+        return ext_type
     if declared in known_names:
         return known_names[declared]
+    ext_wildcard = _resolve_external_http_type(declared, None, wildcard_imports)
+    if ext_wildcard is not None:
+        return ext_wildcard
     if "." in declared:
         return declared
     return None
@@ -1638,6 +1776,8 @@ class _JavaTypeCtx:
     method_return_types: dict[str, str]
     method_return_elem_types: dict[str, str]
     source_bytes: bytes
+    external_imports: dict[str, str] = field(default_factory=dict)
+    wildcard_imports: tuple[str, ...] = ()
 
 
 def _extract_generic_elem_type(
@@ -1751,6 +1891,8 @@ def _collect_file_field_types(
     known_prefixes: set[str],
     known_names: dict[str, str],
     source_bytes: bytes,
+    external_imports: dict[str, str] | None = None,
+    wildcard_imports: tuple[str, ...] | list[str] = (),
 ) -> dict[str, dict[str, tuple[str | None, str | None]]]:
     """Collect ``(field_type, elem_type)`` pairs scoped per declaring class."""
     fields_by_class: dict[str, dict[str, tuple[str | None, str | None]]] = {}
@@ -1776,6 +1918,8 @@ def _collect_file_field_types(
                     known_prefixes,
                     known_names,
                     source_bytes,
+                    external_imports=external_imports,
+                    wildcard_imports=wildcard_imports,
                 )
                 if resolved_type is None:
                     resolved_type = _strip_java_type_name(type_node, source_bytes)
@@ -1836,6 +1980,8 @@ def _match_java_binding(
         ctx.known_prefixes,
         ctx.known_names,
         ctx.source_bytes,
+        external_imports=ctx.external_imports,
+        wildcard_imports=ctx.wildcard_imports,
     )
     elem_type = _extract_generic_elem_type(
         type_node,
@@ -1862,7 +2008,7 @@ def _resolve_local_receiver_type(
     depth: int = 0,
 ) -> tuple[str | None, str | None, bool]:
     def resolve_var_init(val_node: Node | None) -> tuple[str | None, str | None]:
-        if val_node is None or depth >= 6:
+        if val_node is None or depth >= 16:
             return None, None
         return _resolve_expr_type(val_node, current_class, ctx, depth=depth + 1)
 
@@ -1978,7 +2124,7 @@ def _resolve_expr_type(
     depth: int = 0,
 ) -> tuple[str | None, str | None]:
     """Resolve ``(type_fqname, generic_elem_fqname)`` for a Java receiver or initializer."""
-    if expr_node is None or depth > 6:
+    if expr_node is None or depth > 16:
         return None, None
     node = _unwrapped_java_node(expr_node)
     if node is None:
@@ -1994,6 +2140,8 @@ def _resolve_expr_type(
             ctx.known_prefixes,
             ctx.known_names,
             ctx.source_bytes,
+            external_imports=ctx.external_imports,
+            wildcard_imports=ctx.wildcard_imports,
         )
         if resolved is None and node.type == "object_creation_expression":
             resolved = _strip_java_type_name(t_node, ctx.source_bytes) or None
@@ -2031,8 +2179,14 @@ def _resolve_expr_type(
             cand = f"{ctx.pkg_name}.{ident}"
             if cand in ctx.known_fqnames or cand in ctx.known_prefixes:
                 return cand, None
+        ext_type = _resolve_external_http_type(ident, ctx.external_imports, ())
+        if ext_type is not None:
+            return ext_type, None
         if ident[:1].isupper() and ident in ctx.known_names:
             return ctx.known_names[ident], None
+        ext_wildcard = _resolve_external_http_type(ident, None, ctx.wildcard_imports)
+        if ext_wildcard is not None:
+            return ext_wildcard, None
         return None, None
 
     if node.type == "field_access":
@@ -2044,12 +2198,18 @@ def _resolve_expr_type(
             )
         if text in ctx.known_fqnames or text in ctx.known_prefixes:
             return text, None
+        ext_type = _resolve_external_http_type(text, ctx.external_imports, ctx.wildcard_imports)
+        if ext_type is not None:
+            return ext_type, None
         return None, None
 
     if node.type == "scoped_identifier":
         text = _get_node_text(node, ctx.source_bytes).strip()
         if text in ctx.known_fqnames or text in ctx.known_prefixes:
             return text, None
+        ext_type = _resolve_external_http_type(text, ctx.external_imports, ctx.wildcard_imports)
+        if ext_type is not None:
+            return ext_type, None
         return None, None
 
     if node.type == "method_invocation":
@@ -2060,7 +2220,10 @@ def _resolve_expr_type(
             _, obj_elem = _resolve_expr_type(obj_node, current_class, ctx, depth=depth + 1)
             return None, obj_elem
         target_fq = _resolve_invocation_fqname(node, current_class, ctx, depth=depth + 1)
-        return ctx.method_return_types.get(target_fq), ctx.method_return_elem_types.get(target_fq)
+        ret_t = ctx.method_return_types.get(target_fq) or _resolve_external_http_return_type(
+            target_fq
+        )
+        return ret_t, ctx.method_return_elem_types.get(target_fq)
 
     return None, None
 
@@ -3131,6 +3294,8 @@ class JavaPlugin(LanguagePlugin):
     ) -> None:
         """Extract imports, call references, Spring annotations and facts."""
         file_imports: dict[str, str] = {}
+        external_imports: dict[str, str] = {}
+        seen_unresolved_imports: set[str] = set()
         const_imports, wildcard_imports = _collect_import_maps(root, source_bytes)
         columns = LineColumns(source_bytes)
         is_test = not include_tests and is_test_path(rel_path)
@@ -3141,6 +3306,9 @@ class JavaPlugin(LanguagePlugin):
             if child.type == "import_declaration":
                 line = child.start_point[0] + 1
                 col = child.start_point[1]
+                imp_text = _get_node_text(child, source_bytes).strip()
+                is_static = imp_text.startswith("import static")
+                is_wildcard = "*" in imp_text
                 for c in child.children:
                     if c.type in ("scoped_identifier", "identifier"):
                         raw_sym = _get_node_text(c, source_bytes).strip()
@@ -3155,7 +3323,8 @@ class JavaPlugin(LanguagePlugin):
                                     "ref_kind": "import",
                                 }
                             )
-                            file_imports[simple_name] = raw_sym
+                            if not is_static and not is_wildcard:
+                                file_imports[simple_name] = raw_sym
                         else:
                             unresolved_refs.append(
                                 {
@@ -3166,6 +3335,9 @@ class JavaPlugin(LanguagePlugin):
                                     "ref_kind": "import",
                                 }
                             )
+                            seen_unresolved_imports.add(raw_sym)
+                            if not is_static and not is_wildcard:
+                                external_imports[simple_name] = raw_sym
 
         fields_by_class = _collect_file_field_types(
             root,
@@ -3175,6 +3347,8 @@ class JavaPlugin(LanguagePlugin):
             known_prefixes,
             known_names,
             source_bytes,
+            external_imports=external_imports,
+            wildcard_imports=wildcard_imports,
         )
         type_ctx = _JavaTypeCtx(
             file_imports=file_imports,
@@ -3186,6 +3360,8 @@ class JavaPlugin(LanguagePlugin):
             method_return_types=ret_types,
             method_return_elem_types=ret_elem_types,
             source_bytes=source_bytes,
+            external_imports=external_imports,
+            wildcard_imports=tuple(wildcard_imports),
         )
 
         walk_stack: list[tuple[Node, str, list[str], list[str], dict[str, Any]]] = [
@@ -3253,6 +3429,19 @@ class JavaPlugin(LanguagePlugin):
                             "ref_kind": "call",
                         }
                     )
+                    if target_fqname.startswith(_EXTERNAL_HTTP_PACKAGE_PREFIXES):
+                        ext_pkg = target_fqname.rsplit(".", 1)[0]
+                        if ext_pkg not in seen_unresolved_imports:
+                            seen_unresolved_imports.add(ext_pkg)
+                            unresolved_refs.append(
+                                {
+                                    "file_path": rel_path,
+                                    "line": line,
+                                    "raw_symbol": ext_pkg,
+                                    "language": "java",
+                                    "ref_kind": "type",
+                                }
+                            )
 
             elif node.type == "method_reference":
                 line = node.start_point[0] + 1
@@ -3314,6 +3503,44 @@ class JavaPlugin(LanguagePlugin):
                     ),
                     *method_guards,
                 ]
+
+                is_feign = bool(class_ctx.get("is_feign"))
+                if is_feign:
+                    has_mapping = any(
+                        re.search(
+                            r"@(RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping)\b",
+                            ann,
+                        )
+                        for ann in annotations
+                    )
+                    if has_mapping and not is_test:
+                        feign_sym = "org.springframework.cloud.openfeign.FeignClient"
+                        if feign_sym not in seen_unresolved_imports:
+                            seen_unresolved_imports.add(feign_sym)
+                            unresolved_refs.append(
+                                {
+                                    "file_path": rel_path,
+                                    "line": m_line,
+                                    "raw_symbol": feign_sym,
+                                    "language": "java",
+                                    "ref_kind": "type",
+                                }
+                            )
+                        references.append(
+                            {
+                                "symbol_fqname": f"{feign_sym}.request",
+                                "file_path": rel_path,
+                                "line": m_line,
+                                "col": m_col,
+                                "ref_kind": "call",
+                                "ref_role": "method_call",
+                            }
+                        )
+                    walk_stack.extend(
+                        (child, child_class, child_base_paths, child_auth, child_ctx)
+                        for child in reversed(node.children)
+                    )
+                    continue
 
                 seen_method_routes: set[tuple[str, str]] = set()
                 for ann in annotations:
