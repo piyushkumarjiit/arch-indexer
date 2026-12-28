@@ -90,6 +90,17 @@ def _login_key(key: Node | None) -> bool:
     return bool(ar._PY_IDENTITY.match(f"session.{text}")) or text == "_user_id"
 
 
+def _bad_key(key: Node | None) -> bool:
+    prefixed = bool(key and not (key.text or b"").startswith((b'"', b"'")))
+    return (
+        key is None
+        or key.type != "string"
+        or prefixed
+        or bool(re.search(r"[{\\]", _txt(key)))
+        or _login_key(key)
+    )
+
+
 def _stored(n: Node) -> bool:
     """Whether a statement writes to ``n``."""
     while n.parent and re.search("pattern|target|parenthesized", n.parent.type):
@@ -105,11 +116,30 @@ def _bound(fn: Node | None) -> dict[str, list[tuple[Node, Node | None]]]:
     while fn is not None:
         for n in _walk(fn):
             kind = n.parent.type if n.type == "identifier" and n.parent else ""
+            imp = n.parent.parent if kind == "dotted_name" and n.parent else None
+            defined = kind in {"function_definition", "class_definition"} and _f(n.parent, "name") == n
+            if defined and _around(n.parent) == fn:
+                found.setdefault(_txt(n), []).append((n, None))
+                continue
             if kind != "nonlocal_statement" and (not kind or _around(n) != fn):
                 continue
             plain = kind == "assignment" and _f(n.parent, "left") == n
             walrus = kind == "named_expression" and _f(n.parent, "name") == n
-            if plain or walrus or _stored(n) or re.search("parameter|pattern|target|nonlocal", kind):
+            aliased = kind == "aliased_import" and _f(n.parent, "alias") == n
+            imported = bool(
+                imp
+                and imp.type in {"import_statement", "import_from_statement"}
+                and n.parent in imp.children_by_field_name("name")
+                and n.parent.children[0] == n
+            )
+            if (
+                plain
+                or walrus
+                or aliased
+                or imported
+                or _stored(n)
+                or re.search("parameter|pattern|target|nonlocal|global", kind)
+            ):
                 found.setdefault(_txt(n), []).append((n, _f(n.parent, "right") if plain else None))
         fn = _around(fn)
     return found
@@ -377,7 +407,8 @@ class HookReader:
         if (
             (kind == "subscript" and _stored(n) and _ID_WRITE.search(_txt(n)))
             or (self.whole and _stored(n) and re.split(r"\W", _txt(n))[0] in self.stranger.bound)
-            or (self.whole and kind == "pair" and _login_key(_f(n, "key")))
+            or (self.whole and kind == "pair" and _bad_key(_f(n, "key")))
+            or (self.whole and kind == "keyword_argument" and _login_key(_f(n, "name")))
         ):
             raise _Exit("unresolved")
         for c in [_f(n, "value")] if kind == "keyword_argument" else _kids(n):
@@ -430,7 +461,7 @@ class HookReader:
         name = attr or _txt(fn)
         lib = self.library(fn)
         dynamic = _DYNAMIC.match(lib.rpartition(".")[2] + args) or _DYNAMIC.match(name + args)
-        if dynamic or (self.whole and re.match(r"(setdefault|update)\(|dict\(.*=", name + args)):
+        if dynamic or (self.whole and re.match(r"(setdefault|update)\(|dict\((?!\s*\))", name + args)):
             raise _Exit("unresolved")
         if fn.type == "lambda" or (attr and lib and not self.is_given(name)):
             return
@@ -514,7 +545,13 @@ class HookReader:
         name, lib = _txt(n), self.library(n)
         if _SESSION.match(lib) or (name == "session" and name not in self.stranger.bound):
             self.session(n)
-        elif not lib and name not in self.stranger.bound:
+        elif not lib and (
+            name not in self.stranger.bound
+            or any(
+                at.parent and at.parent.type == "function_definition"
+                for at, _ in self.stranger.bound[name]
+            )
+        ):
             self.follow(name, [d for d in self.defs(name) if not self.method(d[1])])
 
     def attribute(self, n: Node) -> None:
@@ -545,14 +582,7 @@ class HookReader:
             raise _Exit("unresolved")
         elif _SESSION_USES.match(attr) or (key and _f(p, "value") == n and not _stored(p)):
             return
-        prefixed = bool(key and not (key.text or b"").startswith((b'"', b"'")))
-        if (
-            key is None
-            or key.type != "string"
-            or prefixed
-            or re.search(r"[{\\]", _txt(key))
-            or _login_key(key)
-        ):
+        if _bad_key(key):
             raise _Exit("unresolved")
 
     def follow(self, name: str, found: list[tuple[str, Node]]) -> None:
