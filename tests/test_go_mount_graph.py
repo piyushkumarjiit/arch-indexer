@@ -241,3 +241,127 @@ func main() {
     by_route = {ep["route_or_trigger"]: ep for ep in eps}
     assert json.loads(by_route["/api/open"]["auth_symbols_json"]) == []
     assert "authMw" in json.loads(by_route["/api/secret"]["auth_symbols_json"])
+
+
+def test_cross_fn_inline_guard_order_pos_and_no_leak(tmp_path: Path) -> None:
+    repo = tmp_path / "cross_fn_inline_guard"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n\ngo 1.22\n", encoding="utf-8")
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+	"net/http"
+	"github.com/gin-gonic/gin"
+)
+
+func list(c *gin.Context) {}
+
+func authMw(c *gin.Context) {
+	c.AbortWithStatus(http.StatusUnauthorized)
+}
+
+func register(rg gin.IRouter) {
+	rg.GET("/items", list)
+}
+
+func main() {
+	r := gin.Default()
+	register(r.Group("/v1", authMw))
+	register(r.Group("/v2"))
+	r.Run()
+}
+""",
+        encoding="utf-8",
+    )
+    eps = _index_go(repo)
+    by_route = {ep["route_or_trigger"]: ep for ep in eps}
+    assert "/v1/items" in by_route
+    assert "/v2/items" in by_route
+    assert "authMw" in json.loads(by_route["/v1/items"]["auth_symbols_json"])
+    assert json.loads(by_route["/v2/items"]["auth_symbols_json"]) == []
+
+
+def test_returned_router_factory_guards_survive_smaller_caller_offset(tmp_path: Path) -> None:
+    repo = tmp_path / "returned_factory_guards"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n\ngo 1.22\n", encoding="utf-8")
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+	"net/http"
+	"github.com/gin-gonic/gin"
+)
+
+func list(c *gin.Context) {}
+
+func authMw(c *gin.Context) {
+	c.AbortWithStatus(http.StatusUnauthorized)
+}
+
+func main() {
+	g := makeRouter()
+	g.GET("/users", list)
+
+	api := makeGroup()
+	api.GET("/orders", list)
+}
+
+func makeRouter() *gin.Engine {
+	r := gin.Default()
+	r.Use(authMw)
+	return r
+}
+
+func makeGroup() gin.IRouter {
+	r := gin.Default()
+	return r.Group("/api", authMw)
+}
+""",
+        encoding="utf-8",
+    )
+    eps = _index_go(repo)
+    by_route = {ep["route_or_trigger"]: ep for ep in eps}
+    assert "/users" in by_route
+    assert "/api/orders" in by_route
+    assert "authMw" in json.loads(by_route["/users"]["auth_symbols_json"])
+    assert "authMw" in json.loads(by_route["/api/orders"]["auth_symbols_json"])
+
+
+def test_struct_field_subgroups_preserve_prefix_and_partial_confidence(tmp_path: Path) -> None:
+    repo = tmp_path / "struct_field_subgroups"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n\ngo 1.22\n", encoding="utf-8")
+    (repo / "main.go").write_text(
+        """package main
+
+import "github.com/gin-gonic/gin"
+
+type Server struct {
+	api    *gin.RouterGroup
+	engine *gin.Engine
+}
+
+func list(c *gin.Context) {}
+
+func (s *Server) Register() {
+	s.api.GET("/direct", list)
+	s.api.Group("/v1").GET("/chained", list)
+	v2 := s.api.Group("/v2")
+	v2.GET("/local", list)
+	s.engine.Group("/root").GET("/health", list)
+}
+""",
+        encoding="utf-8",
+    )
+    eps = _index_go(repo)
+    by_route = {ep["route_or_trigger"]: ep for ep in eps}
+    assert "/direct" in by_route
+    assert "/v1/chained" in by_route
+    assert "/v2/local" in by_route
+    assert "/root/health" in by_route
+    for route in ("/direct", "/v1/chained", "/v2/local"):
+        assert by_route[route]["confidence"] == "partial"
+        assert by_route[route]["auth_status"] == "not_determined"
+    assert by_route["/root/health"]["confidence"] == "exact"
