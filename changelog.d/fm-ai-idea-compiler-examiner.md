@@ -1,1 +1,3 @@
-- Added `arch_indexer.bench.scip_conformance` (`src/arch_indexer/bench/scip_conformance.py`) to compare fast-reader `call_edges` against SCIP compiler ground truth read-only per language with file sha256/tier filtering, coverage floor, judged/not-judged accounting, and categorized mismatch examples.
+type: internal
+
+Added the `python -m arch_indexer.bench.scip_conformance` benchmark script, which compares fast-reader call edges against a SCIP compiler index and reports per-language precision and recall.
