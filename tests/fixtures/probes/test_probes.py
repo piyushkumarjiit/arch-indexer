@@ -61,11 +61,6 @@ SINKS_XFAILS: dict[str, str] = {
     "ts-constant": "TypeScript template-literal constant URL emits ext:http without host",
     "ts-instance": "TypeScript axios.create({ baseURL }) instance emits ext:http without host",
     "ts-wrapper": "TypeScript cross-file fetch wrapper emits no external sink",
-    "java-direct": "Java RestTemplate URL emits ext:http without host",
-    "java-injected": "Java injected RestTemplate URL emits ext:http without host",
-    "java-builder": "Java WebClient.Builder URL emits ext:http without host",
-    "java-constant": "Java RestClient constant URL emits ext:http without host",
-    "java-feign": "Java @FeignClient annotation emits no external sink",
     "rs-injected": "Rust injected reqwest::Client emits ext:http without host",
 }
 

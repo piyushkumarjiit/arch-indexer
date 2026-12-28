@@ -1519,7 +1519,9 @@ def _collect_infra_boundaries(
                         parsed_url = urlparse(m_lit.group(0))
                         if parsed_url.hostname:
                             host_l = parsed_url.hostname.lower()
-                file_syms = symbols_by_file.get(fp, ())
+                # symbols_by_file is the caller index and omits interface symbols, so
+                # gather this file's declared symbols from symbols_by_fqname instead.
+                file_syms = [s for s in symbols_by_fqname.values() if s.get("file_path") == fp]
                 iface_syms = [
                     s
                     for s in file_syms
