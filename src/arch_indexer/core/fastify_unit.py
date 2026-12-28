@@ -558,6 +558,8 @@ class FastifyUnit:
     # For each scope that a function sets up: every place that passes it an instance, as the
     # scopes whose hooks then count for it as well.
     mounts: dict[Scope, list[set[Scope]]] = field(default_factory=dict)
+    mount_pos: dict[tuple[Scope, Scope], int] = field(default_factory=dict)
+    fp_mounts: dict[Scope, list[tuple[Scope, int]]] = field(default_factory=dict)
     named: set[tuple[str, int]] = field(default_factory=set)  # names read as a plugin or helper
     limits: set[tuple[str, int]] = field(
         default_factory=set
@@ -1014,7 +1016,9 @@ class FastifyUnit:
                     found |= {_txt(x)} if at == fn.start_byte else set()
         return found
 
-    def stands_for(self, n: Node | None, rel: str, depth: int = 0) -> tuple[Node | None, str, str]:
+    def stands_for(
+        self, n: Node | None, rel: str, depth: int = 0, fp_out: list[bool] | None = None
+    ) -> tuple[Node | None, str, str]:
         """The function of the project that ``n`` is, with its file; or the name of a library.
 
         A function may come from one other file, which has to hold it itself.
@@ -1029,6 +1033,8 @@ class FastifyUnit:
             if n.type == "call_expression" and not loads(n):
                 if self.stands_for(_f(n, "function"), rel, depth)[2] != "plugin":
                     raise Unrecognised(name)
+                if fp_out is not None:
+                    fp_out.append(True)
                 n = (args(n) or [None])[0]
                 continue
             path, taken = self.taken_from(n)
@@ -1232,7 +1238,27 @@ class FastifyUnit:
                 raise Unrecognised(f"hook {kind}")
             self.hooks.append(Hook(kind or "", cb, rel, scope, call))
         elif call and name == "register" and given:
-            self.plugin(given[0], given[1] if given[1:] else None, rel, {scope})
+            cur = call
+            up = cur.parent
+            while up is not None and (
+                (up.type == "member_expression" and _f(up, "object") == cur)
+                or (up.type == "call_expression" and _f(up, "function") == cur)
+                or up.type == "await_expression"
+            ):
+                cur, up = up, up.parent
+            unconditional = (
+                up is not None
+                and up.type == "expression_statement"
+                and up.parent is not None
+                and up.parent.start_byte == self.blocks.get(scope)
+            )
+            self.plugin(
+                given[0],
+                given[1] if given[1:] else None,
+                rel,
+                {scope} if unconditional else set(),
+                reg_pos=(scope, call.start_byte) if unconditional else None,
+            )
         elif call and name == "setErrorHandler" and len(given) == 1:
             logs: list[Node] = []
             if not answers_error(given[0], logs):
@@ -1318,13 +1344,31 @@ class FastifyUnit:
         made = self.names(_txt(fn), rel) if fn and fn.type == "identifier" and stable(fn) else None
         return made is not None and made.kind == "library" and made.symbol in _CLIENTS
 
-    def plugin(self, t: Node, opts: Node | None, rel: str, above: set[Scope]) -> None:
+    def plugin(
+        self,
+        t: Node,
+        opts: Node | None,
+        rel: str,
+        above: set[Scope],
+        *,
+        reg_pos: tuple[Scope, int] | None = None,
+    ) -> None:
         """``register(t, opts)``: a function of the project, or a library that is on the list."""
-        fn, where, library = self.stands_for(t, rel)
+        fp_seen: list[bool] = []
+        fn, where, library = self.stands_for(t, rel, fp_out=fp_seen)
         if fn is not None:
             own = local(opts) if opts and opts.type == "identifier" else opts
             if opts and (own is None or own.type != "object"):
                 raise Unrecognised("options")  # Fastify gives the instance to a function here
+            child_scope: Scope = (where, fn.start_byte, 0)
+            if reg_pos is not None:
+                parent_scope, pos = reg_pos
+                prev = self.mount_pos.get((parent_scope, child_scope))
+                self.mount_pos[(parent_scope, child_scope)] = (
+                    pos if prev is None else min(prev, pos)
+                )
+                if fp_seen:
+                    self.fp_mounts.setdefault(parent_scope, []).append((child_scope, pos))
             self.given(fn, 0, where, above)
             self.prefixes(opts)
             return
