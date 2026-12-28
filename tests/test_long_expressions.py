@@ -407,3 +407,149 @@ def test_python_ast_parse_sites_handle_recursion_error(tmp_path: Path) -> None:
         )
         is None
     )
+
+
+def test_enclosing_func_name_and_roles_match_old_walk() -> None:
+    import tree_sitter_python as tspython
+
+    from arch_indexer.core.ast_roles import classify_ast_node, collect_imported_packages
+    from arch_indexer.facts import extract_facts
+    from arch_indexer.plugins.python_plugin import _build_tree_index, _enclosing_func_name
+
+    src = """
+import os
+from pkg import Helper
+
+@dec_mod(1)
+def outer(x: Helper):
+    a = lambda y: y.run()
+
+    class InnerCls(Helper):
+        @dec_method
+        async def amethod(self):
+            return self.call()
+
+        @dec_nested
+        def nested(self):
+            def deepest():
+                return x.deep()
+            return deepest()
+
+    return a(x)
+
+@dec_async
+async def top_async():
+    return os.getcwd()
+
+top_lambda = lambda z: z.attr
+top_call()
+"""
+    src_bytes = src.encode("utf-8")
+    parser = Parser(Language(tspython.language()))
+    tree = parser.parse(src_bytes)
+    root = tree.root_node
+    tree_index = _build_tree_index(root, src_bytes)
+    imported_pkgs = collect_imported_packages(root, "python", src_bytes)
+
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        assert _enclosing_func_name(
+            node, src_bytes, tree_index.enclosing_func_by_id
+        ) == _enclosing_func_name(node, src_bytes)
+        if node.type == "identifier":
+            assert classify_ast_node(
+                node,
+                "python",
+                src_bytes,
+                imported_pkgs,
+                parent_by_id=tree_index.parent_by_id,
+                anc_flags_by_id=tree_index.anc_flags_by_id,
+            ) == classify_ast_node(node, "python", src_bytes, imported_pkgs)
+        stack.extend(node.named_children)
+
+    facts_fast = extract_facts(
+        "python",
+        "m.py",
+        src_bytes,
+        root,
+        "m",
+        parent_by_id=tree_index.parent_by_id,
+        nearest_scope_by_id=tree_index.nearest_scope_by_id,
+    )
+    facts_base = extract_facts("python", "m.py", src_bytes, root, "m")
+    assert facts_fast == facts_base
+
+
+def test_many_calls_linear_step_growth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from arch_indexer.facts import extract as facts_extract
+    from arch_indexer.plugins import python_plugin
+    from arch_indexer.plugins.python_plugin import PythonPlugin
+
+    anc_calls = 0
+    orig_ancestors = ast_roles._ancestors
+
+    def counting_ancestors(node):
+        nonlocal anc_calls
+        anc_calls += 1
+        return orig_ancestors(node)
+
+    monkeypatch.setattr(ast_roles, "_ancestors", counting_ancestors)
+
+    scope_steps = 0
+    orig_scope_kind = facts_extract._Extractor._scope_kind
+
+    def counting_scope_kind(self, node):
+        nonlocal scope_steps
+        scope_steps += 1
+        return orig_scope_kind(self, node)
+
+    monkeypatch.setattr(facts_extract._Extractor, "_scope_kind", counting_scope_kind)
+
+    visited_nodes = 0
+    orig_build = python_plugin._build_tree_index
+
+    def counting_build(root, source_bytes):
+        nonlocal visited_nodes
+        idx = orig_build(root, source_bytes)
+        visited_nodes += len(idx.enclosing_func_by_id)
+        return idx
+
+    monkeypatch.setattr(python_plugin, "_build_tree_index", counting_build)
+
+    counts: dict[int, tuple[int, int]] = {}
+    for n in (200, 800):
+        anc_calls = 0
+        scope_steps = 0
+        visited_nodes = 0
+        repo = tmp_path / f"repo_{n}"
+        repo.mkdir()
+        expr = " + ".join(["a.g()"] * n)
+        (repo / "big.py").write_text(f"def foo(a):\n    return {expr}\n", encoding="utf-8")
+        plugin = PythonPlugin()
+        unit = plugin.detect(repo)[0]
+        res = plugin.index_unit_tier2(unit)
+        assert res.success is True
+        assert len(res.references) == n
+        assert anc_calls == 0
+        counts[n] = (visited_nodes, scope_steps)
+
+    v200, s200 = counts[200]
+    v800, s800 = counts[800]
+    assert v800 < v200 * 6
+    assert s800 < s200 * 6
+
+
+def test_deep_nesting_many_calls_no_recursion_error(tmp_path: Path) -> None:
+    from arch_indexer.plugins.python_plugin import PythonPlugin
+
+    repo = tmp_path / "deep_calls"
+    repo.mkdir()
+    n = 2500
+    expr = " + ".join(["a.g()"] * n)
+    (repo / "big.py").write_text(f"def foo(a):\n    return {expr}\n", encoding="utf-8")
+    plugin = PythonPlugin()
+    unit = plugin.detect(repo)[0]
+    res = plugin.index_unit_tier2(unit)
+    assert res.success is True
+    assert len(res.references) == n

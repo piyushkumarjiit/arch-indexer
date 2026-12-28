@@ -474,6 +474,8 @@ class _Extractor:
         crate_name: str | None = None,
         workspace_crates: Mapping[str, str] | None = None,
         field_types: Mapping[tuple[str, str], str] | None = None,
+        parent_by_id: Mapping[int, Node | None] | None = None,
+        nearest_scope_by_id: Mapping[int, Node | None] | None = None,
     ) -> None:
         self.language = language
         self.rel_path = rel_path
@@ -491,6 +493,41 @@ class _Extractor:
         self.crate_name = crate_name
         self.workspace_crates = dict(workspace_crates or {})
         self.field_types = dict(field_types or {})
+        self._parent_by_id: Mapping[int, Node | None] = parent_by_id or {}
+        self._nearest_scope: Mapping[int, Node | None] = nearest_scope_by_id or {}
+
+    def _parent(self, node: Node) -> Node | None:
+        if self._parent_by_id:
+            return self._parent_by_id.get(node.id)
+        return node.parent
+
+    def _build_tree_maps(self, root: Node) -> None:
+        """Walk ``root`` once iteratively to map node id -> nearest enclosing scope (and parent)."""
+        build_parents = not self._parent_by_id
+        parent_by_id: dict[int, Node | None] = {} if build_parents else {}
+        nearest_scope: dict[int, Node | None] = {}
+        is_rust = self.language == "rust"
+        stack: list[tuple[Node, Node | None, Node | None]] = [(root, None, None)]
+        while stack:
+            node, parent, scope_node = stack.pop()
+            nid = node.id
+            if build_parents:
+                parent_by_id[nid] = parent
+            nearest_scope[nid] = scope_node
+            children = node.named_children
+            if not children:
+                continue
+            if self._scope_kind(node) is not None or (
+                is_rust and node.type in ("impl_item", "mod_item")
+            ):
+                child_scope: Node | None = node
+            else:
+                child_scope = scope_node
+            for child in children:
+                stack.append((child, node, child_scope))
+        if build_parents:
+            self._parent_by_id = parent_by_id
+        self._nearest_scope = nearest_scope
 
     # ----------------------------------------------------------------- imports
     def _nested_import_nodes(
@@ -701,7 +738,8 @@ class _Extractor:
     def scope_of(self, node: Node) -> tuple[list[str], str | None, Node | None]:
         """Names of the enclosing classes/functions, the class fqname and function node."""
         chain: list[tuple[str, str, Node]] = []
-        current = node.parent
+        nearest = self._nearest_scope
+        current = nearest.get(node.id) if nearest else node.parent
         while current is not None:
             kind = self._scope_kind(current)
             if kind is not None:
@@ -720,7 +758,7 @@ class _Extractor:
                 mod_name = _text(current.child_by_field_name("name"), self.source)
                 if mod_name:
                     chain.append(("module", mod_name, current))
-            current = current.parent
+            current = nearest.get(current.id) if nearest else current.parent
         chain.reverse()
         names = [name for _, name, _ in chain]
         class_fq = None
@@ -902,7 +940,7 @@ class _Extractor:
         found: list[tuple[str, int, str]] = []
         if self.language in ("java", "csharp") and scope is not None:
             # Class fields (and C# 12 primary-constructor params) act like aliases.
-            cur = scope.parent
+            cur = self._parent(scope)
             while cur is not None:
                 if cur.type in _CLASS_NODES[self.language]:
                     if self.language == "csharp":
@@ -931,7 +969,7 @@ class _Extractor:
                                 if pname and ptype:
                                     found.append((pname, member.start_point[0], ptype))
                     break
-                cur = cur.parent
+                cur = self._parent(cur)
         stack = list(reversed(owner.children))
         barrier = _FUNCTION_NODES[self.language] | _CLASS_NODES[self.language]
         if self.language == "python":
@@ -1405,7 +1443,7 @@ class _Extractor:
         immediate: Node | None = None
         outers: list[Node] = []
         prev: Node = node
-        cur = node.parent
+        cur = self._parent(node)
         while cur is not None:
             if cur.type == "if_statement":
                 cond = cur.child_by_field_name("condition")
@@ -1425,21 +1463,21 @@ class _Extractor:
             ):
                 break
             prev = cur
-            cur = cur.parent
+            cur = self._parent(cur)
         return immediate, outers
 
     def _find_var_if_guards(
         self, var_name: str, assign_node: Node
     ) -> tuple[Node | None, list[Node]]:
         """For ``const m = /regex/.exec(path); if (m) { ... }``, locate the ``if (m)`` guard."""
-        block = assign_node.parent
+        block = self._parent(assign_node)
         while block is not None and block.type in (
             "variable_declarator",
             "lexical_declaration",
             "assignment",
             "expression_statement",
         ):
-            block = block.parent
+            block = self._parent(block)
         if block is None:
             return None, []
         assign_end = assign_node.end_byte
@@ -1454,6 +1492,8 @@ class _Extractor:
         return None, []
 
     def run(self, root: Node, key: str) -> list[dict[str, Any]]:
+        if self.language == "python" and not self._nearest_scope:
+            self._build_tree_maps(root)
         self.collect_imports(root)
         facts: list[dict[str, Any]] = []
         for _pattern, captures in _query(key).matches(root):
@@ -1900,18 +1940,19 @@ class _Extractor:
         names, _, _ = self.scope_of(node)
 
         imm_if, outer_ifs = self._enclosing_if_guards(node)
+        node_parent = self._parent(node)
         if (
             imm_if is None
             and op_kind == "regex"
-            and node.parent is not None
-            and node.parent.type in ("variable_declarator", "assignment")
+            and node_parent is not None
+            and node_parent.type in ("variable_declarator", "assignment")
         ):
-            vnode = node.parent.child_by_field_name("name") or node.parent.child_by_field_name(
+            vnode = node_parent.child_by_field_name("name") or node_parent.child_by_field_name(
                 "left"
             )
             vname = _text(vnode, self.source).strip()
             if vname:
-                imm_if, outer_ifs = self._find_var_if_guards(vname, node.parent)
+                imm_if, outer_ifs = self._find_var_if_guards(vname, node_parent)
 
         payload: dict[str, Any] = {
             "lhs": lhs_text,
@@ -2055,9 +2096,9 @@ class _Extractor:
     def _decorator_fact(
         self, node: Node, captures: dict[str, list[Node]], root: Node
     ) -> dict[str, Any]:
-        target = _first(captures, "target") or node.parent
+        target = _first(captures, "target") or self._parent(node)
         while target is not None and target.type in ("modifiers", "attribute_list"):
-            target = target.parent
+            target = self._parent(target)
         target_node = target if target is not None else node
         names, class_fq, function = self.scope_of(target_node)
         mod_fq = self._enclosing_mod_fq(target_node)
@@ -2152,6 +2193,8 @@ def extract_facts(
     crate_name: str | None = None,
     workspace_crates: Mapping[str, str] | None = None,
     field_types: Mapping[tuple[str, str], str] | None = None,
+    parent_by_id: Mapping[int, Node | None] | None = None,
+    nearest_scope_by_id: Mapping[int, Node | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Extract ``call``, ``decorator``, ``register``, ``compare``, ``import``, ``literal_const``,
     and ``inherits`` fact rows.
@@ -2182,5 +2225,7 @@ def extract_facts(
         crate_name=crate_name,
         workspace_crates=workspace_crates,
         field_types=field_types,
+        parent_by_id=parent_by_id,
+        nearest_scope_by_id=nearest_scope_by_id,
     )
     return extractor.run(root, key)

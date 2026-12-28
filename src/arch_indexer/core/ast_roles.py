@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from functools import cache
 
@@ -104,10 +104,18 @@ def _text(node: Node, source: bytes) -> str:
     return source[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
 
 
-def _is_lhs(node: Node, assign_types: frozenset[str], field: str = "left") -> bool:
+def _is_lhs(
+    node: Node,
+    assign_types: frozenset[str],
+    field: str = "left",
+    *,
+    parent_by_id: Mapping[int, Node | None] | None = None,
+) -> bool:
     cur: Node | None = node
-    while cur is not None and cur.parent is not None:
-        parent = cur.parent
+    while cur is not None:
+        parent = parent_by_id.get(cur.id) if parent_by_id is not None else cur.parent
+        if parent is None:
+            break
         if parent.type in assign_types:
             return parent.child_by_field_name(field) == cur
         if parent.type in ("expression_list", "parenthesized_expression"):
@@ -212,14 +220,26 @@ def _classify_java(node: Node) -> RefRole:
 
 _PY_TYPE_CONTEXT = frozenset({"type"})
 _PY_SUPERCLASS_WRAPPERS = frozenset({"attribute", "subscript", "parenthesized_expression"})
+PY_ANC_IMPORT = 1
+PY_ANC_DECORATOR = 2
+PY_ANC_TYPE = 4
 
 
-def _in_python_type_position(node: Node, ancs: Sequence[Node], source: bytes) -> bool:
-    if _has_anc(ancs, _PY_TYPE_CONTEXT):
+def _in_python_type_position(
+    node: Node,
+    ancs: Sequence[Node] | None,
+    source: bytes,
+    *,
+    parent_by_id: Mapping[int, Node | None] | None = None,
+    in_type_ctx: bool = False,
+) -> bool:
+    if in_type_ctx or (ancs is not None and _has_anc(ancs, _PY_TYPE_CONTEXT)):
         return True
     expr = node
-    while expr.parent is not None:
-        parent = expr.parent
+    while True:
+        parent = parent_by_id.get(expr.id) if parent_by_id is not None else expr.parent
+        if parent is None:
+            break
         is_type = parent.type in _PY_SUPERCLASS_WRAPPERS or (
             parent.type == "keyword_argument"
             and parent.child_by_field_name("value") == expr
@@ -229,9 +249,13 @@ def _in_python_type_position(node: Node, ancs: Sequence[Node], source: bytes) ->
         if not is_type:
             break
         expr = parent
-    if expr.parent is None:
+    expr_parent = parent_by_id.get(expr.id) if parent_by_id is not None else expr.parent
+    if expr_parent is None:
         return False
-    return _is_field(expr.parent.parent, "class_definition", "superclasses", expr.parent)
+    grandparent = (
+        parent_by_id.get(expr_parent.id) if parent_by_id is not None else expr_parent.parent
+    )
+    return _is_field(grandparent, "class_definition", "superclasses", expr_parent)
 
 
 def _python_imports(root: Node, source: bytes) -> frozenset[str]:
@@ -263,34 +287,74 @@ def _python_call_role(node: Node, source: bytes) -> RefRole:
 
 
 def _classify_python(
-    node: Node, source: bytes, imported_pkgs: frozenset[str] = frozenset()
+    node: Node,
+    source: bytes,
+    imported_pkgs: frozenset[str] = frozenset(),
+    *,
+    parent_by_id: Mapping[int, Node | None] | None = None,
+    anc_flags_by_id: Mapping[int, int] | None = None,
 ) -> RefRole:
-    ancs, parent = _ancestors(node), node.parent
-    if _has_anc(ancs, frozenset({"import_statement", "import_from_statement"})):
-        return RefRole.IMPORT
-    if _has_anc(ancs, frozenset({"decorator"})):
-        return RefRole.DECORATOR
+    if parent_by_id is not None and anc_flags_by_id is not None:
+        flags = anc_flags_by_id.get(node.id, 0)
+        if flags & PY_ANC_IMPORT:
+            return RefRole.IMPORT
+        if flags & PY_ANC_DECORATOR:
+            return RefRole.DECORATOR
+        ancs: Sequence[Node] | None = None
+        parent = parent_by_id.get(node.id)
+        in_type_ctx = bool(flags & PY_ANC_TYPE)
+    else:
+        ancs = _ancestors(node)
+        parent = node.parent
+        in_type_ctx = False
+        if _has_anc(ancs, frozenset({"import_statement", "import_from_statement"})):
+            return RefRole.IMPORT
+        if _has_anc(ancs, frozenset({"decorator"})):
+            return RefRole.DECORATOR
+
     if _is_field(parent, "call", "function", node):
         return _python_call_role(node, source)
     if _is_field(parent, "attribute", "attribute", node):
-        if _is_field(parent.parent, "call", "function", parent):
+        grandparent = (
+            (parent_by_id.get(parent.id) if parent_by_id is not None else parent.parent)
+            if parent is not None
+            else None
+        )
+        if _is_field(grandparent, "call", "function", parent):
             return _python_call_role(node, source)
-        if _is_lhs(parent, frozenset({"assignment", "augmented_assignment"})):
+        if _is_lhs(
+            parent,
+            frozenset({"assignment", "augmented_assignment"}),
+            parent_by_id=parent_by_id,
+        ):
             return RefRole.WRITE
-        if _in_python_type_position(node, ancs, source):
+        if _in_python_type_position(
+            node, ancs, source, parent_by_id=parent_by_id, in_type_ctx=in_type_ctx
+        ):
             return RefRole.TYPE_REF
         return RefRole.FIELD_READ
     if (
         _is_field(parent, "attribute", "object", node)
         and parent is not None
-        and not _is_field(parent.parent, "call", "function", parent)
+        and not _is_field(
+            parent_by_id.get(parent.id) if parent_by_id is not None else parent.parent,
+            "call",
+            "function",
+            parent,
+        )
         and node.type == "identifier"
         and _text(node, source) in imported_pkgs
     ):
         return RefRole.PACKAGE_QUALIFIER
-    if _in_python_type_position(node, ancs, source):
+    if _in_python_type_position(
+        node, ancs, source, parent_by_id=parent_by_id, in_type_ctx=in_type_ctx
+    ):
         return RefRole.TYPE_REF
-    if _is_lhs(node, frozenset({"assignment", "augmented_assignment"})):
+    if _is_lhs(
+        node,
+        frozenset({"assignment", "augmented_assignment"}),
+        parent_by_id=parent_by_id,
+    ):
         return RefRole.WRITE
     return RefRole.UNKNOWN
 
@@ -532,6 +596,9 @@ def classify_ast_node(
     language: str,
     source: bytes = b"",
     imported_pkgs: frozenset[str] = frozenset(),
+    *,
+    parent_by_id: Mapping[int, Node | None] | None = None,
+    anc_flags_by_id: Mapping[int, int] | None = None,
 ) -> RefRole:
     """Classify an already-located Tree-sitter node into its semantic RefRole."""
     lang_key = language.strip().lower()
@@ -540,7 +607,13 @@ def classify_ast_node(
     if lang_key == "java":
         return _classify_java(node)
     if lang_key == "python":
-        return _classify_python(node, source, imported_pkgs)
+        return _classify_python(
+            node,
+            source,
+            imported_pkgs,
+            parent_by_id=parent_by_id,
+            anc_flags_by_id=anc_flags_by_id,
+        )
     if lang_key == "rust":
         return _classify_rust(node, source, imported_pkgs)
     if lang_key == "csharp":

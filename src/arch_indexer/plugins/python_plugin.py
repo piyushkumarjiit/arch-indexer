@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import threading
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -21,6 +21,9 @@ import tree_sitter_python as tspython
 from tree_sitter import Language, Node, Parser
 
 from arch_indexer.core.ast_roles import (
+    PY_ANC_DECORATOR,
+    PY_ANC_IMPORT,
+    PY_ANC_TYPE,
     RefRole,
     classify_ast_node,
     collect_imported_packages,
@@ -73,14 +76,83 @@ def _get_node_text(node: Node, source_bytes: bytes) -> str:
     return source_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
 
 
+@dataclass(slots=True)
+class _TreeIndex:
+    """Per-parsed-file AST parent, enclosing-function, scope, and role-context maps."""
+
+    parent_by_id: dict[int, Node | None]
+    enclosing_func_by_id: dict[int, str | None]
+    nearest_scope_by_id: dict[int, Node | None]
+    anc_flags_by_id: dict[int, int]
+
+
+def _build_tree_index(root: Node, source_bytes: bytes) -> _TreeIndex:
+    """Walk ``root`` once iteratively to map node id -> parent, enclosing func, scope, and flags."""
+    parent_by_id: dict[int, Node | None] = {}
+    enclosing_func_by_id: dict[int, str | None] = {}
+    nearest_scope_by_id: dict[int, Node | None] = {}
+    anc_flags_by_id: dict[int, int] = {}
+    stack: list[tuple[Node, Node | None, str | None, Node | None, int]] = [
+        (root, None, None, None, 0)
+    ]
+    while stack:
+        node, parent, func_name, scope_node, flags = stack.pop()
+        nid = node.id
+        parent_by_id[nid] = parent
+        enclosing_func_by_id[nid] = func_name
+        nearest_scope_by_id[nid] = scope_node
+        anc_flags_by_id[nid] = flags
+        children = node.named_children
+        if not children:
+            continue
+        ntype = node.type
+        if ntype == "function_definition":
+            name_node = node.child_by_field_name("name")
+            child_func = _get_node_text(name_node, source_bytes) if name_node is not None else None
+            child_scope: Node | None = node
+        elif ntype == "class_definition":
+            child_func = func_name
+            child_scope = node
+        else:
+            child_func = func_name
+            child_scope = scope_node
+        child_flags = flags
+        if ntype in ("import_statement", "import_from_statement"):
+            child_flags |= PY_ANC_IMPORT
+        elif ntype == "decorator":
+            child_flags |= PY_ANC_DECORATOR
+        elif ntype == "type":
+            child_flags |= PY_ANC_TYPE
+        for child in children:
+            stack.append((child, node, child_func, child_scope, child_flags))
+    return _TreeIndex(
+        parent_by_id=parent_by_id,
+        enclosing_func_by_id=enclosing_func_by_id,
+        nearest_scope_by_id=nearest_scope_by_id,
+        anc_flags_by_id=anc_flags_by_id,
+    )
+
+
 def _python_ref_role(
-    node: Node, source_bytes: bytes, imported_pkgs: frozenset[str] = frozenset()
+    node: Node,
+    source_bytes: bytes,
+    imported_pkgs: frozenset[str] = frozenset(),
+    tree_index: _TreeIndex | None = None,
 ) -> str:
     target = node.child_by_field_name("function") if node.type == "call" else node
     if target is None:
         target = node
     if target.type == "attribute":
         target = target.child_by_field_name("attribute") or target
+    if tree_index is not None:
+        return classify_ast_node(
+            target,
+            "python",
+            source_bytes,
+            imported_pkgs,
+            parent_by_id=tree_index.parent_by_id,
+            anc_flags_by_id=tree_index.anc_flags_by_id,
+        ).value
     return classify_ast_node(target, "python", source_bytes, imported_pkgs).value
 
 
@@ -1690,11 +1762,15 @@ def _unwrap_return_type(node: Node, source: bytes) -> tuple[bool, str] | None:
     return (False, t) if t else None
 
 
-def _enclosing_local_bindings(call_node: Node, source_bytes: bytes) -> dict[str, str | None]:
+def _enclosing_local_bindings(
+    call_node: Node,
+    source_bytes: bytes,
+    parent_by_id: Mapping[int, Node | None] | None = None,
+) -> dict[str, str | None]:
     """Collect local variable bindings in ``call_node``'s enclosing function before it."""
-    func = call_node.parent
+    func = parent_by_id.get(call_node.id) if parent_by_id is not None else call_node.parent
     while func is not None and func.type != "function_definition":
-        func = func.parent
+        func = parent_by_id.get(func.id) if parent_by_id is not None else func.parent
     if func is None:
         return {}
     bindings: dict[str, str | None] = {}
@@ -1792,8 +1868,14 @@ def _import_bindings(
     return pairs
 
 
-def _enclosing_func_name(node: Node, source_bytes: bytes) -> str | None:
+def _enclosing_func_name(
+    node: Node,
+    source_bytes: bytes,
+    enclosing_func_by_id: Mapping[int, str | None] | None = None,
+) -> str | None:
     """Return the immediate enclosing function name for ``node``, or ``None`` at module level."""
+    if enclosing_func_by_id is not None and node.id in enclosing_func_by_id:
+        return enclosing_func_by_id[node.id]
     curr = node.parent
     while curr is not None:
         if curr.type == "function_definition":
@@ -4344,7 +4426,7 @@ class PythonPlugin(LanguagePlugin):
         repo_root: Path,
         file_records: list[dict[str, Any]],
         all_file_records: list[dict[str, Any]],
-        parsed_by_path: dict[str, tuple[str, bytes, Node]],
+        parsed_by_path: dict[str, tuple[str, bytes, Node, _TreeIndex]],
         resolver: _Resolver,
         *,
         include_tests: bool = False,
@@ -4372,7 +4454,7 @@ class PythonPlugin(LanguagePlugin):
                 if not include_tests and is_test_path(rel_path):
                     continue
                 if rel_path in parsed_by_path:
-                    m_name, src_bytes, root_node = parsed_by_path[rel_path]
+                    m_name, src_bytes, root_node, tree_index = parsed_by_path[rel_path]
                 else:
                     try:
                         src_bytes = (repo_root / rel_path).read_bytes()
@@ -4396,11 +4478,14 @@ class PythonPlugin(LanguagePlugin):
                         repo_root, rel_path, self._root_cache
                     )
                     root_node = self.parser.parse(src_bytes).root_node
+                    tree_index = _build_tree_index(root_node, src_bytes)
                     if m_name not in resolver.cache:
                         resolver.cache[m_name] = _gather_module_facts(
                             root_node, src_bytes, m_name, importable, is_package, project
                         )
-                self._scan_router_mounts(root_node, src_bytes, rel_path, m_name, resolver)
+                self._scan_router_mounts(
+                    root_node, src_bytes, rel_path, m_name, resolver, tree_index=tree_index
+                )
 
             self._mount_cache[key] = {
                 target: list(entries) for target, entries in resolver.mounts.items()
@@ -4413,6 +4498,8 @@ class PythonPlugin(LanguagePlugin):
         rel_path: str,
         module_name: str,
         resolver: _Resolver,
+        *,
+        tree_index: _TreeIndex | None = None,
     ) -> None:
         stack = [root]
         while stack:
@@ -4475,6 +4562,7 @@ class PythonPlugin(LanguagePlugin):
                             resolver,
                             [],
                             record_ref=False,
+                            tree_index=tree_index,
                         )
             stack.extend(reversed(node.children))
         _scan_django_includes(module_name, resolver)
@@ -4538,6 +4626,7 @@ class PythonPlugin(LanguagePlugin):
             )
 
             tree = self.parser.parse(source_bytes)
+            tree_index = _build_tree_index(tree.root_node, source_bytes)
             resolver.cache[module_name] = _gather_module_facts(
                 tree.root_node, source_bytes, module_name, importable, is_package, project
             )
@@ -4551,12 +4640,23 @@ class PythonPlugin(LanguagePlugin):
                     project,
                     source_bytes,
                     tree.root_node,
+                    tree_index,
                 )
             )
 
         parsed_by_path = {
-            rel_path: (module_name, source_bytes, root_node)
-            for _, rel_path, module_name, _, _, _, source_bytes, root_node in parsed_files
+            rel_path: (module_name, source_bytes, root_node, tree_index)
+            for (
+                _,
+                rel_path,
+                module_name,
+                _,
+                _,
+                _,
+                source_bytes,
+                root_node,
+                tree_index,
+            ) in parsed_files
         }
         self._collect_router_mounts(
             repo_root,
@@ -4580,6 +4680,7 @@ class PythonPlugin(LanguagePlugin):
             project,
             source_bytes,
             root_node,
+            tree_index,
         ) in parsed_files:
             raw_parts = [p for p in rel_path.removesuffix(".py").split("/") if p]
             if raw_parts and raw_parts[-1] == "__init__":
@@ -4629,6 +4730,7 @@ class PythonPlugin(LanguagePlugin):
                 facts,
                 local_classes=local_classes,
                 include_tests=include_tests,
+                tree_index=tree_index,
             )
 
         entrypoints.extend(
@@ -4707,11 +4809,14 @@ class PythonPlugin(LanguagePlugin):
         *,
         method_override: str | None = None,
         raw_path_override: str | None = None,
+        tree_index: _TreeIndex | None = None,
     ) -> list[dict[str, Any]]:
         """Build ``http`` entrypoints for every mount path of a resolved route decorator."""
         raw_route_path = "/"
         method_name = method_override or attr.upper()
-        func_scope = _enclosing_func_name(func_node, source_bytes)
+        func_scope = _enclosing_func_name(
+            func_node, source_bytes, tree_index.enclosing_func_by_id if tree_index else None
+        )
         recv_kind = (
             resolver.receiver_kind(module_name, receiver, func_scope=func_scope)
             if call_node is not None
@@ -4934,6 +5039,7 @@ class PythonPlugin(LanguagePlugin):
         references: list[dict[str, Any]],
         record_ref: bool = True,
         record_mount: bool = True,
+        tree_index: _TreeIndex | None = None,
     ) -> None:
         """Record ``app.include_router(r)``/``register_blueprint(bp)`` with selectable effects.
 
@@ -4942,7 +5048,9 @@ class PythonPlugin(LanguagePlugin):
         used to resolve a router's effective routes and auth; the two call sites pass
         exactly one of them.
         """
-        func_scope = _enclosing_func_name(call, source_bytes)
+        func_scope = _enclosing_func_name(
+            call, source_bytes, tree_index.enclosing_func_by_id if tree_index else None
+        )
         receiver, _, attr = fn_text.rpartition(".")
         if not receiver or attr not in ROUTER_MOUNT_ATTRS:
             # Check helper-mounted routes: ``register_routes(app)`` where ``app`` is aiohttp_app
@@ -5097,8 +5205,12 @@ class PythonPlugin(LanguagePlugin):
         *,
         local_classes: set[str] | None = None,
         include_tests: bool = False,
+        tree_index: _TreeIndex | None = None,
     ) -> None:
         """Extract imports, call references, entrypoints and facts for a Python file."""
+        if tree_index is None:
+            tree_index = _build_tree_index(root, source_bytes)
+        enclosing_func_by_id = tree_index.enclosing_func_by_id
         columns = LineColumns(source_bytes)
         imported_pkgs = collect_imported_packages(root, "python", source_bytes)
         file_imports: dict[str, str] = {}  # local_alias -> target_fqname
@@ -5724,7 +5836,7 @@ class PythonPlugin(LanguagePlugin):
                                                 "col": n.start_point[1],
                                                 "ref_kind": "call",
                                                 "ref_role": _python_ref_role(
-                                                    n, source_bytes, imported_pkgs
+                                                    n, source_bytes, imported_pkgs, tree_index
                                                 ),
                                             }
                                         )
@@ -5767,7 +5879,9 @@ class PythonPlugin(LanguagePlugin):
                             "line": line,
                             "col": col,
                             "ref_kind": "call",
-                            "ref_role": _python_ref_role(node, source_bytes, imported_pkgs),
+                            "ref_role": _python_ref_role(
+                                node, source_bytes, imported_pkgs, tree_index
+                            ),
                         }
                     )
                     self._record_router_mount(
@@ -5779,6 +5893,7 @@ class PythonPlugin(LanguagePlugin):
                         resolver,
                         references,
                         record_mount=False,
+                        tree_index=tree_index,
                     )
 
                     if fn_node.type in ("identifier", "attribute"):
@@ -6030,7 +6145,9 @@ class PythonPlugin(LanguagePlugin):
                         kind = resolver.receiver_kind(
                             module_name,
                             receiver,
-                            func_scope=_enclosing_func_name(func_node, source_bytes),
+                            func_scope=_enclosing_func_name(
+                                func_node, source_bytes, enclosing_func_by_id
+                            ),
                         )
                         if kind is None:
                             unresolved_refs.append(
@@ -6059,6 +6176,7 @@ class PythonPlugin(LanguagePlugin):
                                 resolver,
                                 references,
                                 dependency_refs,
+                                tree_index=tree_index,
                             ):
                                 add_entrypoint(entry)
                         elif (
@@ -6479,7 +6597,9 @@ class PythonPlugin(LanguagePlugin):
                     if afn is not None and afn.type == "attribute":
                         afn_text = re.sub(r"\s+", "", _get_node_text(afn, source_bytes))
                         arecv, _, aattr = afn_text.rpartition(".")
-                        aio_func_scope = _enclosing_func_name(an, source_bytes)
+                        aio_func_scope = _enclosing_func_name(
+                            an, source_bytes, enclosing_func_by_id
+                        )
                         is_router_add = aattr in _AIOHTTP_ADD_ATTRS and arecv.endswith(".router")
                         is_routes_static = (
                             aattr == "static"
@@ -6666,5 +6786,7 @@ class PythonPlugin(LanguagePlugin):
                     imports=file_imports,
                     known_fqnames=known_fqnames,
                     known_names=known_names,
+                    parent_by_id=tree_index.parent_by_id,
+                    nearest_scope_by_id=tree_index.nearest_scope_by_id,
                 )
             )
