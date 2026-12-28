@@ -925,3 +925,57 @@ def test_iron_login_helper_then_early_refusal_is_open(tmp_path: Path) -> None:
     assert early in changed
     got = _status(tmp_path, {**files, key: changed}, route_file)
     assert got == "not_determined"
+
+
+@pytest.mark.parametrize("exits_first", [False, True])
+def test_helper_that_may_sign_in_inside_a_wrapper_leaves_route_open(
+    tmp_path: Path, exits_first: bool
+) -> None:
+    """The wrapper is tried first and then run again: the sign-in counts both times."""
+    leave = "  if (process.env.CLOSED) redirect('/closed')\n"
+    sign_in = "  await supabase.auth.signInAnonymously()\n"
+    files = {
+        **_next_supabase(
+            "import { prepare } from '../../../lib/prepare'\n"
+            "export async function POST(req: Request) {\n"
+            "  await prepare(req)\n"
+            "  const { data: { user } } = await (await createClient()).auth.getUser()\n"
+            "  if (!user) return NextResponse.json({ error: 'no' }, { status: 401 })\n"
+            "  return NextResponse.json(user)\n"
+            "}\n"
+        ),
+        "lib/prepare.ts": (
+            "import { ensureGuest } from './guest'\n"
+            "export async function prepare(req: Request) {\n"
+            "  await ensureGuest()\n"
+            "  return 1\n"
+            "}\n"
+        ),
+        "lib/guest.ts": _guest(leave + sign_in if exits_first else sign_in + leave),
+    }
+    assert _status(tmp_path, files, "app/api/items/route.ts") == "not_determined"
+
+
+def test_iron_login_helper_inside_a_wrapper_leaves_route_open(tmp_path: Path) -> None:
+    """Same for a session written by a helper that a wrapper calls."""
+    files, route_file, _ = OPEN_TWINS["iron_login_unresolved_redirect"]
+    key = next(k for k in files if k.endswith("route.ts"))
+    body = (
+        files[key]
+        .replace(
+            "import { login } from '../../../lib/auth'",
+            "import { setup } from '../../../lib/setup'",
+        )
+        .replace("POST()", "POST(req: Request)")
+        .replace("  await login()\n", "  await setup(req)\n")
+    )
+    assert "setup(req)" in body and "login" not in body
+    setup = (
+        "import { login } from './auth'\n"
+        "export async function setup(req: Request) {\n"
+        "  await login()\n"
+        "  return 1\n"
+        "}\n"
+    )
+    changed = {**files, key: body, "lib/setup.ts": setup}
+    assert _status(tmp_path, changed, route_file) == "not_determined"

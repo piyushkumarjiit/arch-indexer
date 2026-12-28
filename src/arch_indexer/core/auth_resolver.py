@@ -1065,6 +1065,7 @@ class TypeScriptReader:
                 self.session_written = True
                 return self.unread(name, prop, args, obj)
         if (self.fp, name) in self.opaque:
+            self.session_written = True
             return UNKNOWN
         start = self.pos
         saved = (
@@ -1232,7 +1233,6 @@ class TypeScriptReader:
             shared.clear()
             shared.update(before)
             self.code, self.sent = sent
-            self.session_written = was_written
             self.plan, self.pos, self.seen, self.cmp_prefixes = outer
 
     def library(self, lib: str, args: list[Val]) -> Val:
