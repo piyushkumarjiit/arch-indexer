@@ -526,9 +526,7 @@ def test_scip_inherited_route_respects_explicit_auth_status_over_symbols() -> No
         == AUTH_REASON_UNRESOLVED_GUARD
     )
     assert by_key[("new_child.ts", "/items")]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
-    assert (
-        by_key[("new_child.ts", "/items")]["auth_status_reason"] == AUTH_REASON_UNRESOLVED_GUARD
-    )
+    assert by_key[("new_child.ts", "/items")]["auth_status_reason"] == AUTH_REASON_UNRESOLVED_GUARD
     assert by_key[("existing_child.ts", "/docs")]["auth_status"] == AUTH_STATUS_PUBLIC
     assert by_key[("existing_child.ts", "/docs")]["auth_status_reason"] is None
     assert by_key[("new_child.ts", "/docs")]["auth_status"] == AUTH_STATUS_PUBLIC
