@@ -1086,6 +1086,51 @@ _SPRING_DECL_MODIFIERS = frozenset(
 )
 
 
+def _is_cs_class_member_or_ctor(
+    enc: dict[str, Any],
+    ident: str,
+    lines: list[str],
+    file_syms: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+) -> bool:
+    """Return True when ``enc`` is a C# constructor or ``ident`` is a class field/primary param."""
+    fq = str(enc.get("fqname") or "")
+    owner, dot, mname = fq.rpartition(".")
+    if not dot or not mname:
+        return False
+    owner_short = owner.rsplit(".", 1)[-1]
+    if mname == owner_short:
+        return True
+    class_sym = next(
+        (
+            s
+            for s in file_syms
+            if s.get("fqname") == owner and s.get("kind") in ("class", "struct", "record")
+        ),
+        None,
+    )
+    if class_sym is None:
+        return False
+    c_start = max(1, int(class_sym.get("start_line") or 1))
+    c_end = min(len(lines), int(class_sym.get("end_line") or len(lines)))
+    method_ranges = [
+        (int(s.get("start_line") or 0), int(s.get("end_line") or 0))
+        for s in file_syms
+        if s.get("kind") in ("function", "method")
+        and str(s.get("fqname") or "").startswith(f"{owner}.")
+    ]
+    ident_pat = re.compile(rf"\b{re.escape(ident)}\b")
+    field_pat = re.compile(rf"\b{re.escape(ident)}\s*(?:[=;,]|=>|\{{)")
+    for ln_no in range(c_start, c_end + 1):
+        if any(ms <= ln_no <= me for ms, me in method_ranges):
+            continue
+        text = lines[ln_no - 1]
+        if ln_no == c_start and "(" in text and ident_pat.search(text.split("{", 1)[0]):
+            return True
+        if field_pat.search(text):
+            return True
+    return False
+
+
 def _extract_env_lhs_ident(line: str, env_start: int, file_path: str) -> str | None:
     """Extract the assigned identifier on the LHS of a module/class-level env read."""
     m = re.search(r"(?<![=!<>]):?=(?![=>])", line[:env_start])
@@ -1583,30 +1628,83 @@ def _collect_infra_boundaries(
                             symbol_host_bindings.setdefault(enc["fqname"], []).append(
                                 (host_l, {"path": rel, "line": idx})
                             )
-                        else:
-                            file_host_bindings.setdefault(rel, []).append(
-                                (host_l, um.group(0), idx, rel)
-                            )
-                            if not ident:
-                                depth = 0
-                                for back in range(idx - 2, max(-1, idx - 12), -1):
-                                    prev = lines[back]
-                                    depth += (
-                                        prev.count("}")
-                                        + prev.count("]")
-                                        - prev.count("{")
-                                        - prev.count("[")
-                                    )
-                                    if depth < 0:
-                                        m_lhs = re.match(
-                                            r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*[\{\[]",
-                                            prev,
+                            # When BaseAddress is set on a client field in a C# constructor,
+                            # also bind the client identifier at file scope so sibling methods
+                            # using the same client field inherit its BaseAddress host.
+                            if rel.endswith(".cs"):
+                                m_ba = re.search(
+                                    r"\b([A-Za-z_]\w*)\s*\.\s*BaseAddress\s*=",
+                                    line[: um.start()],
+                                )
+                                if m_ba:
+                                    client_ident = m_ba.group(1)
+                                    has_this = bool(
+                                        re.search(
+                                            rf"\bthis\s*\.\s*{re.escape(client_ident)}\s*\.\s*BaseAddress\s*=",
+                                            line[: um.start()],
                                         )
-                                        if m_lhs:
-                                            ident = m_lhs.group(1)
-                                            break
-                            if ident:
-                                file_host_idents.setdefault((rel, idx, host_l), set()).add(ident)
+                                    )
+                                    if has_this or _is_cs_class_member_or_ctor(
+                                        enc,
+                                        client_ident,
+                                        lines,
+                                        symbols_by_file.get(rel, ()),
+                                    ):
+                                        file_host_bindings.setdefault(rel, []).append(
+                                            (host_l, um.group(0), idx, rel)
+                                        )
+                                        file_host_idents.setdefault((rel, idx, host_l), set()).add(
+                                            client_ident
+                                        )
+                        else:
+                            is_cs_local_method_init = False
+                            if rel.endswith(".cs"):
+                                m_init = re.search(
+                                    r"\b([A-Za-z_]\w*)\s*=\s*new(?:\s+HttpClient)?\s*\{[^}]*\bBaseAddress\s*=",
+                                    line[: um.start()],
+                                )
+                                if m_init:
+                                    cand = m_init.group(1)
+                                    if (
+                                        enc is None
+                                        or enc.get("kind") == "class"
+                                        or _is_cs_class_member_or_ctor(
+                                            enc, cand, lines, symbols_by_file.get(rel, ())
+                                        )
+                                    ):
+                                        ident = cand
+                                    else:
+                                        is_cs_local_method_init = True
+                            if is_cs_local_method_init and enc is not None:
+                                symbol_host_bindings.setdefault(enc["fqname"], []).append(
+                                    (host_l, {"path": rel, "line": idx})
+                                )
+                            else:
+                                file_host_bindings.setdefault(rel, []).append(
+                                    (host_l, um.group(0), idx, rel)
+                                )
+                                if not ident:
+                                    depth = 0
+                                    for back in range(idx - 2, max(-1, idx - 12), -1):
+                                        prev = lines[back]
+                                        depth += (
+                                            prev.count("}")
+                                            + prev.count("]")
+                                            - prev.count("{")
+                                            - prev.count("[")
+                                        )
+                                        if depth < 0:
+                                            m_lhs = re.match(
+                                                r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*[\{\[]",
+                                                prev,
+                                            )
+                                            if m_lhs:
+                                                ident = m_lhs.group(1)
+                                                break
+                                if ident:
+                                    file_host_idents.setdefault((rel, idx, host_l), set()).add(
+                                        ident
+                                    )
 
         # Resolve `@ConfigurationProperties(prefix = "...")` + camel/kebab field names.
         for prefix in cfg_prefixes:
@@ -1682,13 +1780,27 @@ def _collect_infra_boundaries(
             idents.add(key_or_lit)
         return bool(idents & tokens)
 
+    def _is_cs_client_address(fp: str, ident: str) -> bool:
+        """Return True when C# code gives ``ident`` to a client, not only to some requests."""
+        if ident == "BaseAddress":
+            return True
+        name = re.escape(ident)
+        given = re.compile(
+            rf"\bBaseAddress\s*=[^;]*\b{name}\b|\bnew\s+[\w.]*Client\w*\s*\([^;]*\b{name}\b"
+        )
+        return any(given.search(text) for text in file_lines_by_path.get(fp, ()))
+
     def _hit_eligible(source_fq: str, fp: str, hit: tuple[str, str, int, str]) -> bool:
         host, key_or_lit, line_no, _ = hit
         if _is_single_client_file(fp):
             if "://" not in key_or_lit:
                 return True
             idents = file_host_idents.get((fp, line_no, host), ())
-            if any(is_base_address_ident(i) for i in idents):
+            if any(
+                is_base_address_ident(i)
+                and (not fp.endswith(".cs") or _is_cs_client_address(fp, i))
+                for i in idents
+            ):
                 return True
         sym = symbols_by_fqname.get(source_fq)
         s_start, s_end = (sym.get("start_line"), sym.get("end_line")) if sym else (None, None)

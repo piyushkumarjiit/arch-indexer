@@ -47,8 +47,16 @@ _CSPROJ_SKIP_RE = re.compile(
     r"<!--.*?-->|<!DOCTYPE(?:[^\[>]|\[[^\]]*\])*>", re.DOTALL | re.IGNORECASE
 )
 _CSPROJ_TEXT_RE = re.compile(r"<(?:[\w.-]+:)?(AssemblyName|RootNamespace)(?:\s[^<>]*)?>([^<]*)</")
-_CSPROJ_REF_RE = re.compile(r"<(?:[\w.-]+:)?(PackageReference|ProjectReference)(\s[^<>]*)?/?>")
-_CSPROJ_ATTR_RE = re.compile(r"""(?<![\w.:-])(Include|Update)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+_CSPROJ_IMPLICIT_USINGS_RE = re.compile(
+    r"<(?:[\w.-]+:)?ImplicitUsings(?:\s[^<>]*)?>\s*(enable|true|disable|false)\s*</",
+    re.IGNORECASE,
+)
+_CSPROJ_REF_RE = re.compile(
+    r"<(?:[\w.-]+:)?(PackageReference|ProjectReference|Using)(\s[^<>]*)?/?>"
+)
+_CSPROJ_ATTR_RE = re.compile(
+    r"""(?<![\w.:-])(Include|Update|Alias|Static)\s*=\s*(?:"([^"]*)"|'([^']*)')"""
+)
 _XML_ESCAPES = (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&apos;", "'"), ("&amp;", "&"))
 _TYPE_NODE_KINDS = {
     "class_declaration": "class",
@@ -58,6 +66,23 @@ _TYPE_NODE_KINDS = {
     "enum_declaration": "enum",
 }
 _STD_NS_PREFIXES = ("System", "Microsoft.CSharp")
+_IMPLICIT_USING_NS = (
+    "System",
+    "System.Collections.Generic",
+    "System.IO",
+    "System.Linq",
+    "System.Net.Http",
+    "System.Threading",
+    "System.Threading.Tasks",
+)
+_EXTERNAL_LIB_TYPES: dict[tuple[str, str], str] = {
+    ("System.Net.Http", "HttpClient"): "System.Net.Http.HttpClient",
+    ("System.Net.Http", "IHttpClientFactory"): "System.Net.Http.IHttpClientFactory",
+}
+_EXTERNAL_LIB_FQNS: frozenset[str] = frozenset(_EXTERNAL_LIB_TYPES.values())
+_EXTERNAL_METHOD_RETURNS: dict[tuple[str, str], str] = {
+    ("System.Net.Http.IHttpClientFactory", "CreateClient"): "System.Net.Http.HttpClient",
+}
 _NS_SCAN_RE = re.compile(r"(?m)^\s*namespace\s+([A-Za-z_][\w.]*)")
 _USING_SCAN_RE = re.compile(r"(?m)^\s*using\s+(?:[A-Za-z_]\w*\s*=\s*)?([A-Za-z_][\w.]*)\s*;")
 _HTTP_ATTR_MAP = {
@@ -114,17 +139,48 @@ def _xml_unescape(val: str) -> str:
     return val.strip()
 
 
-def _parse_csproj(path: Path) -> dict[str, Any]:
-    """Extract assembly name, root namespace, and package/project references."""
-    asm = ns = ""
-    pkgs: list[str] = []
-    projs: list[str] = []
+def _read_csproj_text(path: Path) -> str:
     try:
         with path.open("rb") as fh:
             raw = fh.read(_CSPROJ_MAX_BYTES)
     except OSError:
         raw = b""
-    text = _CSPROJ_SKIP_RE.sub("", raw.decode("utf-8", errors="replace"))
+    return _CSPROJ_SKIP_RE.sub("", raw.decode("utf-8", errors="replace"))
+
+
+def _parse_implicit_usings_setting(text: str) -> bool | None:
+    match = _CSPROJ_IMPLICIT_USINGS_RE.search(text)
+    if not match:
+        return None
+    return match.group(1).lower() in ("enable", "true")
+
+
+def _parse_using_items(text: str) -> list[str]:
+    usings: list[str] = []
+    for match in _CSPROJ_REF_RE.finditer(text):
+        if match.group(1) != "Using":
+            continue
+        attrs = {
+            m.group(1): _xml_unescape(m.group(2) if m.group(2) is not None else m.group(3))
+            for m in _CSPROJ_ATTR_RE.finditer(match.group(2) or "")
+        }
+        inc = attrs.get("Include") or ""
+        if (
+            inc
+            and not attrs.get("Alias")
+            and attrs.get("Static", "").lower() != "true"
+            and inc not in usings
+        ):
+            usings.append(inc)
+    return usings
+
+
+def _parse_csproj(path: Path, repo_root: Path | None = None) -> dict[str, Any]:
+    """Extract assembly name, root namespace, usings, and package/project references."""
+    asm = ns = ""
+    pkgs: list[str] = []
+    projs: list[str] = []
+    text = _read_csproj_text(path)
     for match in _CSPROJ_TEXT_RE.finditer(text):
         tag, val = match.group(1), _xml_unescape(match.group(2))
         if tag == "AssemblyName" and val and not asm:
@@ -136,17 +192,37 @@ def _parse_csproj(path: Path) -> dict[str, Any]:
             m.group(1): _xml_unescape(m.group(2) if m.group(2) is not None else m.group(3))
             for m in _CSPROJ_ATTR_RE.finditer(match.group(2) or "")
         }
-        if match.group(1) == "PackageReference":
+        kind = match.group(1)
+        if kind == "PackageReference":
             inc = attrs.get("Include") or attrs.get("Update") or ""
             if inc and inc not in pkgs:
                 pkgs.append(inc)
-        else:
+        elif kind == "ProjectReference":
             inc = (attrs.get("Include") or "").replace("\\", "/")
             if inc and inc not in projs:
                 projs.append(inc)
+    imp_setting = _parse_implicit_usings_setting(text)
+    usings = _parse_using_items(text)
+    if repo_root is not None:
+        resolved_root = repo_root.resolve()
+        cur = path.parent.resolve()
+        while True:
+            props = cur / "Directory.Build.props"
+            if props.is_file():
+                props_text = _read_csproj_text(props)
+                if imp_setting is None:
+                    imp_setting = _parse_implicit_usings_setting(props_text)
+                for inc in _parse_using_items(props_text):
+                    if inc not in usings:
+                        usings.append(inc)
+            if cur == resolved_root or cur.parent == cur:
+                break
+            cur = cur.parent
     return {
         "name": asm or ns or path.stem,
         "root_namespace": ns or asm or path.stem,
+        "implicit_usings": bool(imp_setting),
+        "using_namespaces": usings,
         "package_references": pkgs,
         "project_references": projs,
     }
@@ -427,7 +503,7 @@ class CSharpPlugin(LanguagePlugin):
         )
         proj_by_dir: dict[Path, tuple[Path, dict[str, Any]]] = {}
         for csproj in csproj_paths:
-            info = _parse_csproj(csproj)
+            info = _parse_csproj(csproj, repo_root=repo_path)
             if csproj in sln_names and info["name"] == csproj.stem:
                 info["name"] = sln_names[csproj]
             proj_by_dir[csproj.parent] = (csproj, info)
@@ -455,6 +531,8 @@ class CSharpPlugin(LanguagePlugin):
                     "unit_dir": rel_dir,
                     "csproj": _rel_to(csproj_path, repo_path),
                     "root_namespace": info["root_namespace"],
+                    "implicit_usings": info["implicit_usings"],
+                    "using_namespaces": info["using_namespaces"],
                     "package_references": info["package_references"],
                     "project_references": info["project_references"],
                     **({"sln": sln_rel} if sln_rel else {}),
@@ -674,16 +752,46 @@ class CSharpPlugin(LanguagePlugin):
         list[tuple[str, str, str, str, str, list[str], dict[str, str]]],
     ]:
         """Extract member types and extension methods across all files in ``unit``."""
-        member_entries: list[tuple[str, str, str, str, list[str], dict[str, str]]] = []
-        ext_entries: list[tuple[str, str, str, str, str, list[str], dict[str, str]]] = []
+        unit_ns = self._unit_csproj_usings(unit)
+        unit_aliases: dict[str, str] = {}
+        raw_members: list[tuple[str, str, str, str, list[str], dict[str, str]]] = []
+        raw_exts: list[tuple[str, str, str, str, str, list[str], dict[str, str]]] = []
         for full_path in unit.files:
             try:
                 src = full_path.read_bytes()
             except OSError:
                 continue
             tree = self._parser.parse(src)
-            member_entries.extend(self._collect_tree_member_types(tree.root_node, src))
-            ext_entries.extend(self._collect_tree_extension_methods(tree.root_node, src))
+            g_ns, g_ali = self._collect_global_usings(tree.root_node, src)
+            for ns in g_ns:
+                if ns not in unit_ns:
+                    unit_ns.append(ns)
+            unit_aliases.update(g_ali)
+            raw_members.extend(self._collect_tree_member_types(tree.root_node, src))
+            raw_exts.extend(self._collect_tree_extension_methods(tree.root_node, src))
+        if not unit_ns and not unit_aliases:
+            return raw_members, raw_exts
+        member_entries = [
+            (
+                owner_fq,
+                mname,
+                raw_t,
+                ns,
+                *self._merge_unit_usings(imp, ali, unit_ns, unit_aliases),
+            )
+            for owner_fq, mname, raw_t, ns, imp, ali in raw_members
+        ]
+        ext_entries = [
+            (
+                mname,
+                m_fq,
+                raw_recv,
+                owner_fq,
+                ns,
+                *self._merge_unit_usings(imp, ali, unit_ns, unit_aliases),
+            )
+            for mname, m_fq, raw_recv, owner_fq, ns, imp, ali in raw_exts
+        ]
         return member_entries, ext_entries
 
     def collect_member_types(
@@ -860,11 +968,45 @@ class CSharpPlugin(LanguagePlugin):
             member_types.update(symbol_context["csharp_member_types"])
         raw_local_members: list[tuple[str, str, str, str, list[str], dict[str, str]]] = []
 
-        sibling_parsed: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
+        unit_ns = self._unit_csproj_usings(unit)
+        unit_aliases: dict[str, str] = {}
+
+        raw_sibling_parsed: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
         for srel, sib_src, sib_root in sibling_trees:
+            g_ns, g_ali = self._collect_global_usings(sib_root, sib_src)
+            for ns in g_ns:
+                if ns not in unit_ns:
+                    unit_ns.append(ns)
+            unit_aliases.update(g_ali)
             sib_imp, sib_alias = self._collect_usings_only(sib_root, sib_src)
-            sibling_parsed.append((srel, sib_src, sib_root, sib_imp, sib_alias))
+            raw_sibling_parsed.append((srel, sib_src, sib_root, sib_imp, sib_alias))
             raw_local_members.extend(self._collect_tree_member_types(sib_root, sib_src))
+
+        raw_parsed_files: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
+        for full_path in unit.files:
+            rel_path = _rel_to(full_path, repo_root)
+            try:
+                src = full_path.read_bytes()
+            except OSError:
+                continue
+            tree = self._parser.parse(src)
+            g_ns, g_ali = self._collect_global_usings(tree.root_node, src)
+            for ns in g_ns:
+                if ns not in unit_ns:
+                    unit_ns.append(ns)
+            unit_aliases.update(g_ali)
+            imported_ns, aliases = self._extract_file_usings(
+                tree.root_node, src, rel_path, known_fqs, known_ns, references, unresolved_refs
+            )
+            raw_parsed_files.append((rel_path, src, tree.root_node, imported_ns, aliases))
+            raw_local_members.extend(self._collect_tree_member_types(tree.root_node, src))
+
+        sibling_parsed: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
+        for srel, sib_src, sib_root, sib_imp, sib_alias in raw_sibling_parsed:
+            eff_sib_imp, eff_sib_alias = self._merge_unit_usings(
+                sib_imp, sib_alias, unit_ns, unit_aliases
+            )
+            sibling_parsed.append((srel, sib_src, sib_root, eff_sib_imp, eff_sib_alias))
             for tnode, child_fq, _tname, current_ns in _walk_types(sib_root, sib_src):
                 if tnode.type == "class_declaration":
                     _merge_class_meta(class_meta, child_fq, tnode, sib_src)
@@ -873,24 +1015,20 @@ class CSharpPlugin(LanguagePlugin):
                     raw_base = _base_type_name(base_node, sib_src)
                     if raw_base:
                         target_fq = self._resolve_base(
-                            raw_base, current_ns, sib_imp, sib_alias, known_fqs, type_by_name
+                            raw_base,
+                            current_ns,
+                            eff_sib_imp,
+                            eff_sib_alias,
+                            known_fqs,
+                            type_by_name,
                         )
                         base_map.setdefault(child_fq, []).append(target_fq)
 
         parsed_files: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
-        for full_path in unit.files:
-            rel_path = _rel_to(full_path, repo_root)
-            try:
-                src = full_path.read_bytes()
-            except OSError:
-                continue
-            tree = self._parser.parse(src)
-            imported_ns, aliases = self._extract_file_usings(
-                tree.root_node, src, rel_path, known_fqs, known_ns, references, unresolved_refs
-            )
-            parsed_files.append((rel_path, src, tree.root_node, imported_ns, aliases))
-            raw_local_members.extend(self._collect_tree_member_types(tree.root_node, src))
-            for tnode, child_fq, _tname, current_ns in _walk_types(tree.root_node, src):
+        for rel_path, src, root_node, imported_ns, aliases in raw_parsed_files:
+            eff_imp, eff_ali = self._merge_unit_usings(imported_ns, aliases, unit_ns, unit_aliases)
+            parsed_files.append((rel_path, src, root_node, eff_imp, eff_ali))
+            for tnode, child_fq, _tname, current_ns in _walk_types(root_node, src):
                 if tnode.type == "class_declaration":
                     _merge_class_meta(class_meta, child_fq, tnode, src)
                 base_list = next((c for c in tnode.children if c.type == "base_list"), None)
@@ -899,7 +1037,7 @@ class CSharpPlugin(LanguagePlugin):
                     if not raw_base:
                         continue
                     target_fq = self._resolve_base(
-                        raw_base, current_ns, imported_ns, aliases, known_fqs, type_by_name
+                        raw_base, current_ns, eff_imp, eff_ali, known_fqs, type_by_name
                     )
                     base_map.setdefault(child_fq, []).append(target_fq)
                     tkind = type_kinds.get(target_fq)
@@ -930,9 +1068,10 @@ class CSharpPlugin(LanguagePlugin):
                         )
 
         for owner_fq, mname, raw_t, m_ns, m_imp, m_ali in raw_local_members:
+            eff_m_imp, eff_m_ali = self._merge_unit_usings(m_imp, m_ali, unit_ns, unit_aliases)
             member_types.setdefault(
                 (owner_fq, mname),
-                self._resolve_base(raw_t, m_ns, m_imp, m_ali, known_fqs, type_by_name),
+                self._resolve_base(raw_t, m_ns, eff_m_imp, eff_m_ali, known_fqs, type_by_name),
             )
 
         csharp_test_dirs = find_csharp_test_project_dirs(repo_root)
@@ -1421,7 +1560,7 @@ class CSharpPlugin(LanguagePlugin):
     ) -> str:
         if raw_base in aliases:
             raw_base = _strip_generics(aliases[raw_base])
-        if raw_base in known_fqs:
+        if raw_base in known_fqs or raw_base in _EXTERNAL_LIB_FQNS:
             return raw_base
         scope_ns: list[str] = []
         ns_cur = current_ns
@@ -1433,6 +1572,9 @@ class CSharpPlugin(LanguagePlugin):
             for ns in scope_ns:
                 if ns and f"{ns}.{raw_base}" in known_fqs:
                     return f"{ns}.{raw_base}"
+            for ns in scope_ns:
+                if ext := _EXTERNAL_LIB_TYPES.get((ns, raw_base)):
+                    return ext
             matches = type_by_name.get(raw_base, [])
             if len(matches) == 1:
                 return matches[0]
@@ -1440,7 +1582,54 @@ class CSharpPlugin(LanguagePlugin):
             for ns in scope_ns:
                 if ns and f"{ns}.{raw_base}" in known_fqs:
                     return f"{ns}.{raw_base}"
+                if ns and f"{ns}.{raw_base}" in _EXTERNAL_LIB_FQNS:
+                    return f"{ns}.{raw_base}"
         return raw_base
+
+    @staticmethod
+    def _unit_csproj_usings(unit: IndexUnit) -> list[str]:
+        meta = unit.metadata if isinstance(unit.metadata, dict) else {}
+        ns: list[str] = []
+        if meta.get("implicit_usings"):
+            ns.extend(_IMPLICIT_USING_NS)
+        for item in meta.get("using_namespaces") or ():
+            if isinstance(item, str) and item and item not in ns:
+                ns.append(item)
+        return ns
+
+    @staticmethod
+    def _merge_unit_usings(
+        imported_ns: list[str],
+        aliases: dict[str, str],
+        unit_ns: list[str],
+        unit_aliases: dict[str, str],
+    ) -> tuple[list[str], dict[str, str]]:
+        eff_ns = list(dict.fromkeys([*imported_ns, *unit_ns])) if unit_ns else imported_ns
+        eff_aliases = {**unit_aliases, **aliases} if unit_aliases else aliases
+        return eff_ns, eff_aliases
+
+    @staticmethod
+    def _collect_global_usings(root: Node, src: bytes) -> tuple[list[str], dict[str, str]]:
+        global_ns: list[str] = []
+        global_aliases: dict[str, str] = {}
+        kinds = ("identifier", "qualified_name", "generic_name")
+        for child in _iter_using_directives(root):
+            if not any(c.type == "global" for c in child.children):
+                continue
+            if any(c.type == "static" for c in child.children):
+                continue
+            alias_node = child.child_by_field_name("name")
+            tnode = next(
+                (c for c in child.named_children if c != alias_node and c.type in kinds), None
+            )
+            target = _text(tnode, src).strip()
+            if not target:
+                continue
+            if alias_node is not None:
+                global_aliases[_text(alias_node, src).strip()] = target
+            else:
+                global_ns.append(target)
+        return global_ns, global_aliases
 
     @staticmethod
     def _collect_usings_only(root: Node, src: bytes) -> tuple[list[str], dict[str, str]]:
@@ -1525,6 +1714,75 @@ class CSharpPlugin(LanguagePlugin):
         return ""
 
     @staticmethod
+    def _resolve_invocation_return_type(
+        inv_node: Node,
+        src: bytes,
+        env: dict[str, str],
+        res_type: Any,
+        *,
+        owner_fq: str = "",
+        member_types: dict[tuple[str, str], str] | None = None,
+        base_map: dict[str, list[str]] | None = None,
+        known_fqs: set[str] | None = None,
+    ) -> str:
+        """Resolve the return type of an ``invocation_expression`` (DI, member, or external lib)."""
+        fn = inv_node.child_by_field_name("function")
+        recv_txt = ""
+        name_node: Node | None = None
+        if fn is not None and fn.type in (
+            "member_access_expression",
+            "conditional_access_expression",
+        ):
+            recv_txt, name_node = _split_member_access(fn, src)
+        gnode = (
+            fn
+            if fn is not None and fn.type == "generic_name"
+            else (name_node if name_node is not None and name_node.type == "generic_name" else None)
+        )
+        if gnode is not None:
+            id_n = next((c for c in gnode.named_children if c.type == "identifier"), None)
+            targs = next((c for c in gnode.named_children if c.type == "type_argument_list"), None)
+            if (
+                _text(id_n, src).strip() in ("GetRequiredService", "GetService")
+                and targs is not None
+                and targs.named_children
+            ):
+                return res_type(_text(targs.named_children[0], src))
+        if member_types is None or base_map is None or known_fqs is None:
+            return ""
+        if fn is not None and fn.type in ("identifier", "generic_name") and owner_fq:
+            return CSharpPlugin._lookup_member_type(
+                owner_fq,
+                _strip_generics(_text(fn, src)),
+                member_types,
+                base_map,
+                res_type,
+                known_fqs,
+            )
+        if fn is not None and fn.type in (
+            "member_access_expression",
+            "conditional_access_expression",
+        ):
+            if recv_txt == "base":
+                recv_t: str | list[str] = base_map.get(owner_fq, []) if owner_fq else []
+            elif recv_txt == "this":
+                recv_t = owner_fq
+            else:
+                recv_t = CSharpPlugin._resolve_receiver_chain(
+                    recv_txt, env, member_types, base_map, res_type, known_fqs
+                )
+            mname = _strip_generics(_text(name_node, src))
+            if recv_t and mname:
+                if isinstance(recv_t, str) and (
+                    ext_ret := _EXTERNAL_METHOD_RETURNS.get((recv_t, mname))
+                ):
+                    return ext_ret
+                return CSharpPlugin._lookup_member_type(
+                    recv_t, mname, member_types, base_map, res_type, known_fqs
+                )
+        return ""
+
+    @staticmethod
     def _bind_var_decl(
         vdecl: Node | None,
         src: bytes,
@@ -1575,69 +1833,16 @@ class CSharpPlugin(LanguagePlugin):
                     _text(val, src), env, member_types, base_map, res_type, known_fqs
                 )
             elif not declared and val is not None and val.type == "invocation_expression":
-                fn = val.child_by_field_name("function")
-                recv_txt = ""
-                name_node: Node | None = None
-                if fn is not None and fn.type in (
-                    "member_access_expression",
-                    "conditional_access_expression",
-                ):
-                    recv_txt, name_node = _split_member_access(fn, src)
-                gnode = (
-                    fn
-                    if fn is not None and fn.type == "generic_name"
-                    else (
-                        name_node
-                        if name_node is not None and name_node.type == "generic_name"
-                        else None
-                    )
+                vtype = CSharpPlugin._resolve_invocation_return_type(
+                    val,
+                    src,
+                    env,
+                    res_type,
+                    owner_fq=owner_fq,
+                    member_types=member_types,
+                    base_map=base_map,
+                    known_fqs=known_fqs,
                 )
-                di_type = ""
-                if gnode is not None:
-                    id_n = next((c for c in gnode.named_children if c.type == "identifier"), None)
-                    targs = next(
-                        (c for c in gnode.named_children if c.type == "type_argument_list"), None
-                    )
-                    if (
-                        _text(id_n, src).strip() in ("GetRequiredService", "GetService")
-                        and targs is not None
-                        and targs.named_children
-                    ):
-                        di_type = res_type(_text(targs.named_children[0], src))
-                if di_type:
-                    vtype = di_type
-                elif member_types is not None and base_map is not None and known_fqs is not None:
-                    if fn is not None and fn.type in ("identifier", "generic_name") and owner_fq:
-                        vtype = CSharpPlugin._lookup_member_type(
-                            owner_fq,
-                            _strip_generics(_text(fn, src)),
-                            member_types,
-                            base_map,
-                            res_type,
-                            known_fqs,
-                        )
-                    elif fn is not None and fn.type in (
-                        "member_access_expression",
-                        "conditional_access_expression",
-                    ):
-                        if recv_txt == "base":
-                            recv_t: str | list[str] = base_map.get(owner_fq, []) if owner_fq else []
-                        elif recv_txt == "this":
-                            recv_t = owner_fq
-                        else:
-                            recv_t = CSharpPlugin._resolve_receiver_chain(
-                                recv_txt,
-                                env,
-                                member_types,
-                                base_map,
-                                res_type,
-                                known_fqs,
-                            )
-                        mname = _strip_generics(_text(name_node, src))
-                        if recv_t and mname:
-                            vtype = CSharpPlugin._lookup_member_type(
-                                recv_t, mname, member_types, base_map, res_type, known_fqs
-                            )
             if vname and vtype:
                 env[vname] = vtype
 
@@ -1884,10 +2089,22 @@ class CSharpPlugin(LanguagePlugin):
                 ):
                     recv_txt, name_node = _split_member_access(fn, src)
                     m_name = _strip_generics(_text(name_node, src))
+                    recv_node = fn.child_by_field_name("expression")
                     if recv_txt == "base":
                         start_types: str | list[str] = base_map.get(type_fq, [])
                     elif recv_txt == "this":
                         start_types = type_fq
+                    elif recv_node is not None and recv_node.type == "invocation_expression":
+                        start_types = self._resolve_invocation_return_type(
+                            recv_node,
+                            src,
+                            cur_env,
+                            res_type,
+                            owner_fq=type_fq,
+                            member_types=member_types,
+                            base_map=base_map,
+                            known_fqs=known_fqs,
+                        )
                     else:
                         start_types = self._resolve_receiver_chain(
                             recv_txt, cur_env, member_types, base_map, res_type, known_fqs
@@ -1956,6 +2173,25 @@ class CSharpPlugin(LanguagePlugin):
                             "line": cur.start_point[0] + 1,
                             "col": cur.start_point[1],
                             "symbol_fqname": target_fq,
+                            "ref_kind": "call",
+                            "enclosing_fqname": enclosing_fq,
+                            "ref_role": "method_call",
+                        }
+                    )
+                elif (
+                    not target_fq
+                    and fn is not None
+                    and fn.type in ("member_access_expression", "conditional_access_expression")
+                    and isinstance(start_types, str)
+                    and start_types in _EXTERNAL_LIB_FQNS
+                    and m_name
+                ):
+                    references.append(
+                        {
+                            "file_path": rel_path,
+                            "line": cur.start_point[0] + 1,
+                            "col": cur.start_point[1],
+                            "symbol_fqname": f"{start_types}.{m_name}",
                             "ref_kind": "call",
                             "enclosing_fqname": enclosing_fq,
                             "ref_role": "method_call",

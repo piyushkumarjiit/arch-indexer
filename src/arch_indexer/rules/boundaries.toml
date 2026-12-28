@@ -3032,7 +3032,7 @@ canonical = "http"
 label = "HTTP API"
 ecosystems = ["nuget"]
 match = { package = "system.net.http", anchor = "root" }
-request_calls = ["HttpClient.GetAsync", "HttpClient.PostAsync", "HttpClient.PutAsync", "HttpClient.DeleteAsync", "HttpClient.PatchAsync", "HttpClient.SendAsync", "HttpClient.GetStringAsync", "HttpClient.GetByteArrayAsync", "HttpClient.GetStreamAsync"]
+request_calls = ["HttpClient.GetAsync", "HttpClient.PostAsync", "HttpClient.PutAsync", "HttpClient.DeleteAsync", "HttpClient.PatchAsync", "HttpClient.SendAsync", "HttpClient.Send", "HttpClient.GetStringAsync", "HttpClient.GetByteArrayAsync", "HttpClient.GetStreamAsync", "HttpClient.GetFromJsonAsync", "HttpClient.GetFromJsonAsAsyncEnumerable", "HttpClient.PostAsJsonAsync", "HttpClient.PutAsJsonAsync", "HttpClient.PatchAsJsonAsync", "HttpClient.DeleteFromJsonAsync"]
 confidence = "exact"
 examples = { positive = ["System.Net.Http.HttpClient"], negative = ["Acme.HttpClientHelper.Get"] }
 

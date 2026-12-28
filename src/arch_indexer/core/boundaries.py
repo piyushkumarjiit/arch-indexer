@@ -585,7 +585,9 @@ def _collect_boundaries(
         fp = row["file_path"]
         ref_kind = row.get("ref_kind")
         classify_as: str | None = None
-        should_consider = _external_root(fqname) in external_roots
+        should_consider = _external_root(fqname) in external_roots or (
+            fp.endswith(".cs") and fqname.startswith("System.Net.Http.")
+        )
         if ref_kind == "call":
             if _is_js_ts_file(fp, ecos) and (
                 fqname in _GLOBAL_HTTP_CALLEES or fqname in _GLOBAL_JS_FS_CALLEES

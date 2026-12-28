@@ -146,3 +146,473 @@ def test_csharp_csproj_packages_and_efcore_dbcontext_edges(tmp_path: Path) -> No
         assert classification is not None, f"Missing classification for {pkg}"
         assert classification["rule_id"] == expected_rule_id
         assert classification["kind"] == expected_kind
+
+
+def _index_csharp_repo(tmp_path: Path, files: dict[str, str]) -> dict:
+    repo = tmp_path / "cs-probe"
+    repo.mkdir()
+    for rel, content in files.items():
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    cache = tmp_path / "cache"
+    assert main(["index", str(repo), "--offline", "--force-full", "--cache-dir", str(cache)]) in (
+        0,
+        2,
+    )
+    return load_graph(repo / "docs" / "graph.json")
+
+
+def _sink_ids(graph: dict) -> set[str]:
+    return {b["id"] for b in graph.get("external_sinks", [])}
+
+
+@pytest.mark.parametrize(
+    ("name", "body", "using_line", "implicit_usings"),
+    [
+        (
+            "cs-direct",
+            "  public async Task<string> Pay() {\n"
+            "    var client = new HttpClient();\n"
+            '    return await client.GetStringAsync("https://api.acmebilling.io/pay");\n'
+            "  }",
+            "using System.Net.Http;\n",
+            False,
+        ),
+        (
+            "cs-injected",
+            "  private readonly HttpClient _http;\n"
+            "  public Billing(HttpClient http) { _http = http; }\n"
+            '  public Task<string> Pay() => _http.GetStringAsync("https://api.acmebilling.io/pay");',
+            "using System.Net.Http;\n",
+            False,
+        ),
+        (
+            "cs-implicit-using",
+            "  private static readonly HttpClient client = new HttpClient();\n"
+            '  public Task<string> Pay() => client.GetStringAsync("https://api.acmebilling.io/pay");',
+            "",
+            True,
+        ),
+        (
+            "cs-factory",
+            "  private readonly IHttpClientFactory _f;\n"
+            "  public Billing(IHttpClientFactory f) { _f = f; }\n"
+            "  public Task<string> Pay() {\n"
+            "    var x = _f.CreateClient();\n"
+            '    return x.GetStringAsync("https://api.acmebilling.io/pay");\n'
+            "  }",
+            "using System.Net.Http;\n",
+            False,
+        ),
+        (
+            "cs-constant",
+            '  private const string Base = "https://api.acmebilling.io";\n'
+            "  private readonly HttpClient _http;\n"
+            "  public Billing(HttpClient http) { _http = http; }\n"
+            '  public Task<string> Pay() => _http.GetStringAsync(Base + "/pay");',
+            "using System.Net.Http;\n",
+            False,
+        ),
+    ],
+    ids=["cs-direct", "cs-injected", "cs-implicit-using", "cs-factory", "cs-constant"],
+)
+def test_csharp_httpclient_probes(
+    tmp_path: Path,
+    name: str,
+    body: str,
+    using_line: str,
+    implicit_usings: bool,
+) -> None:
+    implicit_tag = "<ImplicitUsings>enable</ImplicitUsings>" if implicit_usings else ""
+    csproj = (
+        '<Project Sdk="Microsoft.NET.Sdk.Web">'
+        f"<PropertyGroup><TargetFramework>net8.0</TargetFramework>{implicit_tag}</PropertyGroup>"
+        "</Project>"
+    )
+    cs_src = f"{using_line}namespace A;\npublic class Billing {{\n{body}\n}}\n"
+    graph = _index_csharp_repo(tmp_path, {"a.csproj": csproj, "Billing.cs": cs_src})
+    sinks = _sink_ids(graph)
+    assert "ext:host:api.acmebilling.io" in sinks, f"{name}: got sinks={sinks}"
+
+
+def test_csharp_httpclient_primary_constructor_and_base_address(tmp_path: Path) -> None:
+    csproj = (
+        '<Project Sdk="Microsoft.NET.Sdk.Web">'
+        "<PropertyGroup><TargetFramework>net8.0</TargetFramework>"
+        "<ImplicitUsings>enable</ImplicitUsings></PropertyGroup></Project>"
+    )
+    cs_src = (
+        "namespace A;\n"
+        "public class Billing(HttpClient http) {\n"
+        "  public Task<string> Pay() {\n"
+        '    http.BaseAddress = new Uri("https://api.acmebilling.io");\n'
+        '    return http.GetStringAsync("/pay");\n'
+        "  }\n"
+        "}\n"
+    )
+    graph = _index_csharp_repo(tmp_path, {"a.csproj": csproj, "Billing.cs": cs_src})
+    assert "ext:host:api.acmebilling.io" in _sink_ids(graph)
+
+
+def test_csharp_httpclient_base_address_in_ctor(tmp_path: Path) -> None:
+    csproj = (
+        '<Project Sdk="Microsoft.NET.Sdk.Web">'
+        "<PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>"
+    )
+    cs_src = (
+        "using System;\n"
+        "using System.Net.Http;\n"
+        "namespace A;\n"
+        "public class Billing {\n"
+        "  private readonly HttpClient _http;\n"
+        "  public Billing(HttpClient http) {\n"
+        "    _http = http;\n"
+        '    _http.BaseAddress = new Uri("https://api.acmebilling.io");\n'
+        "  }\n"
+        '  public Task<string> Pay() => _http.GetStringAsync("/pay");\n'
+        "}\n"
+    )
+    graph = _index_csharp_repo(tmp_path, {"a.csproj": csproj, "Billing.cs": cs_src})
+    assert "ext:host:api.acmebilling.io" in _sink_ids(graph)
+
+
+def test_csharp_httpclient_unknown_host_not_guessed(tmp_path: Path) -> None:
+    csproj = (
+        '<Project Sdk="Microsoft.NET.Sdk.Web">'
+        "<PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>"
+    )
+    cs_src = (
+        "using System.Net.Http;\n"
+        "namespace A;\n"
+        "public class Billing {\n"
+        "  private readonly HttpClient _http;\n"
+        "  public Billing(HttpClient http) { _http = http; }\n"
+        "  public Task<string> Pay(string url) => _http.GetStringAsync(url);\n"
+        "}\n"
+    )
+    graph = _index_csharp_repo(tmp_path, {"a.csproj": csproj, "Billing.cs": cs_src})
+    sinks = _sink_ids(graph)
+    assert "ext:http" in sinks
+    assert not any(s.startswith("ext:host:") for s in sinks)
+
+
+def test_csharp_httpclient_without_using_or_implicit_usings_ignored(tmp_path: Path) -> None:
+    csproj = (
+        '<Project Sdk="Microsoft.NET.Sdk.Web">'
+        "<PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>"
+    )
+    cs_src = (
+        "namespace A;\n"
+        "public class Billing {\n"
+        "  private readonly HttpClient _http;\n"
+        "  public Billing(HttpClient http) { _http = http; }\n"
+        '  public Task<string> Pay() => _http.GetStringAsync("https://api.acmebilling.io/pay");\n'
+        "}\n"
+    )
+    graph = _index_csharp_repo(tmp_path, {"a.csproj": csproj, "Billing.cs": cs_src})
+    assert _sink_ids(graph) == set()
+
+
+def test_csharp_project_class_named_httpclient_no_outside_call(tmp_path: Path) -> None:
+    csproj = (
+        '<Project Sdk="Microsoft.NET.Sdk.Web">'
+        "<PropertyGroup><TargetFramework>net8.0</TargetFramework>"
+        "<ImplicitUsings>enable</ImplicitUsings></PropertyGroup></Project>"
+    )
+    local_client = (
+        "namespace A;\n"
+        "public class HttpClient {\n"
+        '  public string GetStringAsync(string url) => "";\n'
+        "}\n"
+    )
+    billing = (
+        "namespace A;\n"
+        "public class Billing {\n"
+        "  private readonly HttpClient _http = new HttpClient();\n"
+        '  public string Pay() => _http.GetStringAsync("https://api.acmebilling.io/pay");\n'
+        "}\n"
+    )
+    graph = _index_csharp_repo(
+        tmp_path,
+        {"a.csproj": csproj, "HttpClient.cs": local_client, "Billing.cs": billing},
+    )
+    assert _sink_ids(graph) == set()
+
+
+def test_csharp_httpclient_in_test_project_not_counted(tmp_path: Path) -> None:
+    app_csproj = (
+        '<Project Sdk="Microsoft.NET.Sdk.Web">'
+        "<PropertyGroup><TargetFramework>net8.0</TargetFramework>"
+        "<ImplicitUsings>enable</ImplicitUsings></PropertyGroup></Project>"
+    )
+    app_cs = "namespace App;\npublic class Empty {}\n"
+    test_csproj = (
+        '<Project Sdk="Microsoft.NET.Sdk">'
+        "<PropertyGroup><TargetFramework>net8.0</TargetFramework>"
+        "<IsTestProject>true</IsTestProject><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>"
+        "</Project>"
+    )
+    test_cs = (
+        "namespace App.Tests;\n"
+        "public class ClientTests {\n"
+        "  public async Task TestPay() {\n"
+        "    var client = new HttpClient();\n"
+        '    await client.GetStringAsync("https://api.acmebilling.io/pay");\n'
+        "  }\n"
+        "}\n"
+    )
+    graph = _index_csharp_repo(
+        tmp_path,
+        {
+            "App/App.csproj": app_csproj,
+            "App/Empty.cs": app_cs,
+            "App.Tests/App.Tests.csproj": test_csproj,
+            "App.Tests/ClientTests.cs": test_cs,
+        },
+    )
+    assert _sink_ids(graph) == set()
+
+
+@pytest.mark.parametrize(
+    ("name", "call_expr"),
+    [
+        ("post-json", '_http.PostAsJsonAsync("https://api.acmebilling.io/pay", 1)'),
+        ("get-json", '_http.GetFromJsonAsync<string>("https://api.acmebilling.io/pay")'),
+        (
+            "send-sync",
+            '_http.Send(new HttpRequestMessage(HttpMethod.Get, "https://api.acmebilling.io/pay"))',
+        ),
+    ],
+    ids=["post-json", "get-json", "send-sync"],
+)
+def test_csharp_httpclient_json_extensions_and_send(
+    tmp_path: Path, name: str, call_expr: str
+) -> None:
+    csproj = (
+        '<Project Sdk="Microsoft.NET.Sdk.Web">'
+        "<PropertyGroup><TargetFramework>net8.0</TargetFramework>"
+        "<ImplicitUsings>enable</ImplicitUsings></PropertyGroup></Project>"
+    )
+    cs_src = (
+        "using System.Net.Http.Json;\n"
+        "namespace A;\n"
+        "public class Billing {\n"
+        "  private readonly HttpClient _http;\n"
+        "  public Billing(HttpClient http) { _http = http; }\n"
+        f"  public object Pay() => {call_expr};\n"
+        "}\n"
+    )
+    graph = _index_csharp_repo(tmp_path, {"a.csproj": csproj, "Billing.cs": cs_src})
+    assert "ext:host:api.acmebilling.io" in _sink_ids(graph), f"{name}: got {_sink_ids(graph)}"
+
+
+def test_csharp_httpclient_global_usings_file(tmp_path: Path) -> None:
+    csproj = (
+        '<Project Sdk="Microsoft.NET.Sdk.Web">'
+        "<PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>"
+    )
+    global_usings = "global using System.Net.Http;\n"
+    billing = (
+        "namespace A;\n"
+        "public class Billing {\n"
+        "  private readonly HttpClient _http;\n"
+        "  public Billing(HttpClient http) { _http = http; }\n"
+        '  public Task<string> Pay() => _http.GetStringAsync("https://api.acmebilling.io/pay");\n'
+        "}\n"
+    )
+    graph = _index_csharp_repo(
+        tmp_path,
+        {"a.csproj": csproj, "Billing.cs": billing, "GlobalUsings.cs": global_usings},
+    )
+    assert "ext:host:api.acmebilling.io" in _sink_ids(graph)
+
+
+def test_csharp_httpclient_csproj_using_item(tmp_path: Path) -> None:
+    csproj = (
+        '<Project Sdk="Microsoft.NET.Sdk.Web">'
+        "<PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>"
+        '<ItemGroup><Using Include="System.Net.Http" /></ItemGroup>'
+        "</Project>"
+    )
+    billing = (
+        "namespace A;\n"
+        "public class Billing {\n"
+        "  private readonly HttpClient _http;\n"
+        "  public Billing(HttpClient http) { _http = http; }\n"
+        '  public Task<string> Pay() => _http.GetStringAsync("https://api.acmebilling.io/pay");\n'
+        "}\n"
+    )
+    graph = _index_csharp_repo(tmp_path, {"a.csproj": csproj, "Billing.cs": billing})
+    assert "ext:host:api.acmebilling.io" in _sink_ids(graph)
+
+
+def test_csharp_httpclient_directory_build_props_implicit_usings(tmp_path: Path) -> None:
+    root_props = (
+        "<Project>\n"
+        "  <PropertyGroup><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>\n"
+        "</Project>\n"
+    )
+    csproj = (
+        '<Project Sdk="Microsoft.NET.Sdk.Web">'
+        "<PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>"
+    )
+    billing = (
+        "namespace A;\n"
+        "public class Billing {\n"
+        "  private readonly HttpClient _http;\n"
+        "  public Billing(HttpClient http) { _http = http; }\n"
+        '  public Task<string> Pay() => _http.GetStringAsync("https://api.acmebilling.io/pay");\n'
+        "}\n"
+    )
+    graph = _index_csharp_repo(
+        tmp_path,
+        {
+            "Directory.Build.props": root_props,
+            "src/App/App.csproj": csproj,
+            "src/App/Billing.cs": billing,
+        },
+    )
+    assert "ext:host:api.acmebilling.io" in _sink_ids(graph)
+
+
+def test_csharp_httpclient_local_base_address_does_not_leak_to_sibling_method(
+    tmp_path: Path,
+) -> None:
+    csproj = (
+        '<Project Sdk="Microsoft.NET.Sdk.Web">'
+        "<PropertyGroup><TargetFramework>net8.0</TargetFramework>"
+        "<ImplicitUsings>enable</ImplicitUsings></PropertyGroup></Project>"
+    )
+    billing = (
+        "namespace A;\n"
+        "public class Billing {\n"
+        "  private readonly IHttpClientFactory _f;\n"
+        "  public Billing(IHttpClientFactory f) { _f = f; }\n"
+        "  public Task<string> MethodA() {\n"
+        "    var client = new HttpClient();\n"
+        '    client.BaseAddress = new Uri("https://a.example.com");\n'
+        '    return client.GetStringAsync("/pay");\n'
+        "  }\n"
+        "  public Task<string> MethodB(string path) {\n"
+        '    var client = _f.CreateClient("other");\n'
+        "    return client.GetStringAsync(path);\n"
+        "  }\n"
+        "}\n"
+    )
+    graph = _index_csharp_repo(tmp_path, {"a.csproj": csproj, "Billing.cs": billing})
+    edges = {(e["source"], e["target"], e["kind"]) for e in graph["edges"]}
+    assert ("sym:A.Billing.MethodA", "ext:host:a.example.com", "http_request") in edges
+    assert ("sym:A.Billing.MethodB", "ext:host:a.example.com", "http_request") not in edges
+    assert ("sym:A.Billing.MethodB", "ext:http", "http_request") in edges
+
+
+def test_csharp_global_using_change_updates_unchanged_files_on_incremental_index(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.csproj").write_text(
+        '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+        "<TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>",
+        encoding="utf-8",
+    )
+    (repo / "Billing.cs").write_text(
+        "namespace A;\n"
+        "public class Billing {\n"
+        "  private readonly HttpClient _http;\n"
+        "  public Billing(HttpClient http) { _http = http; }\n"
+        '  public Task<string> Pay() => _http.GetStringAsync("https://api.acmebilling.io/pay");\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    usings = repo / "Usings.cs"
+    usings.write_text("// none\n", encoding="utf-8")
+
+    def sinks(*extra: str) -> set[str]:
+        args = ["index", str(repo), "--offline", "--cache-dir", str(tmp_path / "cache"), *extra]
+        assert main(args) in (0, 2)
+        return _sink_ids(load_graph(repo / "docs" / "graph.json"))
+
+    host = "ext:host:api.acmebilling.io"
+    assert host not in sinks("--force-full")
+    usings.write_text("global using System.Net.Http;\n", encoding="utf-8")
+    assert host in sinks()
+    usings.write_text("// none\n", encoding="utf-8")
+    assert host not in sinks()
+    usings.write_text("global using System.Net.Http;\n", encoding="utf-8")
+    assert host in sinks()
+    usings.unlink()
+    assert host not in sinks()
+
+
+_IMPLICIT_USINGS_CSPROJ = (
+    '<Project Sdk="Microsoft.NET.Sdk.Web">'
+    "<PropertyGroup><TargetFramework>net8.0</TargetFramework>"
+    "<ImplicitUsings>enable</ImplicitUsings></PropertyGroup></Project>"
+)
+
+
+def _http_targets(graph: dict) -> dict[str, set[str]]:
+    targets: dict[str, set[str]] = {}
+    for edge in graph["edges"]:
+        if edge["kind"] == "http_request":
+            targets.setdefault(edge["source"], set()).add(edge["target"])
+    return targets
+
+
+def test_csharp_local_object_initializer_does_not_leak_to_sibling_method(tmp_path: Path) -> None:
+    billing = (
+        "namespace A;\n"
+        "public class Billing {\n"
+        "  private readonly IHttpClientFactory _f;\n"
+        "  public Billing(IHttpClientFactory f) { _f = f; }\n"
+        "  public Task<string> MethodA() {\n"
+        '    var client = new HttpClient { BaseAddress = new Uri("https://a.example.com") };\n'
+        '    return client.GetStringAsync("/pay");\n'
+        "  }\n"
+        "  public Task<string> MethodB(string path) {\n"
+        '    var client = _f.CreateClient("other");\n'
+        "    return client.GetStringAsync(path);\n"
+        "  }\n"
+        "}\n"
+    )
+    graph = _index_csharp_repo(
+        tmp_path, {"a.csproj": _IMPLICIT_USINGS_CSPROJ, "Billing.cs": billing}
+    )
+    targets = _http_targets(graph)
+    assert targets["sym:A.Billing.MethodA"] == {"ext:host:a.example.com"}
+    assert targets["sym:A.Billing.MethodB"] == {"ext:http"}
+
+
+def test_csharp_base_url_field_counts_only_where_it_is_used(tmp_path: Path) -> None:
+    body = (
+        "namespace A;\n"
+        "public class {name} {{\n"
+        '  private const string BaseUrl = "https://{host}";\n'
+        "  private readonly HttpClient _http;\n"
+        "  public {name}(HttpClient http) {{ _http = http; {setup} }}\n"
+        "  public Task<string> Versions() => _http.GetStringAsync(BaseUrl + {quoted});\n"
+        "  public Task<string> Other(string url) => _http.GetStringAsync(url);\n"
+        "}}\n"
+    )
+    graph = _index_csharp_repo(
+        tmp_path,
+        {
+            "a.csproj": _IMPLICIT_USINGS_CSPROJ,
+            "Loose.cs": body.format(
+                name="Loose", host="loose.example.com", setup="", quoted='"/v"'
+            ),
+            "Bound.cs": body.format(
+                name="Bound",
+                host="bound.example.com",
+                setup="_http.BaseAddress = new Uri(BaseUrl);",
+                quoted='"/v"',
+            ),
+        },
+    )
+    targets = _http_targets(graph)
+    assert targets["sym:A.Loose.Versions"] == {"ext:host:loose.example.com"}
+    assert targets["sym:A.Loose.Other"] == {"ext:http"}
+    assert targets["sym:A.Bound.Versions"] == {"ext:host:bound.example.com"}
+    assert targets["sym:A.Bound.Other"] == {"ext:host:bound.example.com"}
