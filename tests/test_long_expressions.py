@@ -703,4 +703,7 @@ class Outer:
         parent_by_id={},
         nearest_scope_by_id={},
     )
+    assert [(f["kind"], f["name_text"], f["enclosing_fqname"]) for f in actual] == [
+        ("call", "self.helper", "m.Outer.method")
+    ]
     assert actual == expected
