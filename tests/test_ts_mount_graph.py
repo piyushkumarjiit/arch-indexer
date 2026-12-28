@@ -780,4 +780,81 @@ def test_hono_chained_dynamic_basepath_does_not_poison_sibling_routes(tmp_path: 
     assert by_path["/users"]["auth_status"] != AUTH_STATUS_PROTECTED
 
 
+def test_hono_basepath_use_guard_scope_unknown_vs_known(tmp_path: Path) -> None:
+    need_user = (
+        "const needUser = async (c: any, next: any) => {\n"
+        "  if (!c.get('user')) return c.text('no', 401)\n"
+        "  await next()\n"
+        "}\n"
+    )
+
+    # 1. Dynamic basePath + .use('*', needUser) must not protect /health
+    r1 = tmp_path / "dyn_star"
+    r1.mkdir()
+    (r1 / "package.json").write_text('{"name":"app","dependencies":{"hono":"^4.0.0"}}')
+    (r1 / "index.ts").write_text(
+        "import { Hono } from 'hono'\n"
+        "const cfg = { prefix: process.env.API_PREFIX as string }\n"
+        + need_user
+        + "const h = (c: any) => c.text('ok')\n"
+        "const app = new Hono()\n"
+        "app.basePath(cfg.prefix).use('*', needUser)\n"
+        "app.get('/health', h)\n"
+        "export default app\n"
+    )
+    store, _ = _full_index(r1, tmp_path / "c1")
+    try:
+        by_path = {r["route_or_trigger"]: r for r in _http_rows(store)}
+    finally:
+        store.close()
+    assert by_path["/health"]["auth_status"] != AUTH_STATUS_PROTECTED
+
+    # 2. Dynamic basePath + bare .use(needUser) and .use('/admin/*', needUser)
+    r2 = tmp_path / "dyn_bare_and_path"
+    r2.mkdir()
+    (r2 / "package.json").write_text('{"name":"app","dependencies":{"hono":"^4.0.0"}}')
+    (r2 / "index.ts").write_text(
+        "import { Hono } from 'hono'\n"
+        "const cfg = { prefix: process.env.API_PREFIX as string }\n"
+        + need_user
+        + "const h = (c: any) => c.text('ok')\n"
+        "const app = new Hono()\n"
+        "app.basePath(cfg.prefix).use(needUser)\n"
+        "app.basePath(cfg.prefix).use('/admin/*', needUser)\n"
+        "app.get('/health', h)\n"
+        "app.get('/admin/stats', h)\n"
+        "export default app\n"
+    )
+    store, _ = _full_index(r2, tmp_path / "c2")
+    try:
+        by_path = {r["route_or_trigger"]: r for r in _http_rows(store)}
+    finally:
+        store.close()
+    assert by_path["/health"]["auth_status"] != AUTH_STATUS_PROTECTED
+    assert by_path["/admin/stats"]["auth_status"] != AUTH_STATUS_PROTECTED
+
+    # 3. Known basePath('/api').use('*', needUser) protects /api/* but not /health
+    r3 = tmp_path / "known_api"
+    r3.mkdir()
+    (r3 / "package.json").write_text('{"name":"app","dependencies":{"hono":"^4.0.0"}}')
+    (r3 / "index.ts").write_text(
+        "import { Hono } from 'hono'\n"
+        + need_user
+        + "const h = (c: any) => c.text('ok')\n"
+        "const app = new Hono()\n"
+        "app.basePath('/api').use('*', needUser)\n"
+        "app.get('/health', h)\n"
+        "app.basePath('/api').get('/users', h)\n"
+        "export default app\n"
+    )
+    store, _ = _full_index(r3, tmp_path / "c3")
+    try:
+        by_path = {r["route_or_trigger"]: r for r in _http_rows(store)}
+    finally:
+        store.close()
+    assert by_path["/health"]["auth_status"] != AUTH_STATUS_PROTECTED
+    assert by_path["/api/users"]["auth_status"] == AUTH_STATUS_PROTECTED
+
+
+
 

@@ -5162,7 +5162,7 @@ class _HonoApps:
             refs = _express_guard_refs(args[1:] if first is not None else args, rel, src, names)
             mode = "path" if path.endswith("*") else "exact"
             slash = first is not None and len(first) > 1 and first.endswith("/")
-            bad = slash or "{" in path or "?" in path or "*" in path[:-1]
+            bad = not base_known or slash or "{" in path or "?" in path or "*" in path[:-1]
             scope = None if bad else (path.rstrip("*").rstrip("/") or "/", mode, False)
             self.layers.uses.setdefault((rel, app), []).append((spot, [scope], refs, first is None))
         elif prop == "route" and len(args) > 1:
