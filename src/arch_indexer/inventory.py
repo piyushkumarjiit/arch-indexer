@@ -340,11 +340,12 @@ def format_inventory_text(payload: Mapping[str, Any]) -> str:
             else (item.get("login_status") or "not_determined")
         )
         flag = " [UNPROTECTED-MUTATING]" if item.get("unprotected_mutating") else ""
+        partial_flag = " [beginning unknown]" if item.get("confidence") == "partial" else ""
         ds = ",".join(item.get("data_stores") or ()) or "-"
         ext = ",".join(item.get("external_sinks") or ()) or "-"
         lines.append(
             f"{item.get('kind', '')} {item.get('method', '')} {item.get('route_or_trigger', '')} "
-            f"({item.get('file_line', '')}) auth=[{auth_label}]{flag} "
+            f"({item.get('file_line', '')}) auth=[{auth_label}]{flag}{partial_flag} "
             f"ds=[{ds}] ext=[{ext}] taint={item.get('dataflow_taint_count', 0)}"
         )
     return "\n".join(lines) + "\n"

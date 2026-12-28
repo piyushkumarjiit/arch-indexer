@@ -87,6 +87,11 @@ class MountGraph(Generic[GuardT]):
         """Register a guard on ``node_id`` at registration position ``order_pos``."""
         self._guards.setdefault(node_id, []).append(_GuardEntry(order_pos=order_pos, guard=guard))
 
+    def guards_on(self, node_id: NodeId) -> tuple[GuardT, ...]:
+        """Return every guard registered directly on ``node_id``, in registration order."""
+        entries = sorted(self._guards.get(node_id, ()), key=lambda e: e.order_pos)
+        return tuple(entry.guard for entry in entries)
+
     def add_mount(
         self,
         parent: NodeId,
