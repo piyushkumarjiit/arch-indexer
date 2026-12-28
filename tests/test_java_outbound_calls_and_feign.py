@@ -340,3 +340,34 @@ def test_feign_client_with_preceding_annotation_preserves_literal_host(tmp_path:
         f"expected ext:host:api.acmebilling.io when @FeignClient follows @Validated, got {targets}"
     )
     assert "ext:http" not in targets, f"unexpected unknown-host ext:http in {targets}"
+
+
+def test_java_client_factories_emit_no_store_edge_but_real_calls_do(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "pom.xml", _POM_XML)
+    _write(
+        repo / "src" / "main" / "java" / "a" / "Cfg.java",
+        (
+            "package a;\n"
+            "import com.mongodb.client.MongoClient;\n"
+            "import com.mongodb.client.MongoClients;\n"
+            "import software.amazon.awssdk.services.s3.S3Client;\n"
+            "public class Cfg {\n"
+            "  private S3Client client;\n"
+            "  public S3Client s3() { return S3Client.builder().build(); }\n"
+            "  public S3Client plain() { return S3Client.create(); }\n"
+            "  public MongoClient mongo() {\n"
+            '    return MongoClients.create("mongodb://x");\n'
+            "  }\n"
+            "  public Object read(Object request) { return client.getObject(request); }\n"
+            "}\n"
+        ),
+    )
+
+    graph, _ = _index_and_graph(repo, tmp_path)
+    edges = {
+        (str(e["source"]).rsplit(".", 1)[-1], e["target"])
+        for e in graph.get("edges", [])
+        if e.get("kind") in ("reads", "writes", "publishes")
+    }
+    assert edges == {("read", "ds:s3")}, edges

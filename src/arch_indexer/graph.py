@@ -2468,6 +2468,22 @@ def _is_non_mutating_config_accessor(target_fqname: str, target_sym: dict[str, A
     return not _MUTATING_CONFIG_METHOD_RE.match(short[:1].lower() + short[1:])
 
 
+_JAVA_CLIENT_FACTORIES = frozenset(
+    {"build", "builder", "create", "createDefault", "defaultClient", "newBuilder", "standard"}
+)
+
+
+def _is_java_client_factory(fqname: str) -> bool:
+    """Whether a Java call only makes a client (``S3Client.builder()``) and sends nothing.
+
+    Elasticsearch clients write a document with ``create``, so that one stays a request.
+    """
+    name = fqname.rsplit(".", 1)[-1]
+    if name == "create" and fqname.startswith("co.elastic."):
+        return False
+    return name in _JAVA_CLIENT_FACTORIES
+
+
 def build_graph(
     store: IndexStore,
     repo_path: str | Path,
@@ -2736,8 +2752,11 @@ def build_graph(
             "ref_kind": "call",
             "ref_role": (
                 "constructor_call"
-                if isinstance(extra := _json_obj(f.get("extra_json")), dict)
-                and extra.get("new") is True
+                if (
+                    isinstance(extra := _json_obj(f.get("extra_json")), dict)
+                    and extra.get("new") is True
+                )
+                or _is_java_client_factory(str(f["name_fqname"]))
                 else "method_call"
             ),
         }
