@@ -604,14 +604,22 @@ def _go_auth_status_and_reason(
     return AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_FRAMEWORK_NOT_READ
 
 
-def _middleware_names(nodes: list[Node], source_bytes: bytes) -> list[str]:
+def _middleware_names(
+    nodes: list[Node],
+    source_bytes: bytes,
+    raw_imports: Mapping[str, str] | None = None,
+) -> list[str]:
     names: list[str] = []
     for node in nodes:
         txt = re.sub(r"\s+", "", _get_node_text(node, source_bytes))
         if node.type == "call_expression":
             fn = node.child_by_field_name("function")
             txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes)) if fn else txt
-        if txt and _is_auth_middleware(txt) and txt not in names:
+        if (
+            txt
+            and (_is_auth_middleware(txt) or _is_proven_go_middleware(txt, raw_imports))
+            and txt not in names
+        ):
             names.append(txt)
     return names
 
@@ -2395,7 +2403,7 @@ class GoPlugin(LanguagePlugin):
                 ca = ca[1:]
             return (
                 pfxs,
-                mws + tuple(m for m in _middleware_names(ca, src) if m not in mws),
+                mws + tuple(m for m in _middleware_names(ca, src, raw_imp) if m not in mws),
                 pmws
                 + tuple(m for m in _proven_middleware_names(ca, src, raw_imp) if m not in pmws),
             )
@@ -2461,7 +2469,7 @@ class GoPlugin(LanguagePlugin):
                     pfxs, mws, pmws = ar[recv]
                     ar[recv] = (
                         pfxs,
-                        mws + tuple(m for m in _middleware_names(ca, src) if m not in mws),
+                        mws + tuple(m for m in _middleware_names(ca, src, raw_imp) if m not in mws),
                         pmws
                         + tuple(
                             m for m in _proven_middleware_names(ca, src, raw_imp) if m not in pmws
@@ -2571,7 +2579,11 @@ class GoPlugin(LanguagePlugin):
                                 hkey(hp, rc.handler),
                                 cond,
                                 bmws
-                                + tuple(m for m in _middleware_names(rc.mw, src) if m not in bmws),
+                                + tuple(
+                                    m
+                                    for m in _middleware_names(rc.mw, src, raw_imp)
+                                    if m not in bmws
+                                ),
                                 vp,
                                 bpmws
                                 + tuple(
@@ -2836,7 +2848,12 @@ class GoPlugin(LanguagePlugin):
             return (
                 fw,
                 pfxs,
-                mws + [m for m in _middleware_names(args, source_bytes) if m not in mws],
+                mws
+                + [
+                    m
+                    for m in _middleware_names(args, source_bytes, raw_imports_by_local)
+                    if m not in mws
+                ],
             )
 
         def _resolve_promoted_method(base_type: str, rest: str) -> tuple[str, bool] | None:
@@ -3231,7 +3248,10 @@ class GoPlugin(LanguagePlugin):
                 else:
                     h_fq = enclosing_fq
                     h_name = enclosing_fq.rsplit(".", 1)[-1] if enclosing_fq else "handler"
-                auth_syms = list(base_auth) + [m for m in e.auth_mw if m not in base_auth]
+                auth_syms = list(base_auth)
+                for m in (*e.auth_mw, *e.proven_mw):
+                    if m not in auth_syms:
+                        auth_syms.append(m)
                 proven_syms = [
                     m for m in base_auth if _is_proven_go_middleware(m, raw_imports_by_local)
                 ] + [m for m in e.proven_mw]
@@ -3470,7 +3490,7 @@ class GoPlugin(LanguagePlugin):
                             and routers.get(recv, ("", ()))[0] == "pocketbase"
                         )
                     ) and recv in routers:
-                        mw = _middleware_names(args, source_bytes)
+                        mw = _middleware_names(args, source_bytes, raw_imports_by_local)
                         if mw:
                             existing = router_auth.setdefault(recv, [])
                             for m_item in mw:
@@ -3734,7 +3754,7 @@ class GoPlugin(LanguagePlugin):
         extra_mw_nodes = rc.mw
 
         h_name, h_fq = resolve_handler(handler_node, enclosing_fq, local_types, recv_struct_fq)
-        for m_item in _middleware_names(extra_mw_nodes, source_bytes):
+        for m_item in _middleware_names(extra_mw_nodes, source_bytes, raw_imports_by_local):
             if m_item not in auth_syms:
                 auth_syms.append(m_item)
         proven_syms = [m for m in auth_syms if _is_proven_go_middleware(m, raw_imports_by_local)]

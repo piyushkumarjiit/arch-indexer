@@ -10,16 +10,19 @@ from arch_indexer.arch_map import build_arch_map
 from arch_indexer.bench.score import _check_neg_controls, _score_login
 from arch_indexer.checks.ai_audit import run_ai_audit
 from arch_indexer.core.auth_status import (
+    AUTH_REASON_UNRESOLVED_GUARD,
     AUTH_STATUS_NOT_DETERMINED,
     AUTH_STATUS_PROTECTED,
     AUTH_STATUS_PUBLIC,
     resolve_route_auth_status,
 )
+from arch_indexer.core.mermaid_gen import _node_label
 from arch_indexer.core.store import IndexStore
 from arch_indexer.export_openapi import build_openapi_spec
 from arch_indexer.graph import build_graph
 from arch_indexer.indexer import run_index
 from arch_indexer.inventory import build_inventory, format_inventory_text
+from arch_indexer.plugins.scip_routes import _propagate_inherited_routes
 from arch_indexer.query import query_entrypoints
 
 
@@ -352,3 +355,220 @@ def test_resolve_route_auth_status_and_readers_trust_explicit_status(tmp_path: P
     assert op.get("x-arch-login-status") == AUTH_STATUS_NOT_DETERMINED
     assert "security" not in op
     assert len(audit["unprotected_mutating_routes"]) == 1
+
+    graph_by_route = {
+        n["metadata"]["route"]: n
+        for n in graph["nodes"]
+        if n.get("kind") == "entrypoint" and n.get("metadata", {}).get("route")
+    }
+    assert graph_by_route["/items"]["metadata"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert "auth" not in graph_by_route["/items"]["metadata"]
+    assert graph_by_route["/items/secret"]["metadata"]["login_status"] == AUTH_STATUS_PROTECTED
+    assert graph_by_route["/items/secret"]["metadata"].get("auth")
+
+    assert "auth:" not in _node_label(
+        {
+            "id": "ep:POST:/items",
+            "label": "POST /items",
+            "metadata": {"auth": ["ThrottlerGuard"], "login_status": AUTH_STATUS_NOT_DETERMINED},
+        }
+    )
+    assert "auth:" not in _node_label(
+        {
+            "id": "ep:GET:/docs",
+            "label": "GET /docs",
+            "metadata": {"auth": ["ApiBearerAuth"], "login_status": AUTH_STATUS_PUBLIC},
+        }
+    )
+    assert "auth: AuthGuard" in _node_label(
+        {
+            "id": "ep:GET:/secret",
+            "label": "GET /secret",
+            "metadata": {"auth": ["AuthGuard"], "login_status": AUTH_STATUS_PROTECTED},
+        }
+    )
+
+
+def test_scip_inherited_route_respects_explicit_auth_status_over_symbols() -> None:
+    """SCIP inherited routes must keep explicit not_determined/public over auth_symbols."""
+    entrypoints = [
+        {
+            "kind": "http",
+            "name": "BaseCtrl.create",
+            "method": "POST",
+            "route_or_trigger": "/items",
+            "file_path": "base.ts",
+            "line": 10,
+            "symbol_fqname": "base.BaseCtrl.create",
+            "auth_symbols_json": '["ThrottlerGuard"]',
+            "auth_status": AUTH_STATUS_NOT_DETERMINED,
+            "auth_status_reason": AUTH_REASON_UNRESOLVED_GUARD,
+        },
+        {
+            "kind": "http",
+            "name": "ExistingChild.create",
+            "method": "POST",
+            "route_or_trigger": "/items",
+            "file_path": "existing_child.ts",
+            "line": 5,
+            "symbol_fqname": "existing_child.ExistingChild.create",
+            "auth_symbols_json": "[]",
+            "auth_status": AUTH_STATUS_PUBLIC,
+            "auth_status_reason": None,
+        },
+        {
+            "kind": "http",
+            "name": "BaseCtrl.docs",
+            "method": "GET",
+            "route_or_trigger": "/docs",
+            "file_path": "base.ts",
+            "line": 20,
+            "symbol_fqname": "base.BaseCtrl.docs",
+            "auth_symbols_json": '["ApiBearerAuth"]',
+            "auth_status": AUTH_STATUS_PUBLIC,
+            "auth_status_reason": None,
+        },
+        {
+            "kind": "http",
+            "name": "ExistingChild.docs",
+            "method": "GET",
+            "route_or_trigger": "/docs",
+            "file_path": "existing_child.ts",
+            "line": 15,
+            "symbol_fqname": "existing_child.ExistingChild.docs",
+            "auth_symbols_json": "[]",
+            "auth_status": None,
+            "auth_status_reason": None,
+        },
+    ]
+    symbols = [
+        {
+            "fqname": "base.BaseCtrl.create",
+            "name": "create",
+            "kind": "method",
+            "file_path": "base.ts",
+            "start_line": 10,
+            "end_line": 12,
+            "start_col": 2,
+        },
+        {
+            "fqname": "base.BaseCtrl.docs",
+            "name": "docs",
+            "kind": "method",
+            "file_path": "base.ts",
+            "start_line": 20,
+            "end_line": 22,
+            "start_col": 2,
+        },
+        {
+            "fqname": "existing_child.ExistingChild.create",
+            "name": "create",
+            "kind": "method",
+            "file_path": "existing_child.ts",
+            "start_line": 5,
+            "end_line": 7,
+            "start_col": 2,
+        },
+        {
+            "fqname": "existing_child.ExistingChild.docs",
+            "name": "docs",
+            "kind": "method",
+            "file_path": "existing_child.ts",
+            "start_line": 15,
+            "end_line": 17,
+            "start_col": 2,
+        },
+        {
+            "fqname": "new_child.NewChild.create",
+            "name": "create",
+            "kind": "method",
+            "file_path": "new_child.ts",
+            "start_line": 5,
+            "end_line": 7,
+            "start_col": 2,
+        },
+        {
+            "fqname": "new_child.NewChild.docs",
+            "name": "docs",
+            "kind": "method",
+            "file_path": "new_child.ts",
+            "start_line": 15,
+            "end_line": 17,
+            "start_col": 2,
+        },
+    ]
+    relations = [
+        {
+            "source_fqname": "existing_child.ExistingChild",
+            "target_fqname": "base.BaseCtrl",
+            "kind": "extends",
+            "file_path": "existing_child.ts",
+            "line": 1,
+        },
+        {
+            "source_fqname": "new_child.NewChild",
+            "target_fqname": "base.BaseCtrl",
+            "kind": "extends",
+            "file_path": "new_child.ts",
+            "line": 1,
+        },
+    ]
+
+    result = _propagate_inherited_routes(entrypoints, symbols, relations)
+    by_key = {(r["file_path"], r["route_or_trigger"]): r for r in result}
+
+    assert by_key[("existing_child.ts", "/items")]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert (
+        by_key[("existing_child.ts", "/items")]["auth_status_reason"]
+        == AUTH_REASON_UNRESOLVED_GUARD
+    )
+    assert by_key[("new_child.ts", "/items")]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert (
+        by_key[("new_child.ts", "/items")]["auth_status_reason"] == AUTH_REASON_UNRESOLVED_GUARD
+    )
+    assert by_key[("existing_child.ts", "/docs")]["auth_status"] == AUTH_STATUS_PUBLIC
+    assert by_key[("existing_child.ts", "/docs")]["auth_status_reason"] is None
+    assert by_key[("new_child.ts", "/docs")]["auth_status"] == AUTH_STATUS_PUBLIC
+    assert by_key[("new_child.ts", "/docs")]["auth_status_reason"] is None
+
+
+def test_go_proven_middleware_with_non_matching_alias_and_helper(tmp_path: Path) -> None:
+    """Proven Go middleware with a non-matching alias/name must stay protected with auth symbols."""
+    repo = tmp_path / "echo_alias"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/echoalias\ngo 1.21\n", encoding="utf-8")
+    (repo / "main.go").write_text(
+        "package main\n"
+        "import (\n"
+        '    "github.com/labstack/echo/v4"\n'
+        '    ej "github.com/labstack/echo-jwt/v4"\n'
+        ")\n"
+        "func handler(c echo.Context) error { return nil }\n"
+        "func registerHelper(g *echo.Group, path string) {\n"
+        "    g.Use(ej.WithConfig(ej.Config{}))\n"
+        "    g.GET(path, handler)\n"
+        "}\n"
+        "func main() {\n"
+        "    e := echo.New()\n"
+        '    e.GET("/inline", handler, ej.WithConfig(ej.Config{}))\n'
+        '    e.Group("/grp").Use(ej.WithConfig(ej.Config{})).GET("/chained", handler)\n'
+        '    sub := e.Group("/sub")\n'
+        "    sub.Use(ej.WithConfig(ej.Config{}))\n"
+        '    sub.GET("/direct", handler)\n'
+        '    registerHelper(e.Group("/hlp"), "/helper")\n'
+        "}\n",
+        encoding="utf-8",
+    )
+
+    store, graph = _index_repo(repo, tmp_path / "cache")
+    try:
+        eps, _ = query_entrypoints(store.conn, kind="http")
+        spec = build_openapi_spec(store.conn, graph)
+    finally:
+        store.close()
+
+    by_route = {ep["route_or_trigger"]: ep for ep in eps}
+    for route in ("/inline", "/grp/chained", "/sub/direct", "/hlp/helper"):
+        assert by_route[route]["login_status"] == AUTH_STATUS_PROTECTED, route
+        assert "ej.WithConfig" in by_route[route]["auth_symbols"], route
+        assert "security" in spec["paths"][route]["get"], route
