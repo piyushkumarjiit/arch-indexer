@@ -1,3 +1,3 @@
 type: fixed
 
-Python: build a per-parsed-file iterative AST map for parent nodes, enclosing function names, enclosing scopes, and role-context flags so indexing expressions with hundreds of chained calls scales linearly instead of quadratically.
+Indexing a Python file that holds one long expression with hundreds of chained calls no longer takes minutes; indexing time now grows in step with the file's size. Indexing results are unchanged.
