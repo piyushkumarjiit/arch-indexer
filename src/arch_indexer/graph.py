@@ -386,7 +386,7 @@ def _opens_block_comment(line: str) -> bool:
                 quote = None
             i += 1
             continue
-        if ch in ('"', "'"):
+        if ch in ('"', "'", "`"):
             quote = ch
             i += 1
             continue
@@ -1134,6 +1134,7 @@ def _collect_infra_boundaries(
     include_tests: bool = False,
     scope_options: ScopeOptions | None = None,
     ref_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    csharp_test_dirs: frozenset[str] | None = None,
 ) -> tuple[
     dict[str, dict[str, Any]],
     list[dict[str, Any]],
@@ -1309,7 +1310,14 @@ def _collect_infra_boundaries(
         with contextlib.suppress(Exception):
             candidate_paths.update(get_repo_files(repo, include_tests=include_tests))
     scoped_paths = sorted(
-        p for p in candidate_paths if in_scope(p, include_tests, scope_options=scope_options)
+        p
+        for p in candidate_paths
+        if in_scope(
+            p,
+            include_tests,
+            scope_options=scope_options,
+            csharp_test_dirs=csharp_test_dirs,
+        )
     )
     for eco, raw_coord, rel_path, line in manifest_raw_entries(
         discover_manifests(repo, scoped_paths), include_dev=False
@@ -2599,6 +2607,7 @@ def build_graph(
             include_tests=include_tests,
             scope_options=scope_options,
             ref_rows=reference_rows,
+            csharp_test_dirs=csharp_test_dirs,
         )
     )
     config_symbols_by_file = {fp: list(syms) for fp, syms in symbols_by_file.items()}
@@ -3354,6 +3363,7 @@ def export_graph_artifacts(
             for r in all_files
         }
         internal_mods = {r["module"] for r in all_files if r.get("module")}
+        csharp_test_dirs = frozenset() if include_tests else find_csharp_test_project_dirs(repo)
         import_facts = filter_rows(
             _row_dicts(
                 store,
@@ -3362,6 +3372,7 @@ def export_graph_artifacts(
             ),
             include_tests,
             scope_options=effective_scope,
+            csharp_test_dirs=csharp_test_dirs,
         )
         unresolved = filter_rows(
             _row_dicts(
@@ -3371,6 +3382,7 @@ def export_graph_artifacts(
             ),
             include_tests,
             scope_options=effective_scope,
+            csharp_test_dirs=csharp_test_dirs,
         )
     else:
         file_eco = {}

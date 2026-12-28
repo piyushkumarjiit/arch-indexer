@@ -935,6 +935,7 @@ class CSharpPlugin(LanguagePlugin):
                 self._resolve_base(raw_t, m_ns, m_imp, m_ali, known_fqs, type_by_name),
             )
 
+        csharp_test_dirs = find_csharp_test_project_dirs(repo_root)
         global_prefixes, group_convs = _collect_global_route_conventions(
             self,
             [*parsed_files, *sibling_parsed],
@@ -943,6 +944,7 @@ class CSharpPlugin(LanguagePlugin):
             type_by_name,
             str(unit.metadata.get("root_namespace") or ""),
             include_tests=include_tests,
+            csharp_test_dirs=csharp_test_dirs,
         )
 
         known_type_fqs: set[str] = set(type_kinds)
@@ -987,7 +989,6 @@ class CSharpPlugin(LanguagePlugin):
                     rnode, rsrc, known_fqs, known_type_fqs, type_by_name, ext_methods
                 )
 
-        csharp_test_dirs = find_csharp_test_project_dirs(repo_root)
         for rel_path, src, root_node, imported_ns, aliases in parsed_files:
             cols = LineColumns(src)
             is_test = not include_tests and is_test_path(
@@ -3467,12 +3468,13 @@ def _collect_global_route_conventions(
     type_by_name: dict[str, list[str]],
     root_ns: str,
     include_tests: bool = False,
+    csharp_test_dirs: frozenset[str] | None = None,
 ) -> tuple[list[str], dict[str, tuple[str, bool]]]:
     """Discover IApplicationModelConvention prefixes and IEndpointGroup MapGroup templates."""
     conv_defaults: dict[str, str] = {}
     conv_simple: dict[str, str] = {}
     for rel_path, src, root_node, _imp, _ali in parsed_files:
-        if not include_tests and is_test_path(rel_path):
+        if not include_tests and is_test_path(rel_path, csharp_test_dirs=csharp_test_dirs):
             continue
         for tnode, child_fq, tname, _ns in _walk_types(root_node, src):
             if tnode.type != "class_declaration" or not any(
@@ -3498,7 +3500,7 @@ def _collect_global_route_conventions(
     global_prefixes: list[str] = []
     group_convs: dict[str, tuple[str, bool]] = {}
     for rel_path, src, root_node, imported_ns, aliases in parsed_files:
-        if not include_tests and is_test_path(rel_path):
+        if not include_tests and is_test_path(rel_path, csharp_test_dirs=csharp_test_dirs):
             continue
         primary_ns = _primary_namespace(root_node, src, root_ns)
         for n in _iter_nodes(root_node):

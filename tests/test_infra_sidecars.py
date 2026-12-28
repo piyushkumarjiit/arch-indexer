@@ -941,17 +941,17 @@ def test_review_regressions_comment_ua_and_header_calls(tmp_path: Path) -> None:
     (repo / "src").mkdir(parents=True)
     svc_java = (
         "class Svc {\n"
-        '    String AGENT = "Mozilla/5.0 (compatible; https://bot-const.example.org)";\n'
+        '    String AGENT_URL = "Mozilla/5.0 (compatible; https://bot-const.example.org)";\n'
         "    // Match routes like /api/*\n"
-        "    /*\n"
-        '     * https://before-close.example.org */ static final String AFTER = "https://after-close.example.org/api";\n'
         "    void call(RestTemplate rt, HttpClient client) {\n"
+        "        /*\n"
+        '         * https://before-close.example.org */ rt.getForObject("https://after-close.example.org/api", String.class);\n'
         '        headers.put(HttpHeaders.USER_AGENT, "https://header-const.example.org");\n'
         '        request.Headers.Add(HeaderNames.UserAgent, "https://csharp-header.example.org");\n'
         '        client.AddHeader("X-Custom", "https://pascal-header.example.org");\n'
         '        rt.getForObject("Mozilla/5.0 (compatible; https://bot-call.example.org)", String.class);\n'
         '        rt.getForObject("https://after-slash-star.example.org/v1", String.class);\n'
-        '        rt.getForObject(AFTER, String.class);\n'
+        "        rt.getForObject(AGENT_URL, String.class);\n"
         "    }\n"
         "}\n"
     )
@@ -968,7 +968,7 @@ def test_review_regressions_comment_ua_and_header_calls(tmp_path: Path) -> None:
                     "module": "src",
                     "tier": "tree-sitter",
                     "ecosystem": "maven",
-                }
+                },
             ]
         )
         store.insert_symbols(
@@ -987,7 +987,7 @@ def test_review_regressions_comment_ua_and_header_calls(tmp_path: Path) -> None:
                     "name": "call",
                     "kind": "method",
                     "file_path": "src/Svc.java",
-                    "start_line": 6,
+                    "start_line": 4,
                     "end_line": 13,
                     "body_sha256": "sm" * 32,
                 },
@@ -1000,7 +1000,7 @@ def test_review_regressions_comment_ua_and_header_calls(tmp_path: Path) -> None:
                     "line": 2,
                     "col": 12,
                     "kind": "literal_const",
-                    "name_text": "AGENT",
+                    "name_text": "AGENT_URL",
                     "args_json": json.dumps(
                         {"value": "Mozilla/5.0 (compatible; https://bot-const.example.org)"}
                     ),
@@ -1032,7 +1032,7 @@ def test_review_regressions_comment_ua_and_header_calls(tmp_path: Path) -> None:
                     "language": "java",
                     "ref_kind": "call",
                 }
-                for ln in (10, 11, 12)
+                for ln in (6, 10, 11, 12)
             ]
         )
         graph = build_graph(store, repo)
@@ -1056,3 +1056,21 @@ def test_review_regressions_comment_ua_and_header_calls(tmp_path: Path) -> None:
         "ext:host:pascal-header.example.org",
     ):
         assert forbidden not in all_targets
+
+
+def test_backtick_glob_does_not_open_block_comment(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "package.json").write_text('{"name": "bt-test"}\n', encoding="utf-8")
+    (repo / "tsconfig.json").write_text("{}\n", encoding="utf-8")
+    (repo / "src" / "client.ts").write_text(
+        "export function fetchAfterBacktick() {\n"
+        "    const glob = `/api/*`;\n"
+        '    return fetch("https://after-backtick.example.org/v1");\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    assert main(["index", str(repo)]) in (0, 2)
+    graph = json.loads((repo / "docs" / "graph.json").read_text(encoding="utf-8"))
+    http_targets = {e["target"] for e in graph["edges"] if e["kind"] == "http_request"}
+    assert "ext:host:after-backtick.example.org" in http_targets
