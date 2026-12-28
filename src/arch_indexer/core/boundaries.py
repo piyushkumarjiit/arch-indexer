@@ -589,6 +589,11 @@ def _analyze_go_new_request_sites(
         if not changed:
             break
 
+    def _is_local_newreq_arg(arg: Any, enclosing_params: list[str]) -> bool:
+        if not isinstance(arg, dict) or arg.get("kind") != "ref" or arg.get("ref_fqname"):
+            return False
+        return str(arg.get("text") or "") not in enclosing_params
+
     # 2. Identify functions that send a request returned from a callee (transitively).
     def _func_sends_callee_return(callee_fq: str, seen: set[str] | None = None) -> bool:
         visited = seen or set()
@@ -613,7 +618,10 @@ def _analyze_go_new_request_sites(
                         and isinstance(o_args[0], dict)
                         and (
                             o_args[0].get("ref_fqname") == callee_fq
-                            or (other["line"] >= call["line"] and not o_args[0].get("ref_fqname"))
+                            or (
+                                other["line"] >= call["line"]
+                                and _is_local_newreq_arg(o_args[0], call["params"])
+                            )
                         )
                     ):
                         return True
@@ -625,7 +633,10 @@ def _analyze_go_new_request_sites(
                         )
                         if arg and (
                             arg.get("ref_fqname") == callee_fq
-                            or (other["line"] >= call["line"] and not arg.get("ref_fqname"))
+                            or (
+                                other["line"] >= call["line"]
+                                and _is_local_newreq_arg(arg, call["params"])
+                            )
                         ):
                             return True
             if _func_sends_callee_return(caller, visited):
@@ -658,16 +669,24 @@ def _analyze_go_new_request_sites(
         sent_in_or_via_func = False
         has_serve_http = any(c["callee"].endswith(".ServeHTTP") for c in enc_calls)
         for other in enc_calls:
+            if other["line"] < call["line"]:
+                continue
+            o_args = other["args"]
             if _is_go_http_send_callee(
-                other["callee"], other["file_path"], go_http_files, other["args"]
+                other["callee"], other["file_path"], go_http_files, o_args
             ):
-                o_args = other["args"]
-                # Only count Do/RoundTrip for this NewRequest if not from another function.
-                if not (o_args and isinstance(o_args[0], dict) and o_args[0].get("ref_fqname")):
+                if o_args and _is_local_newreq_arg(o_args[0], call["params"]):
                     sent_in_or_via_func = True
                     same_func_do_sites.append((other["file_path"], other["line"]))
-            elif other["callee"] in send_param_indices and other["line"] >= call["line"]:
-                sent_in_or_via_func = True
+            elif other["callee"] in send_param_indices:
+                for p_idx in send_param_indices[other["callee"]]:
+                    arg = next(
+                        (a for a in o_args if isinstance(a, dict) and a.get("pos") == p_idx),
+                        None,
+                    )
+                    if _is_local_newreq_arg(arg, call["params"]):
+                        sent_in_or_via_func = True
+                        break
 
         if has_serve_http and not sent_in_or_via_func:
             continue
@@ -845,7 +864,10 @@ def _collect_boundaries(
         fp = row["file_path"]
         line_no = int(row["line"])
         if fp.endswith(".go") and (
-            (fp, line_no) in go_suppressed_do_sites
+            (
+                (fp, line_no) in go_suppressed_do_sites
+                and str(fqname).endswith(_GO_HTTP_SEND_METHOD_SUFFIXES)
+            )
             or (fp.endswith("_test.go") and str(fqname).startswith("net/http."))
         ):
             continue
@@ -890,7 +912,10 @@ def _collect_boundaries(
         fp = row["file_path"]
         line_no = int(row["line"])
         if fp.endswith(".go") and (
-            (fp, line_no) in go_suppressed_do_sites
+            (
+                (fp, line_no) in go_suppressed_do_sites
+                and str(raw_sym).endswith(_GO_HTTP_SEND_METHOD_SUFFIXES)
+            )
             or (fp.endswith("_test.go") and str(raw_sym).startswith("net/http."))
         ):
             continue

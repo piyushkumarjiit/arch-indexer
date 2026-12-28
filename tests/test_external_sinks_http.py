@@ -429,3 +429,66 @@ def test_go_newrequest_sent_via_http_doer_interface(tmp_path: Path) -> None:
         if e.get("kind") == "http_request" and e["source"].endswith(".Fetch")
     ]
     assert [e["target"] for e in http_edges] == ["ext:host:doer.example.com"]
+
+
+def test_go_newrequest_same_line_do_not_dropped(tmp_path: Path) -> None:
+    graph = _index_and_build_go(
+        tmp_path,
+        {
+            "sameline.go": (
+                'package svc\n\nimport "net/http"\n\n'
+                "func SameLine(c *http.Client) {\n"
+                '    req, _ := http.NewRequest("GET", "https://sameline.example.com/v1", nil); c.Do(req)\n'
+                "}\n"
+            )
+        },
+    )
+    http_edges = [
+        e
+        for e in graph.get("edges", [])
+        if e.get("kind") == "http_request" and e["source"].endswith(".SameLine")
+    ]
+    assert [e["target"] for e in http_edges] == ["ext:host:sameline.example.com"]
+
+
+def test_go_newrequest_same_func_does_not_match_prior_or_param_send(tmp_path: Path) -> None:
+    graph = _index_and_build_go(
+        tmp_path,
+        {
+            "falsepos.go": (
+                'package svc\n\nimport "net/http"\n\n'
+                "func SendRoundTrip(r *http.Request) error {\n"
+                "    _, err := http.DefaultTransport.RoundTrip(r)\n"
+                "    return err\n"
+                "}\n\n"
+                "func OtherReq() *http.Request { return nil }\n\n"
+                "func SendIncomingThenServeHTTP(\n"
+                "    c *http.Client, incoming *http.Request, h http.Handler, w http.ResponseWriter,\n"
+                ") {\n"
+                "    c.Do(incoming)\n"
+                '    req, _ := http.NewRequest("GET", "/internal", nil)\n'
+                "    h.ServeHTTP(w, req)\n"
+                "}\n\n"
+                "func UnusedNewRequestWithHelperSend(incoming *http.Request) {\n"
+                '    _, _ = http.NewRequest("GET", "https://unused-helper.example.com/x", nil)\n'
+                "    _ = SendRoundTrip(incoming)\n"
+                "    other := OtherReq()\n"
+                "    _ = SendRoundTrip(other)\n"
+                "    _ = SendRoundTrip(OtherReq())\n"
+                "}\n"
+            )
+        },
+    )
+    http_edges = [e for e in graph.get("edges", []) if e.get("kind") == "http_request"]
+    serve_edges = [
+        (e["line"], e["target"])
+        for e in http_edges
+        if e["source"].endswith(".SendIncomingThenServeHTTP")
+    ]
+    unused_targets = {
+        e["target"]
+        for e in http_edges
+        if e["source"].endswith(".UnusedNewRequestWithHelperSend")
+    }
+    assert serve_edges == [(15, "ext:http")]
+    assert unused_targets == set()
