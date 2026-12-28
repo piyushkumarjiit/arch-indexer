@@ -63,6 +63,29 @@ def test_unknown_beginning_never_dropped_and_never_complete() -> None:
     assert p2[0].login_decidable is False
 
 
+def test_unknown_parent_on_node_with_known_incoming_mount_emits_both() -> None:
+    # Target node has both a known parent and an unknown parent.
+    g = MountGraph()
+    g.add_guard("root", order_pos=1, guard="rootAuth")
+    g.add_mount("root", "sub", prefix="/api", prefix_known=True, order_pos=5)
+    g.mark_unknown_parent("sub")
+
+    direct = g.compose_route("sub", path="/users", order_pos=10)
+    assert {(p.full_path, p.prefix_unknown, p.login_decidable, p.guards) for p in direct} == {
+        ("/api/users", False, True, ("rootAuth",)),
+        ("/users", True, False, ()),
+    }
+
+    # Intermediate ancestor has both a known parent and an unknown parent.
+    g.add_guard("sub", order_pos=2, guard="subAuth")
+    g.add_mount("sub", "leaf", prefix="/v1", prefix_known=True, order_pos=8)
+    nested = g.compose_route("leaf", path="/items", order_pos=3)
+    assert {(p.full_path, p.prefix_unknown, p.login_decidable, p.guards) for p in nested} == {
+        ("/api/v1/items", False, True, ("rootAuth", "subAuth")),
+        ("/v1/items", True, False, ("subAuth",)),
+    }
+
+
 def test_cycle_terminates_and_marks_unknown_and_undecidable() -> None:
     g = MountGraph()
     g.add_mount("a", "b", prefix="/x", prefix_known=True, order_pos=1)
@@ -241,136 +264,119 @@ class _Edge:
     escape_guards: bool
 
 
-def _brute_force_walk(
+def _forward_simulate_acyclic(
     nodes: list[str],
     edges: list[_Edge],
     guards: list[tuple[str, int, str]],
+    unknown_parents: set[str],
     target: str,
     route_path: str,
     route_pos: int,
     route_guards: tuple[str, ...],
 ) -> set[tuple[str, bool, bool, tuple[str, ...]]]:
-    """Independent brute-force enumerator for small acyclic/cyclic graphs."""
+    """Independent forward root-to-target execution simulator for acyclic paths."""
 
     def _join(parts: list[str]) -> str:
         segs = [p.strip("/") for p in parts if p and p.strip("/")]
         return "/" + "/".join(segs) if segs else "/"
 
-    def _collect_escaped(
-        cur: str,
+    def _execute_node_timeline(
+        node: str,
+        limit_pos: int | None,
         seen: frozenset[str],
-        out: list[tuple[int, str]],
-    ) -> None:
-        if cur in seen:
-            return
-        cur_seen = seen | {cur}
-        local: list[tuple[int, int, str]] = []
+    ) -> list[str]:
+        if node in seen:
+            return []
+        next_seen = seen | {node}
+        timeline: list[tuple[int, int, str]] = []
         for gn, gpos, gname in guards:
-            if gn == cur:
-                local.append((gpos, 0, gname))
-        for ce in edges:
-            if ce.parent == cur and ce.escape_guards:
-                local.append((ce.order_pos, 1, ce.child))
-        local.sort(key=lambda x: (x[0], x[1], x[2]))
-        for _pos, kind, val in local:
-            if kind == 0:
-                out.append((len(out), val))
-            else:
-                _collect_escaped(val, cur_seen, out)
-
-    def _node_guards_before(node: str, limit_pos: int) -> list[str]:
-        items: list[tuple[int, int, str]] = []
-        for gn, gpos, gname in guards:
-            if gn == node and gpos < limit_pos:
-                items.append((gpos, 0, gname))
+            if gn == node and (limit_pos is None or gpos < limit_pos):
+                timeline.append((gpos, 0, gname))
         for e in edges:
-            if e.parent == node and e.escape_guards and e.order_pos < limit_pos:
-                esc_list: list[tuple[int, str]] = []
-                _collect_escaped(e.child, frozenset({node}), esc_list)
-                for idx, gname in esc_list:
-                    items.append((e.order_pos, idx + 1, gname))
-        items.sort()
-        return [name for _, _, name in items]
+            if e.parent == node and e.escape_guards and (limit_pos is None or e.order_pos < limit_pos):
+                timeline.append((e.order_pos, 1, e.child))
+        timeline.sort()
 
-    incoming: dict[str, list[_Edge]] = {n: [] for n in nodes}
+        active: list[str] = []
+        for _pos, kind, name in timeline:
+            if kind == 0:
+                active.append(name)
+            else:
+                active.extend(_execute_node_timeline(name, None, next_seen))
+        return active
+
+    outgoing: dict[str, list[_Edge]] = {n: [] for n in nodes}
+    has_incoming: set[str] = set()
     for e in edges:
-        incoming[e.child].append(e)
+        outgoing[e.parent].append(e)
+        has_incoming.add(e.child)
 
+    starts = [n for n in nodes if n not in has_incoming or n in unknown_parents]
     results: set[tuple[str, bool, bool, tuple[str, ...]]] = set()
 
-    def _walk(
+    def _step_forward(
         cur: str,
-        next_pos: int,
         visited: frozenset[str],
-        rev_edges: list[_Edge],
+        parts: list[str],
+        prefix_unknown: bool,
+        login_decidable: bool,
+        active_guards: tuple[str, ...],
     ) -> None:
-        parents = incoming.get(cur, [])
-        if not parents:
-            # Reached a root
-            path_edges = list(reversed(rev_edges))
-            prefix_unknown = any(not e.prefix_known or e.prefix is None for e in path_edges)
-            known_parts: list[str] = []
-            for e in path_edges:
-                if not e.prefix_known or e.prefix is None:
-                    known_parts = []
-                else:
-                    known_parts.append(e.prefix)
-            known_parts.append(route_path)
-            full_path = _join(known_parts)
+        if cur == target:
+            full_path = _join([*parts, route_path])
+            final_guards = (
+                active_guards
+                + tuple(_execute_node_timeline(target, route_pos, frozenset()))
+                + route_guards
+            )
+            results.add((full_path, prefix_unknown, login_decidable, final_guards))
 
-            collected_guards: list[str] = []
-            for e in path_edges:
-                collected_guards.extend(_node_guards_before(e.parent, e.order_pos))
-            collected_guards.extend(_node_guards_before(target, route_pos))
-            collected_guards.extend(route_guards)
-            results.add((full_path, prefix_unknown, True, tuple(collected_guards)))
-            return
-
-        for e in parents:
-            if e.parent in visited:
-                # Cycle
-                path_edges = list(reversed(rev_edges))
-                known_parts = []
-                for pe in path_edges:
-                    if not pe.prefix_known or pe.prefix is None:
-                        known_parts = []
-                    else:
-                        known_parts.append(pe.prefix)
-                known_parts.append(route_path)
-                full_path = _join(known_parts)
-                collected_guards = []
-                for pe in path_edges:
-                    collected_guards.extend(_node_guards_before(pe.parent, pe.order_pos))
-                collected_guards.extend(_node_guards_before(target, route_pos))
-                collected_guards.extend(route_guards)
-                results.add((full_path, True, False, tuple(collected_guards)))
+        for e in outgoing[cur]:
+            if e.child in visited:
+                continue
+            step_guards = active_guards + tuple(
+                _execute_node_timeline(cur, e.order_pos, frozenset())
+            )
+            if e.prefix_known and e.prefix is not None:
+                next_parts = [*parts, e.prefix]
+                next_unknown = prefix_unknown
             else:
-                _walk(e.parent, e.order_pos, visited | {e.parent}, rev_edges + [e])
+                next_parts = []
+                next_unknown = True
+            _step_forward(
+                e.child,
+                visited | {e.child},
+                next_parts,
+                next_unknown,
+                login_decidable,
+                step_guards,
+            )
 
-    _walk(target, route_pos, frozenset({target}), [])
+    for start in starts:
+        is_unknown = start in unknown_parents
+        _step_forward(start, frozenset({start}), [], is_unknown, not is_unknown, ())
     return results
 
 
-def test_randomised_vs_brute_force_walk_fixed_seed() -> None:
+def test_randomised_forward_oracle_on_dags_fixed_seed() -> None:
     rng = random.Random(20261228)
     for trial in range(40):
-        num_nodes = rng.randint(3, 5)
+        num_nodes = rng.randint(3, 6)
         nodes = [f"n{i}" for i in range(num_nodes)]
-        num_edges = rng.randint(2, 6)
+        num_edges = rng.randint(2, 8)
         edges: list[_Edge] = []
         for idx in range(num_edges):
-            parent = rng.choice(nodes)
-            child = rng.choice(nodes)
+            i = rng.randint(0, num_nodes - 2)
+            j = rng.randint(i + 1, num_nodes - 1)
             prefix_known = rng.random() > 0.2
             prefix = f"/p{idx}" if prefix_known else None
             order_pos = rng.randint(1, 50)
             escape_guards = rng.random() < 0.2
-            edges.append(_Edge(parent, child, prefix, prefix_known, order_pos, escape_guards))
+            edges.append(_Edge(nodes[i], nodes[j], prefix, prefix_known, order_pos, escape_guards))
 
+        unknown_parents = {n for n in nodes if rng.random() < 0.25}
         num_guards = rng.randint(1, 6)
-        guards: list[tuple[str, int, str]] = []
-        for idx in range(num_guards):
-            guards.append((rng.choice(nodes), rng.randint(1, 50), f"g{idx}"))
+        guards = [(rng.choice(nodes), rng.randint(1, 50), f"g{idx}") for idx in range(num_guards)]
 
         target = rng.choice(nodes)
         route_path = "/target"
@@ -378,6 +384,8 @@ def test_randomised_vs_brute_force_walk_fixed_seed() -> None:
         route_guards = ("rg",) if rng.random() < 0.5 else ()
 
         g = MountGraph(max_paths=64)
+        for u in unknown_parents:
+            g.mark_unknown_parent(u)
         for e in edges:
             g.add_mount(
                 e.parent,
@@ -399,7 +407,105 @@ def test_randomised_vs_brute_force_walk_fixed_seed() -> None:
                 route_guards=route_guards,
             )
         }
-        expected = _brute_force_walk(
-            nodes, edges, guards, target, route_path, route_pos, route_guards
+        expected = _forward_simulate_acyclic(
+            nodes, edges, guards, unknown_parents, target, route_path, route_pos, route_guards
         )
-        assert actual == expected, f"Mismatch on trial {trial}"
+        assert actual == expected, f"Mismatch on DAG trial {trial}"
+
+
+def test_randomised_graph_and_ordering_invariants_fixed_seed() -> None:
+    rng = random.Random(20261229)
+    for trial in range(40):
+        num_nodes = rng.randint(3, 5)
+        nodes = [f"n{i}" for i in range(num_nodes)]
+        num_edges = rng.randint(2, 7)
+        edges: list[_Edge] = []
+        for idx in range(num_edges):
+            parent = rng.choice(nodes)
+            child = rng.choice(nodes)
+            prefix_known = rng.random() > 0.2
+            prefix = f"/p{idx}" if prefix_known else None
+            order_pos = rng.randint(1, 50)
+            escape_guards = rng.random() < 0.2
+            edges.append(_Edge(parent, child, prefix, prefix_known, order_pos, escape_guards))
+
+        unknown_parents = {n for n in nodes if rng.random() < 0.2}
+        num_guards = rng.randint(1, 6)
+        guards = [(rng.choice(nodes), rng.randint(1, 50), f"g{idx}") for idx in range(num_guards)]
+        target = rng.choice(nodes)
+        route_path = "/target"
+        route_pos = rng.randint(1, 60)
+        route_guards = ("rg",) if rng.random() < 0.5 else ()
+        max_paths = rng.choice([2, 4, 32])
+
+        g = MountGraph(max_paths=max_paths)
+        for u in unknown_parents:
+            g.mark_unknown_parent(u)
+        for e in edges:
+            g.add_mount(
+                e.parent,
+                e.child,
+                prefix=e.prefix,
+                prefix_known=e.prefix_known,
+                order_pos=e.order_pos,
+                escape_guards=e.escape_guards,
+            )
+        for gn, gpos, gname in guards:
+            g.add_guard(gn, order_pos=gpos, guard=gname)
+
+        paths = g.compose_route(
+            target,
+            path=route_path,
+            order_pos=route_pos,
+            route_guards=route_guards,
+        )
+        assert 1 <= len(paths) <= max_paths, f"Path cap violated on trial {trial}"
+
+        edge_pairs = {(e.parent, e.child) for e in edges}
+        has_incoming = {e.child for e in edges}
+        for p in paths:
+            assert p.node_path[-1] == target
+            assert len(p.node_path) == len(set(p.node_path))
+            for u, v in zip(p.node_path, p.node_path[1:]):
+                assert (u, v) in edge_pairs
+            assert p.full_path.startswith("/")
+            assert p.full_path.endswith("/target")
+            if p.cycle_detected or p.capped:
+                assert p.prefix_unknown is True
+                assert p.login_decidable is False
+            else:
+                assert p.node_path[0] not in has_incoming or p.node_path[0] in unknown_parents
+
+        if not any(p.capped for p in paths):
+            acyclic_expected = _forward_simulate_acyclic(
+                nodes, edges, guards, unknown_parents, target, route_path, route_pos, route_guards
+            )
+            non_cyclic_actual = {
+                (p.full_path, p.prefix_unknown, p.login_decidable, p.guards)
+                for p in paths
+                if not p.cycle_detected
+            }
+            assert non_cyclic_actual == acyclic_expected, f"Acyclic mismatch on trial {trial}"
+
+        # Permutation invariance
+        shuffled_edges = list(edges)
+        shuffled_guards = list(guards)
+        rng.shuffle(shuffled_edges)
+        rng.shuffle(shuffled_guards)
+        g2 = MountGraph(max_paths=max_paths)
+        for u in unknown_parents:
+            g2.mark_unknown_parent(u)
+        for e in shuffled_edges:
+            g2.add_mount(
+                e.parent,
+                e.child,
+                prefix=e.prefix,
+                prefix_known=e.prefix_known,
+                order_pos=e.order_pos,
+                escape_guards=e.escape_guards,
+            )
+        for gn, gpos, gname in shuffled_guards:
+            g2.add_guard(gn, order_pos=gpos, guard=gname)
+        assert g2.compose_route(
+            target, path=route_path, order_pos=route_pos, route_guards=route_guards
+        ) == paths

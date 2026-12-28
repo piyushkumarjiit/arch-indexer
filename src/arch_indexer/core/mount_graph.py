@@ -247,7 +247,7 @@ class MountGraph(Generic[GuardT]):
             if capped:
                 return
             parents = self._sorted_incoming(cur)
-            if not parents:
+            if cur in self._unknown_parents or not parents:
                 if len(collected) >= limit:
                     capped = True
                     return
@@ -262,6 +262,7 @@ class MountGraph(Generic[GuardT]):
                         unknown_root=cur in self._unknown_parents,
                     )
                 )
+            if not parents:
                 return
 
             for edge in parents:
