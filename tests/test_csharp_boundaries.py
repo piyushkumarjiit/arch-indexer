@@ -442,3 +442,63 @@ def test_csharp_httpclient_csproj_using_item(tmp_path: Path) -> None:
     )
     graph = _index_csharp_repo(tmp_path, {"a.csproj": csproj, "Billing.cs": billing})
     assert "ext:host:api.acmebilling.io" in _sink_ids(graph)
+
+
+def test_csharp_httpclient_directory_build_props_implicit_usings(tmp_path: Path) -> None:
+    root_props = (
+        "<Project>\n"
+        "  <PropertyGroup><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>\n"
+        "</Project>\n"
+    )
+    csproj = (
+        '<Project Sdk="Microsoft.NET.Sdk.Web">'
+        "<PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>"
+    )
+    billing = (
+        "namespace A;\n"
+        "public class Billing {\n"
+        "  private readonly HttpClient _http;\n"
+        "  public Billing(HttpClient http) { _http = http; }\n"
+        '  public Task<string> Pay() => _http.GetStringAsync("https://api.acmebilling.io/pay");\n'
+        "}\n"
+    )
+    graph = _index_csharp_repo(
+        tmp_path,
+        {
+            "Directory.Build.props": root_props,
+            "src/App/App.csproj": csproj,
+            "src/App/Billing.cs": billing,
+        },
+    )
+    assert "ext:host:api.acmebilling.io" in _sink_ids(graph)
+
+
+def test_csharp_httpclient_local_base_address_does_not_leak_to_sibling_method(
+    tmp_path: Path,
+) -> None:
+    csproj = (
+        '<Project Sdk="Microsoft.NET.Sdk.Web">'
+        "<PropertyGroup><TargetFramework>net8.0</TargetFramework>"
+        "<ImplicitUsings>enable</ImplicitUsings></PropertyGroup></Project>"
+    )
+    billing = (
+        "namespace A;\n"
+        "public class Billing {\n"
+        "  private readonly IHttpClientFactory _f;\n"
+        "  public Billing(IHttpClientFactory f) { _f = f; }\n"
+        "  public Task<string> MethodA() {\n"
+        "    var client = new HttpClient();\n"
+        '    client.BaseAddress = new Uri("https://a.example.com");\n'
+        '    return client.GetStringAsync("/pay");\n'
+        "  }\n"
+        "  public Task<string> MethodB(string path) {\n"
+        '    var client = _f.CreateClient("other");\n'
+        "    return client.GetStringAsync(path);\n"
+        "  }\n"
+        "}\n"
+    )
+    graph = _index_csharp_repo(tmp_path, {"a.csproj": csproj, "Billing.cs": billing})
+    edges = {(e["source"], e["target"], e["kind"]) for e in graph["edges"]}
+    assert ("sym:A.Billing.MethodA", "ext:host:a.example.com", "http_request") in edges
+    assert ("sym:A.Billing.MethodB", "ext:host:a.example.com", "http_request") not in edges
+    assert ("sym:A.Billing.MethodB", "ext:http", "http_request") in edges

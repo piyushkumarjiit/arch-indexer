@@ -48,7 +48,8 @@ _CSPROJ_SKIP_RE = re.compile(
 )
 _CSPROJ_TEXT_RE = re.compile(r"<(?:[\w.-]+:)?(AssemblyName|RootNamespace)(?:\s[^<>]*)?>([^<]*)</")
 _CSPROJ_IMPLICIT_USINGS_RE = re.compile(
-    r"<(?:[\w.-]+:)?ImplicitUsings(?:\s[^<>]*)?>\s*(enable|true)\s*</", re.IGNORECASE
+    r"<(?:[\w.-]+:)?ImplicitUsings(?:\s[^<>]*)?>\s*(enable|true|disable|false)\s*</",
+    re.IGNORECASE,
 )
 _CSPROJ_REF_RE = re.compile(
     r"<(?:[\w.-]+:)?(PackageReference|ProjectReference|Using)(\s[^<>]*)?/?>"
@@ -147,12 +148,38 @@ def _read_csproj_text(path: Path) -> str:
     return _CSPROJ_SKIP_RE.sub("", raw.decode("utf-8", errors="replace"))
 
 
-def _parse_csproj(path: Path) -> dict[str, Any]:
+def _parse_implicit_usings_setting(text: str) -> bool | None:
+    match = _CSPROJ_IMPLICIT_USINGS_RE.search(text)
+    if not match:
+        return None
+    return match.group(1).lower() in ("enable", "true")
+
+
+def _parse_using_items(text: str) -> list[str]:
+    usings: list[str] = []
+    for match in _CSPROJ_REF_RE.finditer(text):
+        if match.group(1) != "Using":
+            continue
+        attrs = {
+            m.group(1): _xml_unescape(m.group(2) if m.group(2) is not None else m.group(3))
+            for m in _CSPROJ_ATTR_RE.finditer(match.group(2) or "")
+        }
+        inc = attrs.get("Include") or ""
+        if (
+            inc
+            and not attrs.get("Alias")
+            and attrs.get("Static", "").lower() != "true"
+            and inc not in usings
+        ):
+            usings.append(inc)
+    return usings
+
+
+def _parse_csproj(path: Path, repo_root: Path | None = None) -> dict[str, Any]:
     """Extract assembly name, root namespace, usings, and package/project references."""
     asm = ns = ""
     pkgs: list[str] = []
     projs: list[str] = []
-    usings: list[str] = []
     text = _read_csproj_text(path)
     for match in _CSPROJ_TEXT_RE.finditer(text):
         tag, val = match.group(1), _xml_unescape(match.group(2))
@@ -170,23 +197,31 @@ def _parse_csproj(path: Path) -> dict[str, Any]:
             inc = attrs.get("Include") or attrs.get("Update") or ""
             if inc and inc not in pkgs:
                 pkgs.append(inc)
-        elif kind == "Using":
-            inc = attrs.get("Include") or ""
-            if (
-                inc
-                and not attrs.get("Alias")
-                and attrs.get("Static", "").lower() != "true"
-                and inc not in usings
-            ):
-                usings.append(inc)
-        else:
+        elif kind == "ProjectReference":
             inc = (attrs.get("Include") or "").replace("\\", "/")
             if inc and inc not in projs:
                 projs.append(inc)
+    imp_setting = _parse_implicit_usings_setting(text)
+    usings = _parse_using_items(text)
+    if repo_root is not None:
+        resolved_root = repo_root.resolve()
+        cur = path.parent.resolve()
+        while True:
+            props = cur / "Directory.Build.props"
+            if props.is_file():
+                props_text = _read_csproj_text(props)
+                if imp_setting is None:
+                    imp_setting = _parse_implicit_usings_setting(props_text)
+                for inc in _parse_using_items(props_text):
+                    if inc not in usings:
+                        usings.append(inc)
+            if cur == resolved_root or cur.parent == cur:
+                break
+            cur = cur.parent
     return {
         "name": asm or ns or path.stem,
         "root_namespace": ns or asm or path.stem,
-        "implicit_usings": bool(_CSPROJ_IMPLICIT_USINGS_RE.search(text)),
+        "implicit_usings": bool(imp_setting),
         "using_namespaces": usings,
         "package_references": pkgs,
         "project_references": projs,
@@ -468,7 +503,7 @@ class CSharpPlugin(LanguagePlugin):
         )
         proj_by_dir: dict[Path, tuple[Path, dict[str, Any]]] = {}
         for csproj in csproj_paths:
-            info = _parse_csproj(csproj)
+            info = _parse_csproj(csproj, repo_root=repo_path)
             if csproj in sln_names and info["name"] == csproj.stem:
                 info["name"] = sln_names[csproj]
             proj_by_dir[csproj.parent] = (csproj, info)
