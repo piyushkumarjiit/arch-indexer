@@ -2592,9 +2592,7 @@ class GoPlugin(LanguagePlugin):
                 ) and recv in ar:
                     pfxs, mws, pmws = ar[recv]
                     pmw = (
-                        _proven_middleware_names(ca, src, raw_imp)
-                        if _go_runs_always(node)
-                        else ()
+                        _proven_middleware_names(ca, src, raw_imp) if _go_runs_always(node) else ()
                     )
                     ar[recv] = (
                         pfxs,

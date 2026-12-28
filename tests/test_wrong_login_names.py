@@ -1259,7 +1259,7 @@ def test_go_guard_without_net_http_import(tmp_path: Path) -> None:
     gin_only = 'package main\nimport "github.com/gin-gonic/gin"\n'
     main_go = (
         'package main\nimport "github.com/gin-gonic/gin"\n'
-        'func list(c *gin.Context) {}\n'
+        "func list(c *gin.Context) {}\n"
         f"func main() {{\n{_GO_USE}}}\n"
     )
     for name, mw_src, expected in (
@@ -1290,10 +1290,14 @@ def test_go_route_helper_deferred_use_is_not_proof(tmp_path: Path) -> None:
     repo.mkdir()
     (repo / "go.mod").write_text("module example.com/app\ngo 1.22\n", encoding="utf-8")
     (repo / "main.go").write_text(
-        'package main\nimport (\n"github.com/go-chi/chi/v5"\n"github.com/go-chi/chi/v5/middleware"\n)\n'
-        'func regDeferred(r chi.Router) {\ndefer r.Use(middleware.BasicAuth("m", creds))\nr.Get("/deferred", list)\n}\n'
-        'func regGo(r chi.Router) {\ngo r.Use(middleware.BasicAuth("m", creds))\nr.Get("/goroutine", list)\n}\n'
-        'func regAlways(r chi.Router) {\nr.Use(middleware.BasicAuth("m", creds))\nr.Get("/always", list)\n}\n'
+        'package main\nimport (\n"github.com/go-chi/chi/v5"\n'
+        '"github.com/go-chi/chi/v5/middleware"\n)\n'
+        "func regDeferred(r chi.Router) {\n"
+        'defer r.Use(middleware.BasicAuth("m", creds))\nr.Get("/deferred", list)\n}\n'
+        "func regGo(r chi.Router) {\n"
+        'go r.Use(middleware.BasicAuth("m", creds))\nr.Get("/goroutine", list)\n}\n'
+        "func regAlways(r chi.Router) {\n"
+        'r.Use(middleware.BasicAuth("m", creds))\nr.Get("/always", list)\n}\n'
         "func main() {\n"
         "r1 := chi.NewRouter()\nregDeferred(r1)\n"
         "r2 := chi.NewRouter()\nregGo(r2)\n"
@@ -1302,5 +1306,7 @@ def test_go_route_helper_deferred_use_is_not_proof(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert _login_of(repo, tmp_path / "cache_chi_helper", "/deferred") == AUTH_STATUS_NOT_DETERMINED
-    assert _login_of(repo, tmp_path / "cache_chi_helper", "/goroutine") == AUTH_STATUS_NOT_DETERMINED
+    assert (
+        _login_of(repo, tmp_path / "cache_chi_helper", "/goroutine") == AUTH_STATUS_NOT_DETERMINED
+    )
     assert _login_of(repo, tmp_path / "cache_chi_helper", "/always") == AUTH_STATUS_PROTECTED
