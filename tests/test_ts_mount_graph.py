@@ -838,9 +838,7 @@ def test_hono_basepath_use_guard_scope_unknown_vs_known(tmp_path: Path) -> None:
     r3.mkdir()
     (r3 / "package.json").write_text('{"name":"app","dependencies":{"hono":"^4.0.0"}}')
     (r3 / "index.ts").write_text(
-        "import { Hono } from 'hono'\n"
-        + need_user
-        + "const h = (c: any) => c.text('ok')\n"
+        "import { Hono } from 'hono'\n" + need_user + "const h = (c: any) => c.text('ok')\n"
         "const app = new Hono()\n"
         "app.basePath('/api').use('*', needUser)\n"
         "app.get('/health', h)\n"
@@ -854,7 +852,3 @@ def test_hono_basepath_use_guard_scope_unknown_vs_known(tmp_path: Path) -> None:
         store.close()
     assert by_path["/health"]["auth_status"] != AUTH_STATUS_PROTECTED
     assert by_path["/api/users"]["auth_status"] == AUTH_STATUS_PROTECTED
-
-
-
-
