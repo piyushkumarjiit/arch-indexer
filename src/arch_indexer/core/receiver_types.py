@@ -681,6 +681,98 @@ _NON_CONCRETE_SQL_BOUNDARIES = frozenset(
     }
 )
 _UNTYPED_RECEIVER_TYPES = frozenset({"typing.Any", "typing_extensions.Any"})
+# Chained receivers (``root.member.method()``) inherit the root's type only when the root is
+# a client/connection handle whose members are themselves I/O delegates.
+_CHAIN_ROOT_CLIENT_TYPES = frozenset(
+    {
+        "PrismaClient",
+        "DataSource",
+        "QueryRunner",
+        "EntityManager",
+        "Connection",
+        "Client",
+        "Pool",
+        "PoolClient",
+        "Redis",
+        "Cluster",
+        "RedisClientType",
+        "MongoClient",
+        "Db",
+        "Mongoose",
+        "Sequelize",
+        "Knex",
+        "S3Client",
+        "DynamoDBClient",
+        "DynamoDBDocumentClient",
+    }
+)
+_CHAIN_GENERIC_METHODS = frozenset(
+    {
+        "toString",
+        "toISOString",
+        "toJSON",
+        "toFixed",
+        "toLowerCase",
+        "toUpperCase",
+        "valueOf",
+        "startsWith",
+        "endsWith",
+        "includes",
+        "indexOf",
+        "lastIndexOf",
+        "slice",
+        "substring",
+        "split",
+        "trim",
+        "replace",
+        "replaceAll",
+        "match",
+        "padStart",
+        "padEnd",
+        "map",
+        "flatMap",
+        "forEach",
+        "filter",
+        "findIndex",
+        "reduce",
+        "join",
+        "concat",
+        "keys",
+        "values",
+        "entries",
+        "has",
+        "push",
+        "pop",
+        "shift",
+        "unshift",
+        "splice",
+        "sort",
+        "reverse",
+        "some",
+        "every",
+        "at",
+        "getTime",
+    }
+)
+_CHAIN_NON_IO_MEMBERS = frozenset({"middlewareStack", "config", "options", "logger", "constructor"})
+
+
+def _chained_client_root(
+    receiver: str, method: str, bindings: _ScopeBindings, line: int
+) -> tuple[str, str] | None:
+    """Return ``(root, root_type)`` when ``receiver.method()`` is a delegate call on a
+    client handle (``prisma.user.findMany()``, ``queryRunner.manager.find()``)."""
+    head, *middle = (part.rstrip("?!") for part in receiver.split("."))
+    if (
+        not head.isidentifier()
+        or method in _CHAIN_GENERIC_METHODS
+        or any(m in _CHAIN_NON_IO_MEMBERS for m in middle)
+    ):
+        return None
+    head_type = bindings.lookup(head, line)
+    if not head_type or head_type.rsplit(".", 1)[-1] not in _CHAIN_ROOT_CLIENT_TYPES:
+        return None
+    return head, head_type
 
 
 def _has_cursor_factory(fact: dict[str, Any]) -> bool:
@@ -854,12 +946,14 @@ def resolve_receiver_boundary_candidates(
         bindings = bindings_cache[file_path]
         bound_receiver = receiver
         receiver_type = bindings.lookup(receiver, line) if bindings is not None else None
-        if receiver_type is None and bindings is not None and lang != "python" and "." in receiver:
-            # Chained client delegates such as ``client.user.findMany()``: the receiver
-            # ``client.user`` has no binding of its own, so type it by its root identifier.
-            head = receiver.split(".", 1)[0]
-            if head.isidentifier() and (head_type := bindings.lookup(head, line)):
-                bound_receiver, receiver_type = head, head_type
+        if (
+            receiver_type is None
+            and bindings is not None
+            and lang != "python"
+            and "." in receiver
+            and (chained := _chained_client_root(receiver, method, bindings, line))
+        ):
+            bound_receiver, receiver_type = chained
         if receiver_type in _UNTYPED_RECEIVER_TYPES:
             receiver_type = None
         if receiver_type:
