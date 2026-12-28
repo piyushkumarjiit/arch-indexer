@@ -1272,7 +1272,9 @@ class FastifyUnit:
                 given[1] if given[1:] else None,
                 rel,
                 {scope},
-                reg_pos=(scope, call.start_byte),
+                # A register that is not a direct statement may run earlier than it is
+                # written (a hoisted helper), so no fp() hook counts as placed before it.
+                reg_pos=(scope, call.start_byte if unconditional else -1),
                 sure=unconditional,
             )
         elif call and name == "setErrorHandler" and len(given) == 1:
