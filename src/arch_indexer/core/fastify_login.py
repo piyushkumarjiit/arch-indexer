@@ -248,6 +248,7 @@ class FastifyLogin:
         seen: tuple[Scope, ...] = (),
         *,
         at_pos: int | None = None,
+        up: bool = True,
     ) -> tuple[int, str]:
         """The first kind of hook that refuses the caller for all routes of a scope."""
         found = [(len(KINDS), "")]
@@ -257,9 +258,11 @@ class FastifyLogin:
                 found.append((KINDS.index(hook.kind), _label(hook.code)))
         for fp_child, fp_pos in self.unit.fp_mounts.get(scope, ()):
             if fp_child not in seen and (at_pos is None or fp_pos < at_pos):
-                found.append(self.refusal(fp_child, route, (*seen, scope), at_pos=None))
+                found.append(
+                    self.refusal(fp_child, route, (*seen, scope), at_pos=None, up=False)
+                )
         mounts = self.unit.mounts.get(scope, [])
-        if mounts and scope not in seen:
+        if up and mounts and scope not in seen:
             above = [
                 min(
                     (

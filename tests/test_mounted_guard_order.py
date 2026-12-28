@@ -747,3 +747,25 @@ def test_fastify_fp_encapsulate_true_does_not_escape(tmp_path: Path) -> None:
     assert got.get("/plugin-route") == "protected"
     assert got.get("/items") != "protected"
     assert got.get("/parent") != "protected"
+
+
+def test_fastify_many_fp_plugins_does_not_blow_up(tmp_path: Path) -> None:
+    files = {
+        f"src/p{i}.js": (
+            'const fp = require("fastify-plugin");\n'
+            "module.exports = fp(async function (fastify) {\n"
+            f'  fastify.addHook("onRequest", {FASTIFY_HEADER_HOOK});\n'
+            "});\n"
+        )
+        for i in range(20)
+    }
+    files["src/app.js"] = (
+        'const Fastify = require("fastify");\n'
+        + "".join(f'const p{i} = require("./p{i}");\n' for i in range(20))
+        + "const app = Fastify();\n"
+        + "".join(f"app.register(p{i});\n" for i in range(20))
+        + 'app.get("/x", async () => ({ ok: true }));\n'
+        + "module.exports = app;\n"
+    )
+    got = _fastify(tmp_path, files)
+    assert got.get("/x") != "protected"
