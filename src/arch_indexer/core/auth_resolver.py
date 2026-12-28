@@ -109,7 +109,10 @@ SESSION_CALLS: dict[str, tuple[str, ...]] = {
     "next-auth/jwt.getToken": (),
     "@clerk/nextjs/server.currentUser": (),
     "@clerk/nextjs/server.auth": ("userId", "sessionId", "orgId"),
+    "@hono/clerk-auth.getAuth": ("userId", "sessionId", "orgId"),
+    "iron-session.getIronSession": ("...",),
 }
+SYNC_SESSION_CALLS = {"@hono/clerk-auth.getAuth"}
 # Library factories, and the member of their result that looks up the session.
 SESSION_FACTORIES = {
     "next-auth.default": "auth",
@@ -130,7 +133,13 @@ NEXT_EXITS = {
 # Library wrappers that return the function they are given.
 SAME_FUNCTION = {"react.cache", "hono/factory.createMiddleware", "express-async-handler.default"}
 
-NON_LOGIN_LIBRARIES |= {"@hono/sentry", "@hono/otel", "@hono/zod-validator", "hono-rate-limiter"}
+NON_LOGIN_LIBRARIES |= {
+    "@hono/clerk-auth",
+    "@hono/sentry",
+    "@hono/otel",
+    "@hono/zod-validator",
+    "hono-rate-limiter",
+}
 NON_LOGIN_LIBRARIES |= {
     f"hono/{m}"
     for m in ("cors", "logger", "secure-headers", "pretty-json", "timing", "request-id", "etag")
@@ -703,8 +712,10 @@ class TypeScriptReader:
             return UNREAD if key == "?" or _NOT_LOGIN_HEADER.search(key) else v
         if v in (UNDEF, Val("lit", None)):
             return UNDEF
+        if v.kind == "supabase":
+            return Val("supabase", "auth") if v.data == "client" and key == "auth" else UNKNOWN
         if v.kind == "obj":
-            return v.data.get(key, UNKNOWN if "..." in v.data else UNDEF)
+            return v.data.get(key, v.data.get("...", UNDEF))
         if v.kind in {"req", "res"}:
             norm = key.lower() if v.data == "headers" else key
             if (known := self.env.get(f"{v.kind}:{v.data}.{norm}")) is not None:
@@ -877,8 +888,10 @@ class TypeScriptReader:
         if plain and (found := self.session(name)) is not None:
             self.reads_identity = True
             given = self.args(_f(n, "arguments"))
-            # Without ``await`` this is a promise, which is never empty.
-            return next((a for a in given if a.kind == "fn"), Val("promise", (True, found)))
+            if found.kind == "promise":
+                # Without ``await`` this is a promise, which is never empty.
+                return next((a for a in given if a.kind == "fn"), found)
+            return found
         if plain and root not in _NAMES:
             target = self.ctx.resolve_name(name, self.fp)
         elif (
@@ -954,9 +967,20 @@ class TypeScriptReader:
                     return self.settle(lambda: self.invoke(args[0], [obj.data[1]]))
                 return obj
             raise _Exit("unresolved", UNDEF)
+        if obj and obj.kind == "supabase" and obj.data == "auth" and prop == "getUser":
+            self.reads_identity = True
+            user_null = Val("id", ("lit", None))
+            res = Val("obj", {"data": Val("obj", {"user": user_null}), "error": UNKNOWN})
+            return Val("promise", (True, res))
         if obj and obj.kind == "err" and prop.lower().endswith("response"):
             return Val("resp", obj.data)
         if target and target.kind == "library":
+            if target.symbol == "@supabase/ssr.createServerClient":
+                args_node = _f(n, "arguments")
+                raw_args = (args_node.text or b"").decode("utf-8", "replace") if args_node else ""
+                if not re.search(r"service[_-]?role", raw_args, re.IGNORECASE):
+                    return Val("supabase", "client")
+                return UNKNOWN
             if target.symbol in TOKEN_CHECKS and args and self.from_caller(args[0]):
                 self.seen.add("id")
                 self.reads_identity = True
@@ -1059,11 +1083,13 @@ class TypeScriptReader:
             if target is None:
                 return None
             if target.kind == "library":
-                if (fields := SESSION_CALLS.get(target.symbol or "")) is None:
+                sym = target.symbol or ""
+                if (fields := SESSION_CALLS.get(sym)) is None:
                     return None
-                return (
+                val = (
                     Val("obj", {"...": UNKNOWN, **dict.fromkeys(fields, null)}) if fields else null
                 )
+                return val if sym in SYNC_SESSION_CALLS else Val("promise", (True, val))
             if target.file_path is None:
                 return None
             fp, sym = target.file_path, target.symbol or name
@@ -1074,7 +1100,7 @@ class TypeScriptReader:
             maker, member = made
             lib = self.ctx.resolve_name(maker, fp)
             if lib and lib.kind == "library" and (want := SESSION_FACTORIES.get(lib.symbol or "")):
-                return null if member == want else None
+                return Val("promise", (True, null)) if member == want else None
             return None
         return None
 
