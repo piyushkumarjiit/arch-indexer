@@ -1,3 +1,3 @@
-type: feature
+type: fixed
 
-Feeds Go router creation, group/subrouter/StripPrefix mounts, cross-function/cross-package router parameters (gin, echo, chi, gorilla/mux, net/http), and ordered middleware guards into `core/mount_graph.py`. Marks routes with unreadable prefixes or untraced struct-field routers as `confidence="partial"` and `auth_status="not_determined"`, and surfaces unknown-beginning notices in route list, inventory, and OpenAPI exports.
+Go routes registered through a router group, subrouter or `http.StripPrefix` mount, including routers passed to another function, file or package, are now reported with their full path for gin, echo, chi, gorilla/mux and net/http. Middleware added to a parent router now counts toward the login status of the routes below it. A route whose path beginning cannot be read is marked with partial confidence and an undetermined login status, and is flagged in `query entrypoints`, `query inventory` and `export openapi` output.
