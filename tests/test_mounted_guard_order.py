@@ -779,3 +779,32 @@ def test_fastify_many_fp_plugins_does_not_blow_up(tmp_path: Path) -> None:
     )
     got = _fastify(tmp_path, files)
     assert got.get("/x") != "protected"
+
+
+@pytest.mark.parametrize(
+    "early",
+    ["if (process.env.EARLY) { app.register(sub); }", "[1].forEach(() => { app.register(sub); });"],
+)
+def test_fastify_same_child_mounted_before_and_after_fp_is_open(tmp_path: Path, early: str) -> None:
+    """The first mount is loaded before the guard, so it leaves the route open."""
+    got = _fastify(
+        tmp_path,
+        {
+            "src/app.js": (
+                'const Fastify = require("fastify");\n'
+                'const fp = require("fastify-plugin");\n'
+                "const auth = fp(async function (fastify) {\n"
+                f'  fastify.addHook("onRequest", {FASTIFY_GUARD});\n'
+                "});\n"
+                'const sub = async (fastify) => { fastify.get("/items", async () => []); };\n'
+                "const app = Fastify();\n"
+                'app.register(require("@fastify/jwt"), { secret: "s" });\n'
+                f"{early}\n"
+                "app.register(auth);\n"
+                'app.register(sub, { prefix: "/late" });\n'
+                "module.exports = app;\n"
+            ),
+        },
+    )
+    assert got
+    assert "protected" not in got.values()

@@ -1272,7 +1272,8 @@ class FastifyUnit:
                 given[1] if given[1:] else None,
                 rel,
                 {scope},
-                reg_pos=(scope, call.start_byte) if unconditional else None,
+                reg_pos=(scope, call.start_byte),
+                sure=unconditional,
             )
         elif call and name == "setErrorHandler" and len(given) == 1:
             logs: list[Node] = []
@@ -1367,6 +1368,7 @@ class FastifyUnit:
         above: set[Scope],
         *,
         reg_pos: tuple[Scope, int] | None = None,
+        sure: bool = False,
     ) -> None:
         """``register(t, opts)``: a function of the project, or a library that is on the list."""
         fp_seen: list[bool] = []
@@ -1382,7 +1384,7 @@ class FastifyUnit:
                 self.mount_pos[(parent_scope, child_scope)] = (
                     pos if prev is None else min(prev, pos)
                 )
-                if fp_seen:
+                if fp_seen and sure:
                     self.fp_mounts.setdefault(parent_scope, []).append((child_scope, pos))
             self.given(fn, 0, where, above)
             self.prefixes(opts)
