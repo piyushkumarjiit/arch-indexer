@@ -152,6 +152,8 @@ def test_parse_csproj_extracts_values(tmp_path: Path) -> None:
     assert _parse_csproj(proj) == {
         "name": "Acme.Api",
         "root_namespace": "Acme.Api.Root",
+        "implicit_usings": False,
+        "using_namespaces": [],
         "package_references": ["Newtonsoft.Json", "Serilog"],
         "project_references": ["../Domain/Domain.csproj"],
     }

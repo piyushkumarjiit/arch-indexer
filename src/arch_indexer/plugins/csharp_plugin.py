@@ -50,8 +50,12 @@ _CSPROJ_TEXT_RE = re.compile(r"<(?:[\w.-]+:)?(AssemblyName|RootNamespace)(?:\s[^
 _CSPROJ_IMPLICIT_USINGS_RE = re.compile(
     r"<(?:[\w.-]+:)?ImplicitUsings(?:\s[^<>]*)?>\s*(enable|true)\s*</", re.IGNORECASE
 )
-_CSPROJ_REF_RE = re.compile(r"<(?:[\w.-]+:)?(PackageReference|ProjectReference)(\s[^<>]*)?/?>")
-_CSPROJ_ATTR_RE = re.compile(r"""(?<![\w.:-])(Include|Update)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+_CSPROJ_REF_RE = re.compile(
+    r"<(?:[\w.-]+:)?(PackageReference|ProjectReference|Using)(\s[^<>]*)?/?>"
+)
+_CSPROJ_ATTR_RE = re.compile(
+    r"""(?<![\w.:-])(Include|Update|Alias|Static)\s*=\s*(?:"([^"]*)"|'([^']*)')"""
+)
 _XML_ESCAPES = (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&apos;", "'"), ("&amp;", "&"))
 _TYPE_NODE_KINDS = {
     "class_declaration": "class",
@@ -143,16 +147,12 @@ def _read_csproj_text(path: Path) -> str:
     return _CSPROJ_SKIP_RE.sub("", raw.decode("utf-8", errors="replace"))
 
 
-def _has_implicit_usings(path: Path) -> bool:
-    """Return True when a ``.csproj`` enables ``<ImplicitUsings>``."""
-    return bool(_CSPROJ_IMPLICIT_USINGS_RE.search(_read_csproj_text(path)))
-
-
 def _parse_csproj(path: Path) -> dict[str, Any]:
-    """Extract assembly name, root namespace, and package/project references."""
+    """Extract assembly name, root namespace, usings, and package/project references."""
     asm = ns = ""
     pkgs: list[str] = []
     projs: list[str] = []
+    usings: list[str] = []
     text = _read_csproj_text(path)
     for match in _CSPROJ_TEXT_RE.finditer(text):
         tag, val = match.group(1), _xml_unescape(match.group(2))
@@ -165,10 +165,20 @@ def _parse_csproj(path: Path) -> dict[str, Any]:
             m.group(1): _xml_unescape(m.group(2) if m.group(2) is not None else m.group(3))
             for m in _CSPROJ_ATTR_RE.finditer(match.group(2) or "")
         }
-        if match.group(1) == "PackageReference":
+        kind = match.group(1)
+        if kind == "PackageReference":
             inc = attrs.get("Include") or attrs.get("Update") or ""
             if inc and inc not in pkgs:
                 pkgs.append(inc)
+        elif kind == "Using":
+            inc = attrs.get("Include") or ""
+            if (
+                inc
+                and not attrs.get("Alias")
+                and attrs.get("Static", "").lower() != "true"
+                and inc not in usings
+            ):
+                usings.append(inc)
         else:
             inc = (attrs.get("Include") or "").replace("\\", "/")
             if inc and inc not in projs:
@@ -176,6 +186,8 @@ def _parse_csproj(path: Path) -> dict[str, Any]:
     return {
         "name": asm or ns or path.stem,
         "root_namespace": ns or asm or path.stem,
+        "implicit_usings": bool(_CSPROJ_IMPLICIT_USINGS_RE.search(text)),
+        "using_namespaces": usings,
         "package_references": pkgs,
         "project_references": projs,
     }
@@ -484,7 +496,8 @@ class CSharpPlugin(LanguagePlugin):
                     "unit_dir": rel_dir,
                     "csproj": _rel_to(csproj_path, repo_path),
                     "root_namespace": info["root_namespace"],
-                    "implicit_usings": _has_implicit_usings(csproj_path),
+                    "implicit_usings": info["implicit_usings"],
+                    "using_namespaces": info["using_namespaces"],
                     "package_references": info["package_references"],
                     "project_references": info["project_references"],
                     **({"sln": sln_rel} if sln_rel else {}),
@@ -704,16 +717,46 @@ class CSharpPlugin(LanguagePlugin):
         list[tuple[str, str, str, str, str, list[str], dict[str, str]]],
     ]:
         """Extract member types and extension methods across all files in ``unit``."""
-        member_entries: list[tuple[str, str, str, str, list[str], dict[str, str]]] = []
-        ext_entries: list[tuple[str, str, str, str, str, list[str], dict[str, str]]] = []
+        unit_ns = self._unit_csproj_usings(unit)
+        unit_aliases: dict[str, str] = {}
+        raw_members: list[tuple[str, str, str, str, list[str], dict[str, str]]] = []
+        raw_exts: list[tuple[str, str, str, str, str, list[str], dict[str, str]]] = []
         for full_path in unit.files:
             try:
                 src = full_path.read_bytes()
             except OSError:
                 continue
             tree = self._parser.parse(src)
-            member_entries.extend(self._collect_tree_member_types(tree.root_node, src))
-            ext_entries.extend(self._collect_tree_extension_methods(tree.root_node, src))
+            g_ns, g_ali = self._collect_global_usings(tree.root_node, src)
+            for ns in g_ns:
+                if ns not in unit_ns:
+                    unit_ns.append(ns)
+            unit_aliases.update(g_ali)
+            raw_members.extend(self._collect_tree_member_types(tree.root_node, src))
+            raw_exts.extend(self._collect_tree_extension_methods(tree.root_node, src))
+        if not unit_ns and not unit_aliases:
+            return raw_members, raw_exts
+        member_entries = [
+            (
+                owner_fq,
+                mname,
+                raw_t,
+                ns,
+                *self._merge_unit_usings(imp, ali, unit_ns, unit_aliases),
+            )
+            for owner_fq, mname, raw_t, ns, imp, ali in raw_members
+        ]
+        ext_entries = [
+            (
+                mname,
+                m_fq,
+                raw_recv,
+                owner_fq,
+                ns,
+                *self._merge_unit_usings(imp, ali, unit_ns, unit_aliases),
+            )
+            for mname, m_fq, raw_recv, owner_fq, ns, imp, ali in raw_exts
+        ]
         return member_entries, ext_entries
 
     def collect_member_types(
@@ -890,11 +933,45 @@ class CSharpPlugin(LanguagePlugin):
             member_types.update(symbol_context["csharp_member_types"])
         raw_local_members: list[tuple[str, str, str, str, list[str], dict[str, str]]] = []
 
-        sibling_parsed: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
+        unit_ns = self._unit_csproj_usings(unit)
+        unit_aliases: dict[str, str] = {}
+
+        raw_sibling_parsed: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
         for srel, sib_src, sib_root in sibling_trees:
+            g_ns, g_ali = self._collect_global_usings(sib_root, sib_src)
+            for ns in g_ns:
+                if ns not in unit_ns:
+                    unit_ns.append(ns)
+            unit_aliases.update(g_ali)
             sib_imp, sib_alias = self._collect_usings_only(sib_root, sib_src)
-            sibling_parsed.append((srel, sib_src, sib_root, sib_imp, sib_alias))
+            raw_sibling_parsed.append((srel, sib_src, sib_root, sib_imp, sib_alias))
             raw_local_members.extend(self._collect_tree_member_types(sib_root, sib_src))
+
+        raw_parsed_files: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
+        for full_path in unit.files:
+            rel_path = _rel_to(full_path, repo_root)
+            try:
+                src = full_path.read_bytes()
+            except OSError:
+                continue
+            tree = self._parser.parse(src)
+            g_ns, g_ali = self._collect_global_usings(tree.root_node, src)
+            for ns in g_ns:
+                if ns not in unit_ns:
+                    unit_ns.append(ns)
+            unit_aliases.update(g_ali)
+            imported_ns, aliases = self._extract_file_usings(
+                tree.root_node, src, rel_path, known_fqs, known_ns, references, unresolved_refs
+            )
+            raw_parsed_files.append((rel_path, src, tree.root_node, imported_ns, aliases))
+            raw_local_members.extend(self._collect_tree_member_types(tree.root_node, src))
+
+        sibling_parsed: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
+        for srel, sib_src, sib_root, sib_imp, sib_alias in raw_sibling_parsed:
+            eff_sib_imp, eff_sib_alias = self._merge_unit_usings(
+                sib_imp, sib_alias, unit_ns, unit_aliases
+            )
+            sibling_parsed.append((srel, sib_src, sib_root, eff_sib_imp, eff_sib_alias))
             for tnode, child_fq, _tname, current_ns in _walk_types(sib_root, sib_src):
                 if tnode.type == "class_declaration":
                     _merge_class_meta(class_meta, child_fq, tnode, sib_src)
@@ -903,24 +980,17 @@ class CSharpPlugin(LanguagePlugin):
                     raw_base = _base_type_name(base_node, sib_src)
                     if raw_base:
                         target_fq = self._resolve_base(
-                            raw_base, current_ns, sib_imp, sib_alias, known_fqs, type_by_name
+                            raw_base, current_ns, eff_sib_imp, eff_sib_alias, known_fqs, type_by_name
                         )
                         base_map.setdefault(child_fq, []).append(target_fq)
 
         parsed_files: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
-        for full_path in unit.files:
-            rel_path = _rel_to(full_path, repo_root)
-            try:
-                src = full_path.read_bytes()
-            except OSError:
-                continue
-            tree = self._parser.parse(src)
-            imported_ns, aliases = self._extract_file_usings(
-                tree.root_node, src, rel_path, known_fqs, known_ns, references, unresolved_refs
+        for rel_path, src, root_node, imported_ns, aliases in raw_parsed_files:
+            eff_imp, eff_ali = self._merge_unit_usings(
+                imported_ns, aliases, unit_ns, unit_aliases
             )
-            parsed_files.append((rel_path, src, tree.root_node, imported_ns, aliases))
-            raw_local_members.extend(self._collect_tree_member_types(tree.root_node, src))
-            for tnode, child_fq, _tname, current_ns in _walk_types(tree.root_node, src):
+            parsed_files.append((rel_path, src, root_node, eff_imp, eff_ali))
+            for tnode, child_fq, _tname, current_ns in _walk_types(root_node, src):
                 if tnode.type == "class_declaration":
                     _merge_class_meta(class_meta, child_fq, tnode, src)
                 base_list = next((c for c in tnode.children if c.type == "base_list"), None)
@@ -929,7 +999,7 @@ class CSharpPlugin(LanguagePlugin):
                     if not raw_base:
                         continue
                     target_fq = self._resolve_base(
-                        raw_base, current_ns, imported_ns, aliases, known_fqs, type_by_name
+                        raw_base, current_ns, eff_imp, eff_ali, known_fqs, type_by_name
                     )
                     base_map.setdefault(child_fq, []).append(target_fq)
                     tkind = type_kinds.get(target_fq)
@@ -960,9 +1030,10 @@ class CSharpPlugin(LanguagePlugin):
                         )
 
         for owner_fq, mname, raw_t, m_ns, m_imp, m_ali in raw_local_members:
+            eff_m_imp, eff_m_ali = self._merge_unit_usings(m_imp, m_ali, unit_ns, unit_aliases)
             member_types.setdefault(
                 (owner_fq, mname),
-                self._resolve_base(raw_t, m_ns, m_imp, m_ali, known_fqs, type_by_name),
+                self._resolve_base(raw_t, m_ns, eff_m_imp, eff_m_ali, known_fqs, type_by_name),
             )
 
         csharp_test_dirs = find_csharp_test_project_dirs(repo_root)
@@ -1019,16 +1090,8 @@ class CSharpPlugin(LanguagePlugin):
                     rnode, rsrc, known_fqs, known_type_fqs, type_by_name, ext_methods
                 )
 
-        implicit_usings = bool(
-            isinstance(unit.metadata, dict) and unit.metadata.get("implicit_usings")
-        )
         for rel_path, src, root_node, imported_ns, aliases in parsed_files:
             cols = LineColumns(src)
-            eff_imported_ns = (
-                list(dict.fromkeys([*imported_ns, *_IMPLICIT_USING_NS]))
-                if implicit_usings
-                else imported_ns
-            )
             is_test = not include_tests and is_test_path(
                 rel_path, csharp_test_dirs=csharp_test_dirs
             )
@@ -1039,7 +1102,7 @@ class CSharpPlugin(LanguagePlugin):
                     rel_path,
                     child_fq,
                     current_ns,
-                    eff_imported_ns,
+                    imported_ns,
                     aliases,
                     known_fqs,
                     type_by_name,
@@ -1118,7 +1181,7 @@ class CSharpPlugin(LanguagePlugin):
                 def _res_gs_type(
                     raw: str,
                     _ns: str = primary_ns_gs,
-                    _imp: list[str] = eff_imported_ns,
+                    _imp: list[str] = imported_ns,
                     _ali: dict[str, str] = aliases,
                 ) -> str:
                     cleaned = _strip_generics(raw).rstrip("?")
@@ -1484,6 +1547,51 @@ class CSharpPlugin(LanguagePlugin):
                 if ns and f"{ns}.{raw_base}" in _EXTERNAL_LIB_FQNS:
                     return f"{ns}.{raw_base}"
         return raw_base
+
+    @staticmethod
+    def _unit_csproj_usings(unit: IndexUnit) -> list[str]:
+        meta = unit.metadata if isinstance(unit.metadata, dict) else {}
+        ns: list[str] = []
+        if meta.get("implicit_usings"):
+            ns.extend(_IMPLICIT_USING_NS)
+        for item in meta.get("using_namespaces") or ():
+            if isinstance(item, str) and item and item not in ns:
+                ns.append(item)
+        return ns
+
+    @staticmethod
+    def _merge_unit_usings(
+        imported_ns: list[str],
+        aliases: dict[str, str],
+        unit_ns: list[str],
+        unit_aliases: dict[str, str],
+    ) -> tuple[list[str], dict[str, str]]:
+        eff_ns = list(dict.fromkeys([*imported_ns, *unit_ns])) if unit_ns else imported_ns
+        eff_aliases = {**unit_aliases, **aliases} if unit_aliases else aliases
+        return eff_ns, eff_aliases
+
+    @staticmethod
+    def _collect_global_usings(root: Node, src: bytes) -> tuple[list[str], dict[str, str]]:
+        global_ns: list[str] = []
+        global_aliases: dict[str, str] = {}
+        kinds = ("identifier", "qualified_name", "generic_name")
+        for child in _iter_using_directives(root):
+            if not any(c.type == "global" for c in child.children):
+                continue
+            if any(c.type == "static" for c in child.children):
+                continue
+            alias_node = child.child_by_field_name("name")
+            tnode = next(
+                (c for c in child.named_children if c != alias_node and c.type in kinds), None
+            )
+            target = _text(tnode, src).strip()
+            if not target:
+                continue
+            if alias_node is not None:
+                global_aliases[_text(alias_node, src).strip()] = target
+            else:
+                global_ns.append(target)
+        return global_ns, global_aliases
 
     @staticmethod
     def _collect_usings_only(root: Node, src: bytes) -> tuple[list[str], dict[str, str]]:
