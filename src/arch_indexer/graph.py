@@ -2730,7 +2730,12 @@ def build_graph(
             "line": int(f["line"]),
             "col": f.get("col"),
             "ref_kind": "call",
-            "ref_role": "method_call",
+            "ref_role": (
+                "constructor_call"
+                if isinstance(extra := _json_obj(f.get("extra_json")), dict)
+                and extra.get("new") is True
+                else "method_call"
+            ),
         }
         for f in all_fact_rows
         if f.get("kind") == "call"

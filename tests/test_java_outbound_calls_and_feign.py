@@ -290,3 +290,26 @@ def test_java_rest_template_webclient_restclient_httpclient_calls(tmp_path: Path
         "jdkhttp.example.com",
     ):
         assert f"ext:host:{host}" in targets, f"missing ext:host:{host} in {targets}"
+
+
+def test_java_constructor_only_kafka_producer_emits_no_edge(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "pom.xml", _POM_XML)
+    _write(
+        repo / "src" / "main" / "java" / "a" / "Cfg.java",
+        (
+            "package a;\n"
+            "import org.apache.kafka.clients.producer.KafkaProducer;\n"
+            "public class Cfg {\n"
+            "  public KafkaProducer<String, String> producer() {\n"
+            "    return new KafkaProducer<>(null);\n"
+            "  }\n"
+            "}\n"
+        ),
+    )
+
+    graph, _ = _index_and_graph(repo, tmp_path)
+    publishes = [e for e in graph.get("edges", []) if e.get("kind") == "publishes"]
+    assert publishes == [], (
+        f"constructor-only new KafkaProducer<>() must emit no publishes edge, got {publishes}"
+    )
