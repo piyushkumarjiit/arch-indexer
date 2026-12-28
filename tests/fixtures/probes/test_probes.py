@@ -60,7 +60,6 @@ SINKS_XFAILS: dict[str, str] = {
     "ts-injected": "TypeScript NestJS injected HttpService emits no external sink",
     "ts-constant": "TypeScript template-literal constant URL emits ext:http without host",
     "ts-instance": "TypeScript axios.create({ baseURL }) instance emits ext:http without host",
-    "ts-wrapper": "TypeScript cross-file fetch wrapper emits no external sink",
     "rs-injected": "Rust injected reqwest::Client emits ext:http without host",
 }
 

@@ -123,6 +123,18 @@ def _dedup_boundary_edges(raw_edges: Iterable[dict[str, Any]]) -> list[dict[str,
     return deduped
 
 
+_DUAL_PROPERTY_CANONICALS: frozenset[str] = frozenset({"s3", "kafka", "mqtt"})
+
+
+def boundary_properties(boundary: str, canonical: str) -> tuple[bool, bool]:
+    """Return ``(stores_data, leaves_system)`` properties for a boundary."""
+    if canonical.strip().lower() in _DUAL_PROPERTY_CANONICALS:
+        return True, True
+    if boundary == "datastore":
+        return True, False
+    return False, True
+
+
 def _boundary_id(boundary: str, canonical: str) -> str:
     """Deterministic graph id for a data store or external sink."""
     return ("ds:" if boundary == "datastore" else "ext:") + canonical
@@ -136,6 +148,7 @@ def _record_boundary_evidence(
 ) -> str:
     boundary, kind, canonical, label, rule_id = classified
     target_id = _boundary_id(boundary, canonical)
+    stores_data, leaves_system = boundary_properties(boundary, canonical)
     record = boundaries.setdefault(
         target_id,
         {
@@ -146,6 +159,8 @@ def _record_boundary_evidence(
             "evidence": set(),
             "call_evidence": set(),
             "rule_ids": set(),
+            "stores_data": stores_data,
+            "leaves_system": leaves_system,
         },
     )
     record["evidence"].add(f"{file_path}:{line}")
@@ -767,6 +782,15 @@ def _collect_boundaries(
         for row in ref_rows
         if row.get("ref_kind") in ("type", "import")
     }
+    shadowed_fetch_sites: set[tuple[str, int]] = set()
+    for fact in fact_rows or ():
+        if fact.get("kind") != "call" or str(fact.get("name_text") or "").strip() != "fetch":
+            continue
+        name_fq = str(fact.get("name_fqname") or "")
+        extra = _json_dict_safe(fact.get("extra_json"))
+        params = extra.get("enclosing_params")
+        if name_fq in symbols_by_fqname or (isinstance(params, list) and "fetch" in params):
+            shadowed_fetch_sites.add((str(fact["file_path"]), int(fact["line"])))
 
     def consider(
         token: str,
@@ -905,8 +929,10 @@ def _collect_boundaries(
             fp.endswith(".cs") and fqname.startswith("System.Net.Http.")
         )
         if ref_kind == "call":
-            if _is_js_ts_file(fp, ecos) and (
-                fqname in _GLOBAL_HTTP_CALLEES or fqname in _GLOBAL_JS_FS_CALLEES
+            if (
+                _is_js_ts_file(fp, ecos)
+                and (fqname in _GLOBAL_HTTP_CALLEES or fqname in _GLOBAL_JS_FS_CALLEES)
+                and not (fqname == "fetch" and (fp, line_no) in shadowed_fetch_sites)
             ):
                 should_consider = True
             elif _is_js_ts_file(fp, ecos) and fp in node_fs_files and fqname in _NODE_FS_CALLS:
@@ -948,6 +974,8 @@ def _collect_boundaries(
         ):
             continue
         rk = row.get("ref_kind")
+        if raw_sym == "fetch" and (fp, line_no) in shadowed_fetch_sites:
+            continue
         b_sym = row.get("boundary_symbol")
         if (
             b_sym is None
@@ -1095,6 +1123,7 @@ def _java_send_wrapper_candidates(
             (boundary, kind, canonical, label, rule_id), token = hit
             target_id = _boundary_id(boundary, canonical)
             if boundaries is not None:
+                stores_data, leaves_system = boundary_properties(boundary, canonical)
                 rec = boundaries.setdefault(
                     target_id,
                     {
@@ -1104,6 +1133,8 @@ def _java_send_wrapper_candidates(
                         "label": label,
                         "evidence": set(),
                         "rule_ids": set(),
+                        "stores_data": stores_data,
+                        "leaves_system": leaves_system,
                     },
                 )
                 rec["evidence"].add(f"{file_path}:{line}")
