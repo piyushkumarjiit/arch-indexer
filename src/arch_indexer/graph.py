@@ -8,7 +8,7 @@ import contextlib
 import json
 import re
 import tomllib
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -1492,6 +1492,7 @@ def _collect_infra_boundaries(
     file_lines_by_path: dict[str, list[str]] = {}
     symbol_host_bindings: dict[str, list[tuple[str, dict[str, Any]]]] = {}
     feign_unknown_host_syms: set[str] = set()
+    feign_syms_by_file: dict[str, list[dict[str, Any]]] | None = None
 
     for fact in fact_rows:
         fkind = fact.get("kind")
@@ -1521,7 +1522,11 @@ def _collect_infra_boundaries(
                             host_l = parsed_url.hostname.lower()
                 # symbols_by_file is the caller index and omits interface symbols, so
                 # gather this file's declared symbols from symbols_by_fqname instead.
-                file_syms = [s for s in symbols_by_fqname.values() if s.get("file_path") == fp]
+                if feign_syms_by_file is None:
+                    feign_syms_by_file = defaultdict(list)
+                    for sym in symbols_by_fqname.values():
+                        feign_syms_by_file[str(sym.get("file_path"))].append(sym)
+                file_syms = feign_syms_by_file.get(fp, [])
                 iface_syms = [
                     s
                     for s in file_syms
@@ -2469,30 +2474,22 @@ def _is_non_mutating_config_accessor(target_fqname: str, target_sym: dict[str, A
 
 
 _JAVA_CLIENT_FACTORIES = frozenset(
-    {
-        "build",
-        "builder",
-        "createDefault",
-        "defaultClient",
-        "fromEnv",
-        "newBuilder",
-        "standard",
-    }
+    {"build", "builder", "createDefault", "defaultClient", "newBuilder", "standard"}
 )
 
 
-def _is_java_client_factory(fqname: str) -> bool:
+def _is_java_client_factory(fact: dict[str, Any]) -> bool:
     """Whether a Java call only makes a client (``S3Client.builder()``) and sends nothing.
 
-    ``create`` is a real request in many clients (OpenAI, Anthropic, Elasticsearch), so it
-    counts as a factory only on the MongoDB factory class and on AWS client classes.
+    A call on a library type itself (``AiServices.create(...)``) is setup; a call on an
+    object (``messages.create(...)``) only when its name says so. The JDK's own types do
+    their work in static calls (``Files.readString``), so there the name decides as well.
     """
-    owner, _, name = fqname.rpartition(".")
-    if name == "create":
-        return owner.endswith(".MongoClients") or (
-            owner.startswith("software.amazon.awssdk.") and owner.endswith("Client")
-        )
-    return name in _JAVA_CLIENT_FACTORIES
+    fqname, text = str(fact["name_fqname"]), str(fact.get("name_text") or "")
+    on_type = "." in text and "(" not in text and f".{fqname}".endswith(f".{text}")
+    if on_type and not fqname.startswith("java."):
+        return True
+    return fqname.rpartition(".")[2] in _JAVA_CLIENT_FACTORIES
 
 
 def build_graph(
@@ -2767,7 +2764,7 @@ def build_graph(
                     isinstance(extra := _json_obj(f.get("extra_json")), dict)
                     and extra.get("new") is True
                 )
-                or _is_java_client_factory(str(f["name_fqname"]))
+                or _is_java_client_factory(f)
                 else "method_call"
             ),
         }

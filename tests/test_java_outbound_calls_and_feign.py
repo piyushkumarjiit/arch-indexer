@@ -418,3 +418,46 @@ def test_java_llm_clients_built_from_env_are_not_requests(tmp_path: Path) -> Non
     graph, _ = _index_and_graph(repo, tmp_path)
     edges = {(str(e["source"]).rsplit(".", 1)[-1], e["target"]) for e in _http_edges(graph)}
     assert edges == {("gpt", "ext:openai")}, edges
+
+
+def test_java_static_setup_calls_are_not_requests(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "pom.xml", _POM_XML)
+    _write(
+        repo / "src" / "main" / "java" / "a" / "Cfg.java",
+        (
+            "package a;\n"
+            "import dev.langchain4j.model.chat.ChatLanguageModel;\n"
+            "import dev.langchain4j.service.AiServices;\n"
+            "import java.nio.file.Files;\n"
+            "import java.sql.DriverManager;\n"
+            "import org.springframework.security.oauth2.client.registration.ClientRegistration;\n"
+            "import software.amazon.awssdk.services.s3.S3Client;\n"
+            "public class Cfg {\n"
+            "  private static final S3Client CLIENT = S3Client.create();\n"
+            "  public Object ai(ChatLanguageModel m) {\n"
+            "    return AiServices.create(Assistant.class, m);\n"
+            "  }\n"
+            "  public Object login() {\n"
+            '    return ClientRegistration.withRegistrationId("x").clientId("c").build();\n'
+            "  }\n"
+            '  public Object ask(ChatLanguageModel model) { return model.generate("hi"); }\n'
+            "  public Object read(Object request) { return CLIENT.getObject(request); }\n"
+            '  public Object db() { return DriverManager.getConnection("jdbc:x"); }\n'
+            "  public Object file(Object path) { return Files.readString(path); }\n"
+            "}\n"
+        ),
+    )
+
+    graph, _ = _index_and_graph(repo, tmp_path)
+    edges = {
+        (str(e["source"]).rsplit(".", 1)[-1], e["target"])
+        for e in graph.get("edges", [])
+        if str(e["target"]).startswith(("ext:", "ds:"))
+    }
+    assert edges == {
+        ("ask", "ext:langchain4j"),
+        ("read", "ds:s3"),
+        ("db", "ds:jdbc"),
+        ("file", "ds:filesystem"),
+    }, edges
