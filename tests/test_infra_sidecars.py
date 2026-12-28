@@ -945,11 +945,13 @@ def test_review_regressions_comment_ua_and_header_calls(tmp_path: Path) -> None:
         "    // Match routes like /api/*\n"
         "    void call(RestTemplate rt, HttpClient client) {\n"
         "        /*\n"
-        '         * https://before-close.example.org */ rt.getForObject("https://after-close.example.org/api", String.class);\n'
+        "         * https://before-close.example.org */ "
+        'rt.getForObject("https://after-close.example.org/api", String.class);\n'
         '        headers.put(HttpHeaders.USER_AGENT, "https://header-const.example.org");\n'
         '        request.Headers.Add(HeaderNames.UserAgent, "https://csharp-header.example.org");\n'
         '        client.AddHeader("X-Custom", "https://pascal-header.example.org");\n'
-        '        rt.getForObject("Mozilla/5.0 (compatible; https://bot-call.example.org)", String.class);\n'
+        '        rt.getForObject("Mozilla/5.0 (compatible; https://bot-call.example.org)", '
+        "String.class);\n"
         '        rt.getForObject("https://after-slash-star.example.org/v1", String.class);\n'
         "        rt.getForObject(AGENT_URL, String.class);\n"
         "    }\n"
