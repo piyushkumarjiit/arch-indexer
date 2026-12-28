@@ -616,7 +616,8 @@ _OPEN_TWIN_CASES = [
                     "import { ExecutionContext, Injectable, CanActivate } from '@nestjs/common';\n"
                     "@Injectable()\nexport class GuestSetter implements CanActivate {\n"
                     "  canActivate(ctx: ExecutionContext) {\n"
-                    "    ctx.switchToHttp().getRequest<Request>().headers.authorization = 'Bearer guest';\n"
+                    "    ctx.switchToHttp().getRequest<Request>().headers.authorization"
+                    " = 'Bearer guest';\n"
                     "    return true;\n"
                     "  }\n"
                     "}\n"
@@ -693,8 +694,8 @@ _META_ONLY_CASES = [
                 extra_imports="import { RequireLogin } from './dec';\n",
             ),
             "dec": (
-                _DECORATORS
-                + "export const RequireLogin = () => applyDecorators(SetMetadata('requireLogin', true));\n"
+                _DECORATORS + "export const RequireLogin = () => "
+                "applyDecorators(SetMetadata('requireLogin', true));\n"
             ),
         },
         id="apply-decorators-direct-set-metadata",
@@ -706,8 +707,8 @@ _META_ONLY_CASES = [
                 extra_imports="import { RequireLogin } from './dec';\n",
             ),
             "dec": (
-                _DECORATORS
-                + "export const RequireLogin = (k: string) => applyDecorators(SetMetadata(k, true));\n"
+                _DECORATORS + "export const RequireLogin = (k: string) => "
+                "applyDecorators(SetMetadata(k, true));\n"
             ),
         },
         id="apply-decorators-param-set-metadata",
