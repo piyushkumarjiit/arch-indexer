@@ -241,17 +241,40 @@ class FastifyLogin:
         )
         return not left and self.unit.started.get(hook.scope, at.start_byte) >= at.start_byte
 
-    def refusal(self, scope: Scope, route: Route, seen: tuple[Scope, ...] = ()) -> tuple[int, str]:
+    def refusal(
+        self,
+        scope: Scope,
+        route: Route,
+        seen: tuple[Scope, ...] = (),
+        *,
+        at_pos: int | None = None,
+        up: bool = True,
+    ) -> tuple[int, str]:
         """The first kind of hook that refuses the caller for all routes of a scope."""
         found = [(len(KINDS), "")]
         for hook in self.unit.hooks:
             ours = hook.kind in KINDS and hook.scope == scope and self.covers(hook)
             if ours and self.hook(hook.code, hook.rel, True, route) == GUARD:
                 found.append((KINDS.index(hook.kind), _label(hook.code)))
+        for fp_child, fp_pos in self.unit.fp_mounts.get(scope, ()):
+            if fp_child not in seen and (at_pos is None or fp_pos < at_pos):
+                found.append(self.refusal(fp_child, route, (*seen, scope), at_pos=None, up=False))
         mounts = self.unit.mounts.get(scope, [])
-        if mounts and scope not in seen:
+        if up and mounts and scope not in seen:
             above = [
-                min(self.refusal(s, route, (*seen, scope)) for s in any_of) for any_of in mounts
+                min(
+                    (
+                        self.refusal(
+                            s,
+                            route,
+                            (*seen, scope),
+                            at_pos=self.unit.mount_pos.get((s, scope), -1),
+                        )
+                        for s in any_of
+                    ),
+                    default=(len(KINDS), ""),
+                )
+                for any_of in mounts
             ]
             found.append(max(above))
         return min(found)
@@ -293,7 +316,7 @@ class FastifyLogin:
         once = all(len(m) == 1 for m in self.unit.mounts.values())
         sure = once and self.unit.apps > 0 and not self.unit.prefixed and fixed
         route = Route(path, method, sure)
-        refused, by = self.refusal(scope, route)
+        refused, by = self.refusal(scope, route, at_pos=self.unit.placed(call, scope))
         for i, kind in enumerate(KINDS):
             if kind == "preHandler" and not _keeps_headers(own.get("schema")):
                 return []
