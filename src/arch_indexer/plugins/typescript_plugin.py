@@ -5288,6 +5288,14 @@ class _NestGuards:
                     ):
                         reflector_names.add(text(pat).strip())
         local_consts = _collect_module_const_strings(root, src)
+        _rewrites = {
+            "assignment_expression",
+            "augmented_assignment_expression",
+            "update_expression",
+        }
+        for body in (can_act, handle_req):
+            if body is not None and any(n.type in _rewrites for n in _walk(body)):
+                return False, ()
         reqs: list[tuple[str | None, bool]] = []
         if can_act is not None:
             if re.search(r"\b(arguments|eval)\b", text(can_act)):

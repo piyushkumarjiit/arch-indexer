@@ -383,10 +383,7 @@ def test_barrel_star_ignores_unexported_and_prefers_own_export(tmp_path: Path) -
         "}\n"
     )
     del star_files["src/constants.ts"]
-    star_files["src/constants/index.ts"] = (
-        "export * from './a';\n"
-        "export * from './b';\n"
-    )
+    star_files["src/constants/index.ts"] = "export * from './a';\nexport * from './b';\n"
     star_files["src/constants/a.ts"] = "const IS_PUBLIC_KEY = 'other';\n"
     star_files["src/constants/b.ts"] = "export const IS_PUBLIC_KEY = 'isPublic';\n"
     eps = _index(tmp_path / "star_unexported", star_files)
@@ -406,8 +403,7 @@ def test_barrel_star_ignores_unexported_and_prefers_own_export(tmp_path: Path) -
     )
     del own_files["src/constants.ts"]
     own_files["src/constants/index.ts"] = (
-        "export const IS_PUBLIC_KEY = 'isPublic';\n"
-        "export * from './legacy';\n"
+        "export const IS_PUBLIC_KEY = 'isPublic';\nexport * from './legacy';\n"
     )
     own_files["src/constants/legacy.ts"] = "export const IS_PUBLIC_KEY = 'legacy';\n"
     eps = _index(tmp_path / "barrel_own", own_files)
@@ -455,5 +451,25 @@ def test_passport_guard_if_block_const_does_not_shadow_outer_meta_var(tmp_path: 
         "}\n"
     )
     eps = _index(tmp_path / "block_scope", files)
+    assert len(eps) == 1
+    assert eps[0]["auth_status"] != "protected"
+
+
+def test_passport_guard_that_reassigns_its_values_is_not_proof(tmp_path: Path) -> None:
+    files = _base_files(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "import { Auth } from './auth.decorator';\n"
+        "@Controller('cats')\n"
+        "export class CatsController {\n"
+        "  @Auth()\n"
+        "  @Get('open')\n"
+        "  open() { return []; }\n"
+        "}\n"
+    )
+    files["src/jwt.guard.ts"] = _SWETRIX_GUARD.replace(
+        "    if (isOptionalAuth) return user;\n",
+        "    if ((user = { id: 0 }) && err) throw err;\n    if (isOptionalAuth) return user;\n",
+    )
+    eps = _index(tmp_path / "reassign", files)
     assert len(eps) == 1
     assert eps[0]["auth_status"] != "protected"
