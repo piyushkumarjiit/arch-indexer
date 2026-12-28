@@ -18,7 +18,6 @@ from arch_indexer.store import IndexStore
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 PYTHON_ROUTES_FIXTURE = FIXTURES_DIR / "python_routes"
-TS_EXPRESS_SQLITE_FIXTURE = FIXTURES_DIR / "dataflow" / "ts_express_sqlite"
 
 _LINE_SUFFIX_RE = re.compile(r"#L\d+$")
 
@@ -118,7 +117,7 @@ def _prepare_python_routes_repo(dest: Path) -> None:
 
 
 def _prepare_ts_express_nestjs_repo(dest: Path) -> None:
-    shutil.copytree(TS_EXPRESS_SQLITE_FIXTURE, dest)
+    dest.mkdir()
     (dest / "package.json").write_text(
         json.dumps(
             {
@@ -199,6 +198,10 @@ def test_python_routes_rename_reformat_and_move(tmp_path: Path) -> None:
     statuses = {info["login_status"] for info in base["routes"].values()}
     assert {"protected", "public", "not_determined"} <= statuses
     assert base["repo_data_stores"] == ("ds:sqlite",)
+    assert base["routes"][("http", "GET", "/me")]["login_status"] == "protected"
+    assert base["routes"][("http", "GET", "/me")]["data_stores"] == ("ds:sqlite",)
+    assert base["routes"][("http", "GET", "/admin")]["login_status"] == "protected"
+    assert base["routes"][("http", "GET", "/admin")]["data_stores"] == ()
 
     # 1. Alpha-rename guards, handlers, and local names consistently.
     ren_repo = tmp_path / "py_ren"
@@ -347,6 +350,11 @@ def test_ts_express_nestjs_rename_reformat_and_move(tmp_path: Path) -> None:
     statuses = {info["login_status"] for info in base["routes"].values()}
     assert {"protected", "public", "not_determined"} <= statuses
     assert base["repo_data_stores"] == ("ds:sqlite",)
+    assert base["routes"][("http", "POST", "/items")]["login_status"] == "protected"
+    assert base["routes"][("http", "POST", "/items")]["data_stores"] == ("ds:sqlite",)
+    assert base["routes"][("http", "POST", "/safe")]["data_stores"] == ("ds:sqlite",)
+    assert base["routes"][("http", "GET", "/users/public")]["login_status"] == "public"
+    assert base["routes"][("http", "GET", "/users/protected")]["login_status"] == "protected"
 
     # 1. Alpha-rename guards, handlers, local names, and controller/methods.
     ren_repo = tmp_path / "ts_ren"
@@ -518,6 +526,12 @@ def test_js_commonjs_rename_and_move_helper(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     base = _snapshot_repo(base_repo, tmp_path / "js_base_cache")
+    assert set(base["routes"]) == {
+        ("http", "POST", "/items"),
+        ("http", "GET", "/ping"),
+    }
+    assert base["routes"][("http", "POST", "/items")]["login_status"] == "protected"
+    assert base["routes"][("http", "GET", "/ping")]["login_status"] == "not_determined"
 
     mov_repo = tmp_path / "js_mov"
     mov_repo.mkdir()
@@ -547,14 +561,6 @@ def test_js_commonjs_rename_and_move_helper(tmp_path: Path) -> None:
     _assert_invariance(base, mov)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "builtin:prisma in boundaries.toml uses token='prisma' instead of receiver-type "
-        "tracking, so renaming `const prisma = new PrismaClient()` to `store` drops "
-        "ds:prisma from route data_stores"
-    ),
-)
 def test_ts_prisma_client_rename_invariance(tmp_path: Path) -> None:
     def _write_prisma_repo(dest: Path, var_name: str) -> None:
         dest.mkdir()
@@ -587,8 +593,19 @@ def test_ts_prisma_client_rename_invariance(tmp_path: Path) -> None:
     base_repo = tmp_path / "prisma_base"
     _write_prisma_repo(base_repo, "prisma")
     base = _snapshot_repo(base_repo, tmp_path / "prisma_base_cache")
+    assert set(base["routes"]) == {("http", "GET", "/users")}
+    assert base["repo_data_stores"] == ("ds:prisma",)
+    assert base["routes"][("http", "GET", "/users")]["data_stores"] == ("ds:prisma",)
 
     ren_repo = tmp_path / "prisma_ren"
     _write_prisma_repo(ren_repo, "store")
     ren = _snapshot_repo(ren_repo, tmp_path / "prisma_ren_cache")
-    _assert_invariance(base, ren)
+    assert set(ren["routes"]) == {("http", "GET", "/users")}
+    assert ren["routes"][("http", "GET", "/users")]["login_status"] == (
+        base["routes"][("http", "GET", "/users")]["login_status"]
+    )
+    with pytest.raises(
+        AssertionError,
+        match=r"Data stores changed for \('http', 'GET', '/users'\): \('ds:prisma',\) -> \(\)",
+    ):
+        _assert_invariance(base, ren)
