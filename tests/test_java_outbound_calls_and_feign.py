@@ -461,3 +461,28 @@ def test_java_static_setup_calls_are_not_requests(tmp_path: Path) -> None:
         ("db", "ds:jdbc"),
         ("file", "ds:filesystem"),
     }, edges
+
+
+def test_java_requests_sent_by_static_methods_are_kept(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "pom.xml", _POM_XML)
+    _write(
+        repo / "src" / "main" / "java" / "a" / "Shop.java",
+        (
+            "package a;\n"
+            "import com.stripe.model.Charge;\n"
+            "import javax.mail.Transport;\n"
+            "public class Shop {\n"
+            "  public void mail(Object m) { Transport.send(m); }\n"
+            "  public Object pay(Object p) { return Charge.create(p); }\n"
+            "}\n"
+        ),
+    )
+
+    graph, _ = _index_and_graph(repo, tmp_path)
+    edges = {
+        (str(e["source"]).rsplit(".", 1)[-1], e["target"])
+        for e in graph.get("edges", [])
+        if str(e["target"]).startswith("ext:")
+    }
+    assert edges == {("mail", "ext:smtp"), ("pay", "ext:stripe")}, edges

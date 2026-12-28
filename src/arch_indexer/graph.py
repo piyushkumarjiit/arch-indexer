@@ -2474,22 +2474,25 @@ def _is_non_mutating_config_accessor(target_fqname: str, target_sym: dict[str, A
 
 
 _JAVA_CLIENT_FACTORIES = frozenset(
-    {"build", "builder", "createDefault", "defaultClient", "newBuilder", "standard"}
+    ["build", "builder", "createDefault", "defaultClient", "fromEnv", "newBuilder", "standard"]
 )
+_JAVA_FACTORY_OWNERS = ("Client", "Clients", "Services", "Factory")
 
 
 def _is_java_client_factory(fact: dict[str, Any]) -> bool:
     """Whether a Java call only makes a client (``S3Client.builder()``) and sends nothing.
 
-    A call on a library type itself (``AiServices.create(...)``) is setup; a call on an
-    object (``messages.create(...)``) only when its name says so. The JDK's own types do
-    their work in static calls (``Files.readString``), so there the name decides as well.
+    ``create`` and ``with...`` are requests in many SDKs, on objects (``messages.create``) and
+    on types (Stripe's ``Charge.create``). They count as setup only when called on a type:
+    ``with...`` on any, ``create`` on one named as a client or factory (``S3Client.create``).
     """
     fqname, text = str(fact["name_fqname"]), str(fact.get("name_text") or "")
-    on_type = "." in text and "(" not in text and f".{fqname}".endswith(f".{text}")
-    if on_type and not fqname.startswith("java."):
+    owner, _, name = fqname.rpartition(".")
+    if name in _JAVA_CLIENT_FACTORIES:
         return True
-    return fqname.rpartition(".")[2] in _JAVA_CLIENT_FACTORIES
+    if "." not in text or "(" in text or not f".{fqname}".endswith(f".{text}"):
+        return False
+    return name.startswith("with") or (name == "create" and owner.endswith(_JAVA_FACTORY_OWNERS))
 
 
 def build_graph(
