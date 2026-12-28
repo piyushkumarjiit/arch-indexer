@@ -318,3 +318,24 @@ def test_compute_totals_median_at90_worst_and_exhaustive_fp_rate(tmp_path: Path)
     ]
     assert repo_ext["fp"] == 1
     assert repo_ext["fp_rate"] == 0.5
+
+
+def test_totals_summary_shows_sink_fp_rate_when_key_labels_no_sinks(tmp_path: Path) -> None:
+    """An exhaustive key with zero labelled sinks still surfaces the detected FP sink on stdout.
+
+    Oracle: every detected sink is a false positive when the exhaustive key labels none,
+    so fp=1 and fp_rate=100%; recall is undefined, so the median is shown as '-'.
+    """
+    key_data = {"exhaustive": {"external_sinks": True}, "external_sinks": []}
+    graph = {
+        "files": [{"path": "app/main.go", "module_id": "app.main"}],
+        "nodes": [],
+        "edges": [{"source": "n1", "target": "ext:host:junk.example", "file": "app/main.go"}],
+    }
+    scores = score_repo(key_data, graph=graph, db_path=tmp_path / "missing.db")["scores"]
+    totals = compute_totals({"fresh-paste": {"scores": scores}})
+    summary = format_totals_summary({"totals": totals})
+    sink_lines = [ln for ln in summary.splitlines() if ln.strip().startswith("external_sinks:")]
+    assert len(sink_lines) == 1
+    assert "median=-" in sink_lines[0]
+    assert "fp=1 (100.0%)" in sink_lines[0]

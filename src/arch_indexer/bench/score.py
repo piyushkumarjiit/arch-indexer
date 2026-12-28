@@ -1367,9 +1367,13 @@ def format_totals_summary(payload: Mapping[str, Any]) -> str:
     lines: list[str] = []
     for cat in SCORE_CATEGORIES:
         c = cats.get(cat)
-        if not isinstance(c, Mapping) or c.get("median_recall") is None:
+        if not isinstance(c, Mapping):
             continue
-        med = f"{float(c['median_recall']) * 100:.1f}%"
+        if c.get("median_recall") is None and c.get("fp_rate") is None:
+            continue
+        med = (
+            f"{float(c['median_recall']) * 100:.1f}%" if c.get("median_recall") is not None else "-"
+        )
         at90 = int(c.get("projects_at_90") or 0)
         total_r = int(c.get("repos_scored_recall") or 0)
         worst_p = c.get("worst_project") or "-"
