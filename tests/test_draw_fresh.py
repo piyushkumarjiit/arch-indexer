@@ -98,10 +98,7 @@ def test_draw_fresh_deterministic_hash_sort_and_exclusions(tmp_path: Path, capsy
     assert [c["full_name"] for c in res["candidates"]] == expected_order
     for c in res["candidates"]:
         assert c["commit_sha"] == commits[c["full_name"]]
-        assert (
-            c["hash"]
-            == hashlib.sha256(f"seed-2026:{c['full_name']}".encode()).hexdigest()
-        )
+        assert c["hash"] == hashlib.sha256(f"seed-2026:{c['full_name']}".encode()).hexdigest()
     assert candidate_hash("seed-2026", "acme/alpha") != candidate_hash("seed-2027", "acme/alpha")
 
     # CLI must never print excluded repo names or exclusion counts
