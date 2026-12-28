@@ -404,6 +404,8 @@ class TypeScriptReader:
         self.opaque: set[tuple[str, str]] = set()
         self.plan: list[bool] = []
         whole = ctx.framework.is_handler
+        # A sign-in or cookie write found on one path counts on every later path.
+        self.session_written = False
         outs: set[str] = set()
         cmp_outs: dict[tuple[bool, ...], set[str]] = {}
         for tried in range(MAX_PATHS):
@@ -414,7 +416,6 @@ class TypeScriptReader:
             self.stack = [("", "")] * depth
             self.pos = self.in_try = 0
             self.code = self.sent = None
-            self.session_written = False
             self.seen: set[str] = set()
             self.cmp_prefixes: list[tuple[bool, ...]] = []
             if (out := self.one_path(target, guard)) == "unresolved":
@@ -1061,6 +1062,7 @@ class TypeScriptReader:
             except _Exit as left:
                 if left.args[0] != "unread":
                     raise
+                self.session_written = True
                 return self.unread(name, prop, args, obj)
         if (self.fp, name) in self.opaque:
             return UNKNOWN
@@ -1080,11 +1082,13 @@ class TypeScriptReader:
             return self.invoke(callee, args)
         except _Exit as left:
             if left.args[0] == "unread":
+                self.session_written = True
                 return self.unread(name, prop, args, obj)
             if left.args[0] != "unresolved":
                 raise
             # A settings lookup we cannot read: its value is unknown, the guard is not.
             self.opaque.add((self.fp, name))
+            self.session_written = True  # the part we did not read may sign the caller in
             del self.plan[start:]
             self.pos = start
             (

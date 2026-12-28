@@ -862,3 +862,66 @@ def test_unread_value_spread_before_session_is_not_protected(tmp_path: Path, ear
         "}\n"
     )
     assert _status(tmp_path, files) != "protected"
+
+
+def _guest(body: str) -> str:
+    return (
+        "import { redirect } from 'next/navigation'\n"
+        "import { createClient } from '../utils/supabase/server'\n"
+        "export async function ensureGuest() {\n"
+        "  const supabase = await createClient()\n"
+        f"{body}"
+        "}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "helper",
+    [
+        "  const { error } = await supabase.auth.signInAnonymously()\n"
+        "  if (error) redirect('/error')\n",
+        "  if (process.env.CLOSED) redirect('/closed')\n"
+        "  await supabase.auth.signInAnonymously()\n",
+    ],
+    ids=["writes_before_exit", "writes_after_exit"],
+)
+@pytest.mark.parametrize(
+    "early",
+    [
+        "",
+        "  if (req.headers.get('x-test')) {\n"
+        "    return NextResponse.json({ error: 'no' }, { status: 401 })\n"
+        "  }\n",
+    ],
+    ids=["plain", "early_refusal"],
+)
+def test_helper_that_may_sign_in_leaves_supabase_route_open(
+    tmp_path: Path, helper: str, early: str
+) -> None:
+    """The helper signs every stranger in, on each path through the route."""
+    files = {
+        **_next_supabase(
+            "import { ensureGuest } from '../../../lib/guest'\n"
+            "export async function POST(req: Request) {\n"
+            "  await ensureGuest()\n"
+            f"{early}"
+            "  const { data: { user } } = await (await createClient()).auth.getUser()\n"
+            "  if (!user) return NextResponse.json({ error: 'no' }, { status: 401 })\n"
+            "  return NextResponse.json(user)\n"
+            "}\n"
+        ),
+        "lib/guest.ts": _guest(helper),
+    }
+    assert _status(tmp_path, files, "app/api/items/route.ts") == "not_determined"
+
+
+def test_iron_login_helper_then_early_refusal_is_open(tmp_path: Path) -> None:
+    """The write made by the helper still counts after the first path is done."""
+    files, route_file, _ = OPEN_TWINS["iron_login_unresolved_redirect"]
+    key = next(k for k in files if k.endswith("route.ts"))
+    body = files[key].replace("POST()", "POST(req: Request)")
+    early = "  if (req.headers.get('x-test')) return new Response('no', { status: 401 })\n"
+    changed = body.replace("  await login()\n", "  await login()\n" + early)
+    assert early in changed
+    got = _status(tmp_path, {**files, key: changed}, route_file)
+    assert got == "not_determined"
