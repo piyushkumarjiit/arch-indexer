@@ -957,6 +957,7 @@ _NESTJS_KNOWN_NON_GUARD_DECORATORS: frozenset[str] = frozenset(
         "ApiExcludeController",
         "ApiExtraModels",
         "SerializeOptions",
+        "SetMetadata",
         *_NESTJS_HTTP_DECORATORS,
     }
 )
@@ -988,12 +989,29 @@ def _collect_nestjs_passport_guards(root_node: Node, source_bytes: bytes) -> set
     return guards
 
 
+def _nestjs_base_class_name(class_node: Node, source_bytes: bytes) -> str | None:
+    """Return the single identifier base class name, ``""`` if unreadable, or ``None``."""
+    for child in class_node.children:
+        if child.type != "class_heritage":
+            continue
+        for sub in child.children:
+            if sub.type != "extends_clause":
+                continue
+            val = sub.child_by_field_name("value")
+            if val is None:
+                val = next(
+                    (c for c in sub.named_children if c.type != "type_arguments"),
+                    None,
+                )
+            if val is not None and val.type == "identifier":
+                return _get_node_text(val, source_bytes).strip()
+            return ""
+    return None
+
+
 def _nestjs_class_has_extends(class_node: Node) -> bool:
     """Return True when a NestJS controller class extends a base class."""
-    for child in class_node.children:
-        if child.type == "class_heritage":
-            return any(sub.type == "extends_clause" for sub in child.children)
-    return False
+    return _nestjs_base_class_name(class_node, b"") is not None
 
 
 def _extract_ts_string_literal(node: Node, source_bytes: bytes) -> str | None:
@@ -1042,11 +1060,125 @@ def _is_proven_nestjs_passport_guard(
     return False
 
 
+def _inspect_nestjs_use_guards_args(
+    args: list[Node],
+    source_bytes: bytes,
+    passport_guards: set[str],
+    refuses: Callable[[str], bool],
+    use_guards_valid: bool,
+    param_names: set[str] | None = None,
+) -> tuple[bool, bool]:
+    """Return ``(has_proven, has_unproven)`` for arguments of ``UseGuards(...)``."""
+    if not use_guards_valid or not args:
+        return False, True
+    has_proven = False
+    has_unproven = False
+    for arg in args:
+        if _is_proven_nestjs_passport_guard(arg, source_bytes, passport_guards):
+            has_proven = True
+        elif arg.type == "identifier":
+            arg_name = _get_node_text(arg, source_bytes).strip()
+            if (param_names is None or arg_name not in param_names) and refuses(arg_name):
+                has_proven = True
+            else:
+                has_unproven = True
+        else:
+            has_unproven = True
+    return has_proven, has_unproven
+
+
+def _expand_nestjs_decorator(
+    guards: _NestGuards,
+    dec_name: str,
+    rel_path: str,
+) -> tuple[bool, bool, bool] | None:
+    """Expand a one-level project decorator returning ``applyDecorators(...)``."""
+    made = guards._names(dec_name, rel_path)
+    if made is None or made.kind != "function" or not made.file_path:
+        return None
+    dec_fp = made.file_path
+    dec_src, dec_root = guards._names._load(dec_fp) or (b"", None)
+    if dec_root is None:
+        return None
+    guards._names._file_imports(dec_fp)
+    sym = made.symbol or dec_name
+    if guards._names._bound[dec_fp][sym] > 1:
+        return None
+    decl = _unwrap_ts_value(_find_decl(dec_root, sym))
+    if decl is None or decl.type not in (
+        "function_declaration",
+        "function_expression",
+        "arrow_function",
+    ):
+        return None
+    param_names: set[str] = set()
+    if params := decl.child_by_field_name("parameters"):
+        _collect_pattern_names(params, dec_src, param_names)
+    elif param := decl.child_by_field_name("parameter"):
+        _collect_pattern_names(param, dec_src, param_names)
+    body = decl.child_by_field_name("body")
+    if body is None:
+        return None
+    if body.type == "statement_block":
+        stmts = [c for c in body.named_children if c.type != "comment"]
+        if len(stmts) != 1 or stmts[0].type != "return_statement":
+            return None
+        ret_expr = next((c for c in stmts[0].named_children if c.type != "comment"), None)
+    else:
+        ret_expr = body
+    ret_expr = _unwrap_ts_value(ret_expr)
+    if ret_expr is None or ret_expr.type != "call_expression":
+        return None
+    fn_node = ret_expr.child_by_field_name("function")
+    if fn_node is None or fn_node.type != "identifier":
+        return None
+    apply_name = _get_node_text(fn_node, dec_src).strip()
+    if not guards._is_library(apply_name, dec_fp, "@nestjs/common.applyDecorators"):
+        return None
+    args_node = ret_expr.child_by_field_name("arguments")
+    if args_node is None:
+        return None
+    inner_calls = [c for c in args_node.named_children if c.type != "comment"]
+    dec_passport_guards = _collect_nestjs_passport_guards(dec_root, dec_src)
+    use_guards_ok = guards._is_library("UseGuards", dec_fp, "@nestjs/common.UseGuards")
+    has_proven = False
+    has_unproven = False
+    for c in inner_calls:
+        if c.type != "call_expression":
+            return False, False, True
+        c_fn = c.child_by_field_name("function")
+        if c_fn is None or c_fn.type != "identifier":
+            return False, False, True
+        c_name = _get_node_text(c_fn, dec_src).strip()
+        if c_name == "UseGuards":
+            c_args_node = c.child_by_field_name("arguments")
+            c_args = (
+                [a for a in c_args_node.named_children if a.type != "comment"]
+                if c_args_node
+                else []
+            )
+            p, u = _inspect_nestjs_use_guards_args(
+                c_args,
+                dec_src,
+                dec_passport_guards,
+                lambda n: guards.refuses(n, dec_fp),
+                use_guards_ok,
+                param_names,
+            )
+            has_proven = has_proven or p
+            has_unproven = has_unproven or u
+        elif c_name not in _NESTJS_KNOWN_NON_GUARD_DECORATORS:
+            return False, False, True
+    return has_proven, has_unproven, False
+
+
 def _inspect_nestjs_decorators(
     dec_nodes: list[Node],
     source_bytes: bytes,
     passport_guards: set[str],
     refuses: Callable[[str], bool],
+    expand_decorator: Callable[[str], tuple[bool, bool, bool] | None] | None = None,
+    use_guards_valid: bool = True,
 ) -> tuple[bool, bool, bool]:
     """Return ``(has_proven_guard, has_unproven_guard, has_unknown_decorator)``."""
     has_proven = False
@@ -1055,17 +1187,20 @@ def _inspect_nestjs_decorators(
     for dec in dec_nodes:
         name, args = _decorator_name_and_args(dec, source_bytes)
         if name == "UseGuards":
-            if not args:
-                has_unproven = True
-            for arg in args:
-                if _is_proven_nestjs_passport_guard(arg, source_bytes, passport_guards) or (
-                    arg.type == "identifier" and refuses(_get_node_text(arg, source_bytes))
-                ):
-                    has_proven = True
-                else:
-                    has_unproven = True
+            p, u = _inspect_nestjs_use_guards_args(
+                args, source_bytes, passport_guards, refuses, use_guards_valid
+            )
+            has_proven = has_proven or p
+            has_unproven = has_unproven or u
         elif name not in _NESTJS_KNOWN_NON_GUARD_DECORATORS:
-            has_unknown = True
+            expanded = expand_decorator(name) if expand_decorator is not None else None
+            if expanded is not None:
+                ep, eu, ex = expanded
+                has_proven = has_proven or ep
+                has_unproven = has_unproven or eu
+                has_unknown = has_unknown or ex
+            else:
+                has_unknown = True
     return has_proven, has_unproven, has_unknown
 
 
@@ -1105,6 +1240,70 @@ def _collect_nestjs_classes(root_node: Node) -> list[tuple[Node, list[Node]]]:
     return results
 
 
+def _resolve_base_controller_guards(
+    class_node: Node,
+    class_name: str,
+    rel_path: str,
+    source_bytes: bytes,
+    guards: _NestGuards | None,
+) -> tuple[bool, bool, bool, bool, list[str]]:
+    """Walk base controllers to find the nearest class-level guard metadata."""
+    base_name = _nestjs_base_class_name(class_node, source_bytes)
+    if base_name is None:
+        return False, False, False, False, []
+    if base_name == "" or guards is None:
+        return False, False, False, True, []
+    visited: set[tuple[str, str]] = {(rel_path, class_name)}
+    cur_base, cur_fp = base_name, rel_path
+    while True:
+        made = guards._names(cur_base, cur_fp)
+        if made is None or made.kind != "function" or not made.file_path:
+            return False, False, False, True, []
+        base_fp = made.file_path
+        base_sym = made.symbol or cur_base
+        if (base_fp, base_sym) in visited:
+            return False, False, False, True, []
+        visited.add((base_fp, base_sym))
+        base_src, base_root = guards._names._load(base_fp) or (b"", None)
+        if base_root is None:
+            return False, False, False, True, []
+        guards._names._file_imports(base_fp)
+        if guards._names._bound[base_fp][base_sym]:
+            return False, False, False, True, []
+        found = [
+            (n, decs)
+            for n, decs in _collect_nestjs_classes(base_root)
+            if (name_n := n.child_by_field_name("name")) is not None
+            and _get_node_text(name_n, base_src) == base_sym
+        ]
+        if len(found) != 1:
+            return False, False, False, True, []
+        base_node, base_decs = found[0]
+        base_pg = _collect_nestjs_passport_guards(base_root, base_src)
+        b_proven, b_unproven, b_unknown = _inspect_nestjs_decorators(
+            base_decs,
+            base_src,
+            base_pg,
+            lambda n, fp=base_fp: guards.refuses(n, fp),
+            lambda n, fp=base_fp: _expand_nestjs_decorator(guards, n, fp),
+            use_guards_valid=guards._is_library("UseGuards", base_fp, "@nestjs/common.UseGuards"),
+        )
+        if b_proven or b_unproven or b_unknown:
+            return (
+                b_proven,
+                b_unproven,
+                b_unknown,
+                False,
+                _extract_nestjs_auth_symbols(base_decs, base_src),
+            )
+        next_base = _nestjs_base_class_name(base_node, base_src)
+        if next_base is None:
+            return False, False, False, False, []
+        if next_base == "":
+            return False, False, False, True, []
+        cur_base, cur_fp = next_base, base_fp
+
+
 def _extract_nestjs_routes(
     rel_path: str,
     root_node: Node,
@@ -1123,6 +1322,11 @@ def _extract_nestjs_routes(
     def refuses(name: str) -> bool:
         return guards is not None and guards.refuses(name, rel_path)
 
+    expand = (lambda n: _expand_nestjs_decorator(guards, n, rel_path)) if guards else None
+    use_guards_ok = (
+        guards._is_library("UseGuards", rel_path, "@nestjs/common.UseGuards") if guards else True
+    )
+
     for class_node, class_decs in _collect_nestjs_classes(root_node):
         meta = _extract_nestjs_controller_meta(class_decs, const_values, source_bytes)
         if meta is None:
@@ -1132,9 +1336,23 @@ def _extract_nestjs_routes(
         class_name = _get_node_text(name_node, source_bytes) if name_node else ""
         class_auth = _extract_nestjs_auth_symbols(class_decs, source_bytes)
         cls_proven, cls_unproven, cls_unknown = _inspect_nestjs_decorators(
-            class_decs, source_bytes, passport_guards, refuses
+            class_decs,
+            source_bytes,
+            passport_guards,
+            refuses,
+            expand,
+            use_guards_valid=use_guards_ok,
         )
-        has_base_class = _nestjs_class_has_extends(class_node)
+        has_unreadable_base = False
+        if not cls_proven and not cls_unproven and not cls_unknown:
+            b_proven, b_unproven, b_unknown, has_unreadable_base, base_auth = (
+                _resolve_base_controller_guards(
+                    class_node, class_name, rel_path, source_bytes, guards
+                )
+            )
+            cls_proven, cls_unproven, cls_unknown = b_proven, b_unproven, b_unknown
+            if base_auth:
+                class_auth = list(dict.fromkeys(class_auth + base_auth))
         body = class_node.child_by_field_name("body")
         if body is None:
             continue
@@ -1181,7 +1399,12 @@ def _extract_nestjs_routes(
 
                 method_auth = _extract_nestjs_auth_symbols(method_decs, source_bytes)
                 m_proven, m_unproven, m_unknown = _inspect_nestjs_decorators(
-                    method_decs, source_bytes, passport_guards, refuses
+                    method_decs,
+                    source_bytes,
+                    passport_guards,
+                    refuses,
+                    expand,
+                    use_guards_valid=use_guards_ok,
                 )
                 auth_symbols = list(dict.fromkeys(class_auth + method_auth))
                 auth_json = json.dumps(auth_symbols)
@@ -1193,7 +1416,7 @@ def _extract_nestjs_routes(
                     or m_unproven
                     or cls_unknown
                     or m_unknown
-                    or has_base_class
+                    or has_unreadable_base
                     or bootstrap.has_global_guards
                 ):
                     auth_status = AUTH_STATUS_NOT_DETERMINED
@@ -4372,25 +4595,44 @@ class _NestGuards:
             return False
         key = (made.file_path, made.symbol or name, made.file_path == rel)
         if key not in self._known:
-            self._known[key] = self._judge(*key) and not self._changed(key[1].encode())
+            ok, helpers = self._judge(*key)
+            self._known[key] = ok and not self._changed(
+                key[1].encode(), tuple(h.encode() for h in helpers)
+            )
         return self._known[key] and self._is_library("UseGuards", rel, "@nestjs/common.UseGuards")
 
-    def _changed(self, cls: bytes) -> bool:
+    def _changed(self, cls: bytes, helpers: tuple[bytes, ...] = ()) -> bool:
         """Whether some file may patch the class, swap it, or write the login header itself."""
         if self._code is None:
             self._code = self._project()
         swap = re.compile(rb"\bprovide\s*:\s*" + re.escape(cls) + rb"\b")
+        sub = re.compile(rb"\bextends\s+" + re.escape(cls) + rb"\b")
+        names = (cls, *_NEST_CHECKS, *helpers)
+        helper_patch = (
+            re.compile(
+                rb"(?:\.|\[\s*['\"])(?:"
+                + b"|".join(re.escape(h) for h in helpers)
+                + rb")(?:['\"]\s*\])?\s*=[^=>]"
+                rb"|(?:assign|definePropert\w+|Reflect\.set)\s*\([^;]{0,300}?(?:"
+                + b"|".join(re.escape(h) for h in helpers)
+                + rb")"
+            )
+            if helpers
+            else None
+        )
         return any(
             swap.search(t)
+            or sub.search(t)
             or _NEST_LOGIN_SET.search(t)
-            or (_NEST_PATCH.search(t) and any(w in t for w in (cls, *_NEST_CHECKS)))
+            or (_NEST_PATCH.search(t) and any(w in t for w in names))
+            or (helper_patch is not None and helper_patch.search(t))
             for t in self._code
         )
 
-    def _judge(self, fp: str, cls: str, local: bool) -> bool:
+    def _judge(self, fp: str, cls: str, local: bool) -> tuple[bool, tuple[str, ...]]:
         src, root = self._names._load(fp) or (b"", None)
         if root is None:
-            return False
+            return False, ()
 
         def text(n: Node | None) -> str:
             return _get_node_text(n, src) if n else ""
@@ -4404,7 +4646,7 @@ class _NestGuards:
             if named[:1] == [n.child_by_field_name("name")]
         ]
         if len(named) != 1 or not found or self._names._bound[fp][cls]:
-            return False
+            return False, ()
         node, decs = found[0]
         exported = node.parent is not None and node.parent.type == "export_statement"
         body = node.child_by_field_name("body")
@@ -4414,34 +4656,64 @@ class _NestGuards:
             or not self._is_library("Injectable", fp, "@nestjs/common.Injectable")
             for d in decs
         ):
-            return False
+            return False, ()
+        if self._is_library("Reflector", fp, "@nestjs/core.Reflector") and re.search(
+            r"\bReflector\b", text(node)
+        ):
+            return False, ()
         if _nestjs_class_has_extends(node):
             base = next(c for c in _walk(node) if c.type == "extends_clause")
             value = base.child_by_field_name("value") or base
             callee = text(value.child_by_field_name("function"))
-            return (
+            ok = (
                 not members
                 and _is_proven_nestjs_passport_guard(value, src, {callee})
                 and self._is_library(callee, fp, "@nestjs/passport.AuthGuard")
             )
+            return ok, ()
         checks = [m for m in members if text(m.child_by_field_name("name")) == "canActivate"]
-        for m in members:
-            block = m.child_by_field_name("body")
-            built = text(m.child_by_field_name("name")) == "constructor" and block
-            if m not in checks and (
-                not built or block.named_children or re.search(r"\bcanActivate\b", text(m))
-            ):
-                return False
         if (
             [m.type for m in checks] != ["method_definition"]
             or any(c.type in ("static", "get", "set", "*") for c in checks[0].children)
             or re.search(r"\b(arguments|eval)\b", text(checks[0]))
         ):
-            return False
+            return False, ()
+        called_helpers = {
+            text(fn.child_by_field_name("property"))
+            for n in _walk(checks[0])
+            if n.type == "call_expression"
+            and (fn := n.child_by_field_name("function")) is not None
+            and fn.type == "member_expression"
+            and (obj := fn.child_by_field_name("object")) is not None
+            and obj.type == "this"
+        }
+        helpers_seen: set[str] = set()
+        for m in members:
+            if m in checks:
+                continue
+            block = m.child_by_field_name("body")
+            if text(m.child_by_field_name("name")) == "constructor" and block:
+                if block.named_children or re.search(r"\bcanActivate\b", text(m)):
+                    return False, ()
+                continue
+            h_name = text(m.child_by_field_name("name"))
+            is_private = any(
+                c.type == "accessibility_modifier" and text(c) == "private" for c in m.children
+            )
+            if (
+                m.type != "method_definition"
+                or not is_private
+                or any(c.type in ("static", "get", "set", "*", "override") for c in m.children)
+                or h_name not in called_helpers
+                or h_name in helpers_seen
+                or re.search(r"\b(arguments|eval)\b", text(m))
+            ):
+                return False, ()
+            helpers_seen.add(h_name)
         target = ResolvedTarget("function", None, fp, src, f"{cls}.canActivate")
         ctx = _ResolveContext(self._names, NEST_GUARD_SEMANTICS)
         outs, _ = TypeScriptReader().analyze_function(target, GuardRef(cls, fp), ctx, 0)
-        return outs == ["refused_auth"]
+        return outs == ["refused_auth"], tuple(sorted(helpers_seen))
 
 
 def _express_guard_refs(
