@@ -915,6 +915,111 @@ def _version_list_or_unknown(
     return [None] if vals is None else list(vals)
 
 
+_NESTJS_KNOWN_NON_GUARD_DECORATORS: frozenset[str] = frozenset(
+    {
+        "Controller",
+        "Version",
+        "HttpCode",
+        "Header",
+        "Redirect",
+        "Render",
+        "UseGuards",
+        "UsePipes",
+        "UseInterceptors",
+        "UseFilters",
+        "ApiTags",
+        "ApiOperation",
+        "ApiResponse",
+        "ApiOkResponse",
+        "ApiCreatedResponse",
+        "ApiNoContentResponse",
+        "ApiBadRequestResponse",
+        "ApiUnauthorizedResponse",
+        "ApiForbiddenResponse",
+        "ApiNotFoundResponse",
+        "ApiBearerAuth",
+        "ApiBasicAuth",
+        "ApiOAuth2",
+        "ApiSecurity",
+        "ApiCookieAuth",
+        "ApiHeader",
+        "ApiHeaders",
+        "ApiQuery",
+        "ApiParam",
+        "ApiBody",
+        "ApiConsumes",
+        "ApiProduces",
+        "ApiExcludeEndpoint",
+        "ApiExcludeController",
+        "ApiExtraModels",
+        "SerializeOptions",
+        *_NESTJS_HTTP_DECORATORS,
+    }
+)
+
+
+def _collect_nestjs_passport_guards(root_node: Node, source_bytes: bytes) -> set[str]:
+    """Return local names bound to ``AuthGuard`` imported from ``@nestjs/passport``."""
+    guards: set[str] = set()
+    for child in root_node.children:
+        if child.type != "import_statement":
+            continue
+        src_node = child.child_by_field_name("source")
+        if src_node is None:
+            continue
+        mod = _get_node_text(src_node, source_bytes).strip().strip("'\"")
+        if mod != "@nestjs/passport":
+            continue
+        spec_nodes, _ = _import_specifiers(child, source_bytes)
+        for spec in spec_nodes:
+            if spec.type != "import_specifier":
+                continue
+            orig = spec.child_by_field_name("name")
+            alias = spec.child_by_field_name("alias")
+            orig_name = _get_node_text(orig, source_bytes).strip() if orig else ""
+            if orig_name == "AuthGuard":
+                local = _get_node_text(alias, source_bytes).strip() if alias else orig_name
+                if local:
+                    guards.add(local)
+    return guards
+
+
+def _nestjs_class_has_extends(class_node: Node) -> bool:
+    """Return True when a NestJS controller class extends a base class."""
+    for child in class_node.children:
+        if child.type == "class_heritage":
+            return any(sub.type == "extends_clause" for sub in child.children)
+    return False
+
+
+def _inspect_nestjs_decorators(
+    dec_nodes: list[Node],
+    source_bytes: bytes,
+    passport_guards: set[str],
+) -> tuple[bool, bool, bool]:
+    """Return ``(has_proven_guard, has_unproven_guard, has_unknown_decorator)``."""
+    has_proven = False
+    has_unproven = False
+    has_unknown = False
+    for dec in dec_nodes:
+        name, args = _decorator_name_and_args(dec, source_bytes)
+        if name == "UseGuards":
+            if not args:
+                has_unproven = True
+            for arg in args:
+                target = (
+                    arg.child_by_field_name("function") if arg.type == "call_expression" else None
+                )
+                callee = _get_node_text(target, source_bytes).strip() if target else ""
+                if callee and callee in passport_guards:
+                    has_proven = True
+                else:
+                    has_unproven = True
+        elif name not in _NESTJS_KNOWN_NON_GUARD_DECORATORS:
+            has_unknown = True
+    return has_proven, has_unproven, has_unknown
+
+
 def _extract_nestjs_auth_symbols(dec_nodes: list[Node], source_bytes: bytes) -> list[str]:
     """Extract guard and bearer-auth symbols from ``@UseGuards`` / ``@ApiBearerAuth``."""
     out: list[str] = []
@@ -963,6 +1068,7 @@ def _extract_nestjs_routes(
         return []
     out: list[dict[str, Any]] = []
     const_values = _collect_module_const_strings(root_node, source_bytes)
+    passport_guards = _collect_nestjs_passport_guards(root_node, source_bytes)
     for class_node, class_decs in _collect_nestjs_classes(root_node):
         meta = _extract_nestjs_controller_meta(class_decs, const_values, source_bytes)
         if meta is None:
@@ -971,6 +1077,10 @@ def _extract_nestjs_routes(
         name_node = class_node.child_by_field_name("name")
         class_name = _get_node_text(name_node, source_bytes) if name_node else ""
         class_auth = _extract_nestjs_auth_symbols(class_decs, source_bytes)
+        cls_proven, cls_unproven, cls_unknown = _inspect_nestjs_decorators(
+            class_decs, source_bytes, passport_guards
+        )
+        has_base_class = _nestjs_class_has_extends(class_node)
         body = class_node.child_by_field_name("body")
         if body is None:
             continue
@@ -1016,12 +1126,22 @@ def _extract_nestjs_routes(
                     continue
 
                 method_auth = _extract_nestjs_auth_symbols(method_decs, source_bytes)
+                m_proven, m_unproven, m_unknown = _inspect_nestjs_decorators(
+                    method_decs, source_bytes, passport_guards
+                )
                 auth_symbols = list(dict.fromkeys(class_auth + method_auth))
                 auth_json = json.dumps(auth_symbols)
-                if auth_symbols:
+                if cls_proven or m_proven:
                     auth_status = AUTH_STATUS_PROTECTED
                     auth_status_reason: str | None = None
-                elif bootstrap.has_global_guards:
+                elif (
+                    cls_unproven
+                    or m_unproven
+                    or cls_unknown
+                    or m_unknown
+                    or has_base_class
+                    or bootstrap.has_global_guards
+                ):
                     auth_status = AUTH_STATUS_NOT_DETERMINED
                     auth_status_reason = AUTH_REASON_UNRESOLVED_GUARD
                 else:

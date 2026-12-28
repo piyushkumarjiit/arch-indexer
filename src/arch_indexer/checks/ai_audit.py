@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 from arch_indexer.core.auth_status import (
     AUTH_STATUS_NOT_DETERMINED,
+    AUTH_STATUS_PROTECTED,
     load_allow_anonymous_routes,
     resolve_route_auth_status,
     split_http_methods,
@@ -501,12 +502,20 @@ def _collect_unprotected_mutating_routes(
                 == AUTH_STATUS_NOT_DETERMINED
             ):
                 routes_not_determined += 1
-        protected_count = sum(1 for ep in eps if _parse_auth_symbols(ep.get("auth_symbols_json")))
+        protected_count = sum(
+            1
+            for ep in eps
+            if resolve_route_auth_status(ep, allow_anonymous_routes=allow_anon_routes)
+            == AUTH_STATUS_PROTECTED
+        )
         if protected_count == 0:
             files_skipped_no_login += 1
             continue
         for ep in eps:
-            if _parse_auth_symbols(ep.get("auth_symbols_json")):
+            if (
+                resolve_route_auth_status(ep, allow_anonymous_routes=allow_anon_routes)
+                == AUTH_STATUS_PROTECTED
+            ):
                 continue
             method = _norm_method(ep.get("method"))
             methods = split_http_methods(method)

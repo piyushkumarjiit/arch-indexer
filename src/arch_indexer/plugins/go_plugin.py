@@ -7,7 +7,7 @@ import os
 import re
 import subprocess
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
@@ -19,6 +19,12 @@ from arch_indexer.core.ast_roles import (
     classify_ast_node,
     collect_imported_packages,
     flat_children,
+)
+from arch_indexer.core.auth_status import (
+    AUTH_REASON_FRAMEWORK_NOT_READ,
+    AUTH_REASON_UNRESOLVED_GUARD,
+    AUTH_STATUS_NOT_DETERMINED,
+    AUTH_STATUS_PROTECTED,
 )
 from arch_indexer.core.config import (
     DEFAULT_CHUNK_FILES,
@@ -534,8 +540,68 @@ def _visibility_for_go_name(name: str) -> str:
     return "public" if name and name[:1].isupper() else "package"
 
 
+_PROVEN_GO_AUTH_MIDDLEWARE: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("github.com/gin-gonic/gin", "BasicAuth"),
+        ("github.com/gin-gonic/gin", "BasicAuthForRealm"),
+        ("github.com/go-chi/jwtauth", "Authenticator"),
+        ("github.com/go-chi/jwtauth/v5", "Authenticator"),
+        ("github.com/labstack/echo-jwt/v4", "JWT"),
+        ("github.com/labstack/echo-jwt/v4", "WithConfig"),
+        ("github.com/labstack/echo/v4/middleware", "JWT"),
+        ("github.com/labstack/echo/v4/middleware", "JWTWithConfig"),
+        ("github.com/labstack/echo/v4/middleware", "BasicAuth"),
+        ("github.com/labstack/echo/v4/middleware", "BasicAuthWithConfig"),
+        ("github.com/labstack/echo/v4/middleware", "KeyAuth"),
+        ("github.com/labstack/echo/v4/middleware", "KeyAuthWithConfig"),
+        ("github.com/gofiber/fiber/v2/middleware/basicauth", "New"),
+        ("github.com/gofiber/fiber/v3/middleware/basicauth", "New"),
+        ("github.com/gofiber/fiber/v2/middleware/keyauth", "New"),
+        ("github.com/gofiber/fiber/v3/middleware/keyauth", "New"),
+        ("github.com/gofiber/contrib/jwt", "New"),
+        ("github.com/pocketbase/pocketbase/apis", "RequireAuth"),
+        ("github.com/pocketbase/pocketbase/apis", "RequireSuperuserAuth"),
+        ("github.com/pocketbase/pocketbase/apis", "RequireAdminAuth"),
+    }
+)
+
+
 def _is_auth_middleware(name: str) -> bool:
     return bool(name and _AUTH_MIDDLEWARE_RE.search(name))
+
+
+def _is_proven_go_middleware(name: str, raw_imports: Mapping[str, str] | None) -> bool:
+    if not name or not raw_imports or "." not in name:
+        return False
+    pkg_alias, func_name = name.split(".", 1)
+    import_path = raw_imports.get(pkg_alias, "")
+    return bool(import_path and (import_path, func_name) in _PROVEN_GO_AUTH_MIDDLEWARE)
+
+
+def _proven_middleware_names(
+    nodes: list[Node], source_bytes: bytes, raw_imports: Mapping[str, str] | None
+) -> list[str]:
+    if not raw_imports:
+        return []
+    proven: list[str] = []
+    for node in nodes:
+        txt = re.sub(r"\s+", "", _get_node_text(node, source_bytes))
+        if node.type == "call_expression":
+            fn = node.child_by_field_name("function")
+            txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes)) if fn else txt
+        if txt and _is_proven_go_middleware(txt, raw_imports) and txt not in proven:
+            proven.append(txt)
+    return proven
+
+
+def _go_auth_status_and_reason(
+    auth_syms: list[str], proven_syms: list[str]
+) -> tuple[str, str | None]:
+    if proven_syms:
+        return AUTH_STATUS_PROTECTED, None
+    if auth_syms:
+        return AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_UNRESOLVED_GUARD
+    return AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_FRAMEWORK_NOT_READ
 
 
 def _middleware_names(nodes: list[Node], source_bytes: bytes) -> list[str]:
@@ -561,6 +627,7 @@ class _RouteTmplEntry(NamedTuple):
     cond: tuple[int, bool] | None
     auth_mw: tuple[str, ...]
     variadic_param: int | None
+    proven_mw: tuple[str, ...] = ()
 
 
 class _RouteHelper(NamedTuple):
@@ -2321,12 +2388,17 @@ class GoPlugin(LanguagePlugin):
                 and not (r_fw == "pocketbase" and mn in ("BindFunc", "Bind"))
             ):
                 return None
-            pfxs, mws = base
+            pfxs, mws, pmws = base
             ca = _arg_nodes(n.child_by_field_name("arguments"))
             if mn == "Group":
                 pfxs = (*pfxs, sub) if (ca and (sub := ev(ca[0], lv))) else pfxs
                 ca = ca[1:]
-            return pfxs, mws + tuple(m for m in _middleware_names(ca, src) if m not in mws)
+            return (
+                pfxs,
+                mws + tuple(m for m in _middleware_names(ca, src) if m not in mws),
+                pmws
+                + tuple(m for m in _proven_middleware_names(ca, src, raw_imp) if m not in pmws),
+            )
 
         pending: list[
             tuple[
@@ -2337,7 +2409,7 @@ class GoPlugin(LanguagePlugin):
                 tuple[int, bool] | None,
                 int | None,
             ]
-        ] = [(body, {r_name: ((), ())}, {}, dict(op), None, None)]
+        ] = [(body, {r_name: ((), (), ())}, {}, dict(op), None, None)]
         while pending:
             node, ar, lv, ha, cond, vp = pending.pop()
             if node.type in _GO_SCOPE_NODES:
@@ -2386,10 +2458,14 @@ class GoPlugin(LanguagePlugin):
                 if (
                     mn == "Use" or (r_fw == "pocketbase" and mn in ("BindFunc", "Bind"))
                 ) and recv in ar:
-                    pfxs, mws = ar[recv]
+                    pfxs, mws, pmws = ar[recv]
                     ar[recv] = (
                         pfxs,
                         mws + tuple(m for m in _middleware_names(ca, src) if m not in mws),
+                        pmws
+                        + tuple(
+                            m for m in _proven_middleware_names(ca, src, raw_imp) if m not in pmws
+                        ),
                     )
                 op_ch = rchain(fn.child_by_field_name("operand"), ar, lv) if recv else None
                 if (
@@ -2398,14 +2474,14 @@ class GoPlugin(LanguagePlugin):
                     and op_ch is not None
                     and ca[-1].type == "func_literal"
                 ):
-                    bpfxs, bmws = op_ch
+                    bpfxs, bmws, bpmws = op_ch
                     spfx = ev(ca[0], lv) if mn == "Route" and len(ca) >= 2 else None
                     sar = dict(ar)
                     sp = ca[-1].child_by_field_name("parameters")
                     for pd in sp.named_children if sp else ():
                         for s in pd.named_children:
                             if s.type == "identifier" and (sn := _get_node_text(s, src).strip()):
-                                sar[sn] = ((*bpfxs, spfx) if spfx else bpfxs, bmws)
+                                sar[sn] = ((*bpfxs, spfx) if spfx else bpfxs, bmws, bpmws)
                     if lb := ca[-1].child_by_field_name("body"):
                         pending.append((lb, sar, lv, ha, cond, vp))
                     continue
@@ -2415,7 +2491,7 @@ class GoPlugin(LanguagePlugin):
                     and sh.router_param < len(ca)
                     and (rch := rchain(ca[sh.router_param], ar, lv))
                 ):
-                    cpfxs, cmws = rch
+                    cpfxs, cmws, cpmws = rch
                     start = len(entries)
                     for se in sh.entries:
                         nc = cond
@@ -2458,12 +2534,13 @@ class GoPlugin(LanguagePlugin):
                                 nc,
                                 cmws + tuple(m for m in se.auth_mw if m not in cmws),
                                 vp if has_vp else None,
+                                cpmws + tuple(m for m in se.proven_mw if m not in cpmws),
                             )
                         )
                     commit(start, node)
                     continue
                 if op_ch is not None and ca:
-                    bpfxs, bmws = op_ch
+                    bpfxs, bmws, bpmws = op_ch
                     kind = (
                         "net_http"
                         if mn in ("HandleFunc", "Handle") and r_fw in ("net_http", "chi")
@@ -2496,6 +2573,12 @@ class GoPlugin(LanguagePlugin):
                                 bmws
                                 + tuple(m for m in _middleware_names(rc.mw, src) if m not in bmws),
                                 vp,
+                                bpmws
+                                + tuple(
+                                    m
+                                    for m in _proven_middleware_names(rc.mw, src, raw_imp)
+                                    if m not in bpmws
+                                ),
                             )
                         )
                         commit(len(entries) - 1, node)
@@ -3149,6 +3232,10 @@ class GoPlugin(LanguagePlugin):
                     h_fq = enclosing_fq
                     h_name = enclosing_fq.rsplit(".", 1)[-1] if enclosing_fq else "handler"
                 auth_syms = list(base_auth) + [m for m in e.auth_mw if m not in base_auth]
+                proven_syms = [
+                    m for m in base_auth if _is_proven_go_middleware(m, raw_imports_by_local)
+                ] + [m for m in e.proven_mw]
+                ep_auth_status, ep_auth_reason = _go_auth_status_and_reason(auth_syms, proven_syms)
                 methods = e.method.split(",") if e.split_methods else [e.method]
                 for subs in subs_list:
                     for base_pfx in base_prefixes:
@@ -3167,6 +3254,8 @@ class GoPlugin(LanguagePlugin):
                                 "col": col,
                                 "symbol_fqname": h_fq,
                                 "auth_symbols_json": json.dumps(auth_syms),
+                                "auth_status": ep_auth_status,
+                                "auth_status_reason": ep_auth_reason,
                                 "confidence": "exact",
                             }
                             add_ep(ep)
@@ -3648,6 +3737,8 @@ class GoPlugin(LanguagePlugin):
         for m_item in _middleware_names(extra_mw_nodes, source_bytes):
             if m_item not in auth_syms:
                 auth_syms.append(m_item)
+        proven_syms = [m for m in auth_syms if _is_proven_go_middleware(m, raw_imports_by_local)]
+        ep_auth_status, ep_auth_reason = _go_auth_status_and_reason(auth_syms, proven_syms)
 
         for pfx, method in (
             (p, m)
@@ -3666,6 +3757,8 @@ class GoPlugin(LanguagePlugin):
                     "col": col,
                     "symbol_fqname": h_fq,
                     "auth_symbols_json": json.dumps(auth_syms),
+                    "auth_status": ep_auth_status,
+                    "auth_status_reason": ep_auth_reason,
                     "confidence": "exact",
                 }
             )

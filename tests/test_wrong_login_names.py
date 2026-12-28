@@ -1,0 +1,354 @@
+"""Tests that Go and NestJS never judge login by name and readers trust auth_status."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from arch_indexer.arch_map import build_arch_map
+from arch_indexer.bench.score import _check_neg_controls, _score_login
+from arch_indexer.checks.ai_audit import run_ai_audit
+from arch_indexer.core.auth_status import (
+    AUTH_STATUS_NOT_DETERMINED,
+    AUTH_STATUS_PROTECTED,
+    AUTH_STATUS_PUBLIC,
+    resolve_route_auth_status,
+)
+from arch_indexer.core.store import IndexStore
+from arch_indexer.export_openapi import build_openapi_spec
+from arch_indexer.graph import build_graph
+from arch_indexer.indexer import run_index
+from arch_indexer.inventory import build_inventory, format_inventory_text
+from arch_indexer.query import query_entrypoints
+
+
+def _index_repo(repo: Path, cache_dir: Path) -> tuple[IndexStore, dict[str, Any]]:
+    run_index(repo, cache_dir=cache_dir, offline=True)
+    store = IndexStore.from_repo(repo, cache_dir_override=cache_dir)
+    graph = build_graph(store, repo)
+    return store, graph
+
+
+def test_go_session_loader_and_verifier_without_authenticator(tmp_path: Path) -> None:
+    """Go middleware names and token parsers without refusal must be not_determined."""
+    repo = tmp_path / "go_auth"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/goauth\ngo 1.21\n", encoding="utf-8")
+    (repo / "main.go").write_text(
+        "package main\n"
+        "import (\n"
+        '    "net/http"\n'
+        '    "github.com/go-chi/chi/v5"\n'
+        '    "github.com/go-chi/jwtauth/v5"\n'
+        ")\n"
+        "func SessionLoader(next http.Handler) http.Handler {\n"
+        "    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n"
+        "        next.ServeHTTP(w, r)\n"
+        "    })\n"
+        "}\n"
+        "func listPublic(w http.ResponseWriter, r *http.Request) {}\n"
+        "func listVerifiedOnly(w http.ResponseWriter, r *http.Request) {}\n"
+        "func listProtected(w http.ResponseWriter, r *http.Request) {}\n"
+        "func main() {\n"
+        '    tokenAuth := jwtauth.New("HS256", []byte("secret"), nil)\n'
+        "    r := chi.NewRouter()\n"
+        "    r.Group(func(r chi.Router) {\n"
+        "        r.Use(SessionLoader)\n"
+        '        r.Get("/session-open", listPublic)\n'
+        "    })\n"
+        "    r.Group(func(r chi.Router) {\n"
+        "        r.Use(jwtauth.Verifier(tokenAuth))\n"
+        '        r.Get("/verifier-only", listVerifiedOnly)\n'
+        "    })\n"
+        "    r.Group(func(r chi.Router) {\n"
+        "        r.Use(jwtauth.Verifier(tokenAuth))\n"
+        "        r.Use(jwtauth.Authenticator(tokenAuth))\n"
+        '        r.Get("/jwt-protected", listProtected)\n'
+        "    })\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    store, graph = _index_repo(repo, tmp_path / "cache")
+    try:
+        eps, _ = query_entrypoints(store.conn, kind="http")
+        raw_rows = {
+            r["route_or_trigger"]: dict(r)
+            for r in store.conn.execute(
+                "SELECT route_or_trigger, auth_status, auth_status_reason "
+                "FROM entrypoints WHERE kind = 'http'"
+            ).fetchall()
+        }
+    finally:
+        store.close()
+
+    by_route = {ep["route_or_trigger"]: ep for ep in eps}
+    assert by_route["/session-open"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert by_route["/verifier-only"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert by_route["/jwt-protected"]["login_status"] == AUTH_STATUS_PROTECTED
+
+    assert raw_rows["/session-open"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert raw_rows["/session-open"]["auth_status_reason"]
+    assert raw_rows["/verifier-only"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert raw_rows["/verifier-only"]["auth_status_reason"]
+    assert raw_rows["/jwt-protected"]["auth_status"] == AUTH_STATUS_PROTECTED
+
+
+def test_go_gin_basic_auth_twin_vs_unproven_name(tmp_path: Path) -> None:
+    """Gin BasicAuth (exact import path) stays protected; custom AuthRequired is not_determined."""
+    repo = tmp_path / "gin_auth"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/ginauth\ngo 1.21\n", encoding="utf-8")
+    (repo / "main.go").write_text(
+        "package main\n"
+        'import "github.com/gin-gonic/gin"\n'
+        "func AuthRequired() gin.HandlerFunc { return func(c *gin.Context) { c.Next() } }\n"
+        "func openHandler(c *gin.Context) {}\n"
+        "func adminHandler(c *gin.Context) {}\n"
+        "func main() {\n"
+        "    r := gin.Default()\n"
+        '    r.GET("/open-twin", AuthRequired(), openHandler)\n'
+        '    r.GET("/basic-protected", gin.BasicAuth(gin.Accounts{"u": "p"}), adminHandler)\n'
+        "}\n",
+        encoding="utf-8",
+    )
+
+    store, _ = _index_repo(repo, tmp_path / "cache")
+    try:
+        eps, _ = query_entrypoints(store.conn, kind="http")
+    finally:
+        store.close()
+
+    by_route = {ep["route_or_trigger"]: ep for ep in eps}
+    assert by_route["/open-twin"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert by_route["/basic-protected"]["login_status"] == AUTH_STATUS_PROTECTED
+
+
+def test_nestjs_throttler_swagger_custom_decorator_base_class_and_global_guard(
+    tmp_path: Path,
+) -> None:
+    """NestJS must not treat ThrottlerGuard/ApiBearerAuth as login or unknown shapes as public."""
+    repo = tmp_path / "nest_auth"
+    (repo / "src").mkdir(parents=True)
+    (repo / "package.json").write_text(
+        json.dumps({"name": "nest-auth", "dependencies": {"@nestjs/core": "^10.0.0"}}),
+        encoding="utf-8",
+    )
+    (repo / "src" / "app.module.ts").write_text(
+        "import { Module } from '@nestjs/common';\n@Module({})\nexport class AppModule {}\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "cats.controller.ts").write_text(
+        "import { Controller, Get, UseGuards } from '@nestjs/common';\n"
+        "import { AuthGuard } from '@nestjs/passport';\n"
+        "import { ApiBearerAuth } from '@nestjs/swagger';\n"
+        "import { ThrottlerGuard } from '@nestjs/throttler';\n"
+        "\n"
+        "@Controller('cats')\n"
+        "export class CatsController {\n"
+        "  @Get('throttled')\n"
+        "  @UseGuards(ThrottlerGuard)\n"
+        "  throttled() {}\n"
+        "\n"
+        "  @Get('swagger-only')\n"
+        "  @ApiBearerAuth()\n"
+        "  swaggerOnly() {}\n"
+        "\n"
+        "  @Get('custom-dec')\n"
+        "  @Auth('admin')\n"
+        "  customDec() {}\n"
+        "\n"
+        "  @Get('passport-protected')\n"
+        "  @ApiBearerAuth()\n"
+        "  @UseGuards(AuthGuard('jwt'))\n"
+        "  passportProtected() {}\n"
+        "\n"
+        "  @Get('public-plain')\n"
+        "  publicPlain() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "base.controller.ts").write_text(
+        "import { Controller, Get, UseGuards } from '@nestjs/common';\n"
+        "import { AuthGuard } from '@nestjs/passport';\n"
+        "\n"
+        "@UseGuards(AuthGuard('jwt'))\n"
+        "export class BaseController {}\n"
+        "\n"
+        "@Controller('dogs')\n"
+        "export class DogsController extends BaseController {\n"
+        "  @Get('inherited')\n"
+        "  inherited() {}\n"
+        "\n"
+        "  @Get('explicit-protected')\n"
+        "  @UseGuards(AuthGuard('jwt'))\n"
+        "  explicitProtected() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    store, _ = _index_repo(repo, tmp_path / "cache")
+    try:
+        eps, _ = query_entrypoints(store.conn, kind="http")
+    finally:
+        store.close()
+
+    by_route = {ep["route_or_trigger"]: ep for ep in eps}
+    assert by_route["/cats/throttled"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert by_route["/cats/swagger-only"]["login_status"] == AUTH_STATUS_PUBLIC
+    assert by_route["/cats/custom-dec"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert by_route["/cats/passport-protected"]["login_status"] == AUTH_STATUS_PROTECTED
+    assert by_route["/cats/public-plain"]["login_status"] == AUTH_STATUS_PUBLIC
+    assert by_route["/dogs/inherited"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert by_route["/dogs/explicit-protected"]["login_status"] == AUTH_STATUS_PROTECTED
+
+
+def test_nestjs_global_guard_twins(tmp_path: Path) -> None:
+    """Global guard makes unguarded routes not_determined, while explicit Passport is protected."""
+    repo = tmp_path / "nest_global"
+    (repo / "src").mkdir(parents=True)
+    (repo / "package.json").write_text(
+        json.dumps({"name": "nest-global", "dependencies": {"@nestjs/core": "^10.0.0"}}),
+        encoding="utf-8",
+    )
+    (repo / "src" / "main.ts").write_text(
+        "import { NestFactory } from '@nestjs/core';\n"
+        "import { AppModule } from './app.module';\n"
+        "async function bootstrap() {\n"
+        "  const app = await NestFactory.create(AppModule);\n"
+        "  app.useGlobalGuards(new MyGlobalGuard());\n"
+        "}\n"
+        "bootstrap();\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "items.controller.ts").write_text(
+        "import { Controller, Get, UseGuards } from '@nestjs/common';\n"
+        "import { AuthGuard } from '@nestjs/passport';\n"
+        "\n"
+        "@Controller('items')\n"
+        "export class ItemsController {\n"
+        "  @Get('open-or-global')\n"
+        "  list() {}\n"
+        "\n"
+        "  @Get('explicit-protected')\n"
+        "  @UseGuards(AuthGuard('jwt'))\n"
+        "  secret() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    store, _ = _index_repo(repo, tmp_path / "cache")
+    try:
+        eps, _ = query_entrypoints(store.conn, kind="http")
+    finally:
+        store.close()
+
+    by_route = {ep["route_or_trigger"]: ep for ep in eps}
+    assert by_route["/items/open-or-global"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert by_route["/items/explicit-protected"]["login_status"] == AUTH_STATUS_PROTECTED
+
+
+def test_resolve_route_auth_status_and_readers_trust_explicit_status(tmp_path: Path) -> None:
+    """Explicit auth_status=not_determined must override non-empty auth_symbols_json."""
+    row = {
+        "auth_status": AUTH_STATUS_NOT_DETERMINED,
+        "auth_symbols_json": '["ThrottlerGuard"]',
+        "file_path": "src/app.controller.ts",
+        "method": "POST",
+        "route_or_trigger": "/items",
+    }
+    assert resolve_route_auth_status(row) == AUTH_STATUS_NOT_DETERMINED
+
+    # Scorer _score_login must use resolved status and separate public vs not_determined.
+    key_routes = [
+        {"method": "GET", "path": "/a", "auth_level": "required"},
+        {"method": "GET", "path": "/b", "auth_level": "required"},
+        {"method": "GET", "path": "/c", "auth_level": "none"},
+    ]
+    emitted_routes = [
+        {
+            "method": "GET",
+            "route_or_trigger": "/a",
+            "auth_status": AUTH_STATUS_NOT_DETERMINED,
+            "auth_symbols_json": '["SessionLoader"]',
+        },
+        {
+            "method": "GET",
+            "route_or_trigger": "/b",
+            "auth_status": AUTH_STATUS_PUBLIC,
+            "auth_symbols_json": "[]",
+        },
+        {
+            "method": "GET",
+            "route_or_trigger": "/c",
+            "auth_status": AUTH_STATUS_NOT_DETERMINED,
+            "auth_symbols_json": '["ThrottlerGuard"]',
+        },
+    ]
+    pr, details = _score_login(key_routes, emitted_routes)
+    assert pr["tp"] == 0
+    assert pr["fp"] == 0
+    assert pr["fn"] == 2
+    assert details["missed_shown_public"] == 1
+    assert details["missed_not_determined"] == 1
+    assert details["public_shown_protected"] == 0
+
+    # Negative-control check must not treat ThrottlerGuard with not_determined as protected.
+    neg = _check_neg_controls(
+        [{"id": "nc1", "kind": "not_unprotected_route", "method": "POST", "path": "/c"}],
+        audit=None,
+        emitted_routes=[
+            {
+                "method": "POST",
+                "route_or_trigger": "/c",
+                "file_path": "src/c.ts",
+                "auth_status": AUTH_STATUS_NOT_DETERMINED,
+                "auth_symbols_json": '["ThrottlerGuard"]',
+            }
+        ],
+    )
+    assert neg["not_tested_reasons"]["shown_protected"] == 0
+
+    # Downstream readers (inventory, arch_map, openapi, ai_audit) on indexed NestJS throttler route.
+    repo = tmp_path / "readers"
+    (repo / "src").mkdir(parents=True)
+    (repo / "package.json").write_text(
+        json.dumps({"name": "readers", "dependencies": {"@nestjs/core": "^10.0.0"}}),
+        encoding="utf-8",
+    )
+    (repo / "src" / "items.controller.ts").write_text(
+        "import { Controller, Get, Post, UseGuards } from '@nestjs/common';\n"
+        "import { AuthGuard } from '@nestjs/passport';\n"
+        "import { ThrottlerGuard } from '@nestjs/throttler';\n"
+        "@Controller('items')\n"
+        "export class ItemsController {\n"
+        "  @Post()\n"
+        "  @UseGuards(ThrottlerGuard)\n"
+        "  create() {}\n"
+        "  @Get('secret')\n"
+        "  @UseGuards(AuthGuard('jwt'))\n"
+        "  secret() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    store, graph = _index_repo(repo, tmp_path / "cache")
+    try:
+        inv = build_inventory(store.conn, graph)
+        inv_text = format_inventory_text(inv)
+        spec = build_openapi_spec(store.conn, graph)
+        amap = build_arch_map(store.conn, repo_root=repo)
+        audit = run_ai_audit(graph, repo, cache_dir=tmp_path / "cache")
+    finally:
+        store.close()
+
+    by_inv = {item["route_or_trigger"]: item for item in inv["items"]}
+    assert by_inv["/items"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert by_inv["/items"]["authenticated"] is False
+    assert "auth=[not_determined]" in inv_text
+    assert "[auth:ThrottlerGuard]" not in amap["map_text"]
+    assert "[not_determined]" in amap["map_text"]
+    op = spec["paths"]["/items"]["post"]
+    assert op.get("x-arch-login-status") == AUTH_STATUS_NOT_DETERMINED
+    assert "security" not in op
+    assert len(audit["unprotected_mutating_routes"]) == 1

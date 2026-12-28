@@ -31,8 +31,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from arch_indexer.checks.ai_audit import _MUTATING_METHODS, _parse_auth_symbols
-from arch_indexer.core.auth_status import split_http_methods
+from arch_indexer.checks.ai_audit import _MUTATING_METHODS
+from arch_indexer.core.auth_status import (
+    AUTH_STATUS_NOT_DETERMINED,
+    AUTH_STATUS_PROTECTED,
+    combine_auth_statuses,
+    resolve_route_auth_status,
+    split_http_methods,
+)
 from arch_indexer.core.bundle import build_flows
 from arch_indexer.core.entrypoints import list_entrypoints
 
@@ -710,7 +716,9 @@ def _score_login(
 
     tp = fp = fn = 0
     required_count = public_count = optional_count = conditional_count = 0
-    missed_shown_public = missed_route_not_found = public_shown_protected = 0
+    missed_shown_public = missed_not_determined = missed_route_not_found = (
+        public_shown_protected
+    ) = 0
 
     for kr in deduped:
         level = _resolve_auth_level(kr)
@@ -718,9 +726,8 @@ def _score_login(
             continue
         matching = [er for er in emitted if _method_path_matches(kr, er, exact=False)]
         route_found = len(matching) > 0
-        shown_protected = any(
-            bool(_parse_auth_symbols(er.get("auth_symbols_json"))) for er in matching
-        )
+        statuses = [resolve_route_auth_status(er) for er in matching]
+        shown_protected = AUTH_STATUS_PROTECTED in statuses
 
         if level == "required":
             required_count += 1
@@ -728,10 +735,12 @@ def _score_login(
                 tp += 1
             else:
                 fn += 1
-                if route_found:
-                    missed_shown_public += 1
-                else:
+                if not route_found:
                     missed_route_not_found += 1
+                elif combine_auth_statuses(statuses) == AUTH_STATUS_NOT_DETERMINED:
+                    missed_not_determined += 1
+                else:
+                    missed_shown_public += 1
         elif level == "none":
             public_count += 1
             if shown_protected:
@@ -751,6 +760,7 @@ def _score_login(
             "conditional": conditional_count,
         },
         "missed_shown_public": missed_shown_public,
+        "missed_not_determined": missed_not_determined,
         "missed_route_not_found": missed_route_not_found,
         "public_shown_protected": public_shown_protected,
     }
@@ -797,7 +807,7 @@ def _check_neg_controls(
         {
             fp
             for er in norm_eroutes
-            if _parse_auth_symbols(er.get("auth_symbols_json"))
+            if resolve_route_auth_status(er) == AUTH_STATUS_PROTECTED
             and (fp := _norm_file(er.get("file_path") or er.get("file")))
         }
         if norm_eroutes is not None
@@ -845,7 +855,7 @@ def _check_neg_controls(
                 reason = "route_not_found"
             elif not mutating:
                 reason = "non_mutating"
-            elif any(_parse_auth_symbols(er.get("auth_symbols_json")) for er in mutating):
+            elif any(resolve_route_auth_status(er) == AUTH_STATUS_PROTECTED for er in mutating):
                 reason = "shown_protected"
             elif not any(
                 (fp := _norm_file(er.get("file_path") or er.get("file"))) and fp in files_with_login
@@ -1218,6 +1228,7 @@ def compute_totals(results: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     login_labels = {"total": 0, "out_of_scope": 0, "duplicates": 0, "in_scope": 0}
     login_counts = {"required": 0, "public": 0, "optional": 0, "conditional": 0}
     login_missed_public = 0
+    login_missed_not_determined = 0
     login_missed_not_found = 0
     login_public_protected = 0
     for repo in results.values():
@@ -1232,6 +1243,7 @@ def compute_totals(results: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
                 for k in login_counts:
                     login_counts[k] += int(cnt.get(k) or 0)
             login_missed_public += int(ld.get("missed_shown_public") or 0)
+            login_missed_not_determined += int(ld.get("missed_not_determined") or 0)
             login_missed_not_found += int(ld.get("missed_route_not_found") or 0)
             login_public_protected += int(ld.get("public_shown_protected") or 0)
         ha = repo.get("handler_accuracy")
@@ -1277,6 +1289,7 @@ def compute_totals(results: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
             "labels": login_labels,
             "counts": login_counts,
             "missed_shown_public": login_missed_public,
+            "missed_not_determined": login_missed_not_determined,
             "missed_route_not_found": login_missed_not_found,
             "public_shown_protected": login_public_protected,
         },
@@ -1305,13 +1318,15 @@ def format_login_summary(payload: Mapping[str, Any]) -> str:
         opt = int(cnt.get("optional") or 0)
         cond = int(cnt.get("conditional") or 0)
         msp = int(ld.get("missed_shown_public") or 0)
+        mnd = int(ld.get("missed_not_determined") or 0)
         mnf = int(ld.get("missed_route_not_found") or 0)
         psp = int(ld.get("public_shown_protected") or 0)
         lines.append(
             f"  {slug}: login {tp}/{req} "
             f"(labels={int(lbl.get('total') or 0)}, oos={int(lbl.get('out_of_scope') or 0)}, "
             f"dup={int(lbl.get('duplicates') or 0)}, in_scope={int(lbl.get('in_scope') or 0)}; "
-            f"missed_shown_public={msp}, missed_route_not_found={mnf}, "
+            f"missed_shown_public={msp}, missed_not_determined={mnd}, "
+            f"missed_route_not_found={mnf}, "
             f"public_shown_protected={psp}/{pub}, optional={opt}, conditional={cond})"
         )
     totals_login = (payload.get("totals") or {}).get("login")
@@ -1325,13 +1340,15 @@ def format_login_summary(payload: Mapping[str, Any]) -> str:
         opt = int(cnt.get("optional") or 0)
         cond = int(cnt.get("conditional") or 0)
         msp = int(totals_login.get("missed_shown_public") or 0)
+        mnd = int(totals_login.get("missed_not_determined") or 0)
         mnf = int(totals_login.get("missed_route_not_found") or 0)
         psp = int(totals_login.get("public_shown_protected") or 0)
         lines.append(
             f"  TOTAL: login {tp}/{req} "
             f"(labels={int(lbl.get('total') or 0)}, oos={int(lbl.get('out_of_scope') or 0)}, "
             f"dup={int(lbl.get('duplicates') or 0)}, in_scope={int(lbl.get('in_scope') or 0)}; "
-            f"missed_shown_public={msp}, missed_route_not_found={mnf}, "
+            f"missed_shown_public={msp}, missed_not_determined={mnd}, "
+            f"missed_route_not_found={mnf}, "
             f"public_shown_protected={psp}/{pub}, optional={opt}, conditional={cond})"
         )
     if not lines:

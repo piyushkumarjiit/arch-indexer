@@ -13,6 +13,7 @@ from typing import Any
 import yaml
 
 from arch_indexer.checks.ai_audit import _is_infra_path
+from arch_indexer.core.auth_status import AUTH_STATUS_PROTECTED, AUTH_STATUS_PUBLIC
 from arch_indexer.inventory import build_inventory
 
 _STANDARD_HTTP_METHODS = frozenset(
@@ -193,11 +194,11 @@ def _build_operation(
 
     auth_symbols = [str(s) for s in (item.get("auth_symbols") or ()) if s]
     login_status = item.get("login_status")
-    if auth_symbols:
+    if login_status == AUTH_STATUS_PROTECTED and auth_symbols:
         slugs = sorted({symbol_to_slug[s] for s in auth_symbols if s in symbol_to_slug})
         if slugs:
             op["security"] = [{slug: []} for slug in slugs]
-    elif login_status == "public":
+    elif login_status == AUTH_STATUS_PUBLIC:
         op["security"] = []
 
     op["responses"] = {"200": {"description": "Discovered response"}}
@@ -260,6 +261,7 @@ def build_openapi_spec(
         {
             str(sym)
             for item in filtered_items
+            if item.get("login_status") == AUTH_STATUS_PROTECTED
             for sym in (item.get("auth_symbols") or ())
             if isinstance(sym, str) and sym.strip()
         }

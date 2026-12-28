@@ -1,0 +1,3 @@
+type: fixed
+
+Go and NestJS route login detection no longer infers protection from middleware or decorator names alone. Unproven Go middlewares and NestJS `@UseGuards(ThrottlerGuard)`, `@ApiBearerAuth()`, unknown decorators, base-class controllers, and global guards now resolve to `not_determined` (or `public` for Swagger-only `@ApiBearerAuth()`), `resolve_route_auth_status` and all readers (`query`, `ai_audit`, `inventory`, `arch_map`, `export_openapi`, `bench/score`) trust explicit `auth_status` over `auth_symbols_json`, and `bench/score` separates `missed_shown_public` from `missed_not_determined`.
