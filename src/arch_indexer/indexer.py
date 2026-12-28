@@ -675,6 +675,43 @@ def _django_rest_route_files(db_path: Path, changed: list[Path]) -> set[str]:
     return routes | _query_impacted_files(db_path, owners, set(), http_route_config_changed=False)
 
 
+def _load_entrypoint_sources(store: IndexStore) -> dict[str, list[str]]:
+    """Load ``source_file -> [target_file, ...]`` map from ``meta``."""
+    raw = store.get_meta("entrypoint_sources")
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        str(src): [str(t) for t in targets]
+        for src, targets in data.items()
+        if isinstance(targets, list)
+    }
+
+
+def _query_entrypoint_source_deps(db_path: Path, target_files: set[str]) -> set[str]:
+    """Return files linked by cross-file entrypoint emission to ``target_files``."""
+    if not target_files:
+        return set()
+    with IndexStore(db_path, read_only=True) as store:
+        ep_sources = _load_entrypoint_sources(store)
+    if not ep_sources:
+        return set()
+    reverse: dict[str, set[str]] = {}
+    for src, targets in ep_sources.items():
+        for tgt in targets:
+            reverse.setdefault(tgt, set()).add(src)
+    related: set[str] = set()
+    for f in target_files:
+        related.update(reverse.get(f, ()))
+        related.update(ep_sources.get(f, ()))
+    return related
+
+
 def _promote_impacted_dependents(
     db_path: Path,
     plans: list[_UnitPlan],
@@ -739,6 +776,13 @@ def _promote_impacted_dependents(
             if rel in reindexed_paths
         ],
     )
+    while True:
+        extra_sources = _query_entrypoint_source_deps(db_path, reindexed_paths | impacted) - (
+            reindexed_paths | impacted
+        )
+        if not extra_sources:
+            break
+        impacted |= extra_sources
     impacted -= reindexed_paths
     if not impacted:
         return
@@ -1563,6 +1607,16 @@ def run_index(
                 store.purge_files(deleted_file_paths)
 
         store.set_meta("include_tests", "true" if include_tests else "false")
+        ep_sources: dict[str, set[str]] = (
+            {} if needs_clear else {k: set(v) for k, v in _load_entrypoint_sources(store).items()}
+        )
+        if not needs_clear and deleted_file_paths:
+            gone_files = set(deleted_file_paths)
+            for src in list(ep_sources):
+                if src in gone_files:
+                    del ep_sources[src]
+                else:
+                    ep_sources[src] -= gone_files
         purge_sec = max(0.0, time.perf_counter() - t_purge)
         upsert_sec = 0.0
         tier2_only_units = 0
@@ -1587,6 +1641,8 @@ def run_index(
                     else:
                         store.purge_files(py_purge, exclude_tables=("infra_artifacts",))
                 purge_sec += max(0.0, time.perf_counter() - t_p)
+                for purged_rel in plan.changed_rel_paths:
+                    ep_sources.pop(purged_rel, None)
 
             t_u = time.perf_counter()
             if plan.action == "partial_tier2":
@@ -1610,6 +1666,10 @@ def run_index(
                             facts=res.facts,
                             symbol_relations=res.symbol_relations,
                         )
+                        for ep in res.entrypoints:
+                            src = ep.get("source_file")
+                            if src and src != ep.get("file_path"):
+                                ep_sources.setdefault(str(src), set()).add(str(ep["file_path"]))
                 store.insert_unit_record(
                     unit_id=plan.unit.unit_id,
                     language=plan.plugin.name,
@@ -1666,6 +1726,10 @@ def run_index(
                         facts=res.facts,
                         symbol_relations=res.symbol_relations,
                     )
+                    for ep in res.entrypoints:
+                        src = ep.get("source_file")
+                        if src and src != ep.get("file_path"):
+                            ep_sources.setdefault(str(src), set()).add(str(ep["file_path"]))
                     unit_tier = (
                         IndexingTier.TIER2.value if _all_files_fell_back(res) else res.tier.value
                     )
@@ -1685,6 +1749,10 @@ def run_index(
             plan.file_records = []
             plan.symbol_records = []
 
+        store.set_meta(
+            "entrypoint_sources",
+            json.dumps({k: sorted(v) for k, v in sorted(ep_sources.items()) if v}),
+        )
         if tier2_only_units:
             sys.stderr.write(
                 f"Note: --tier2-only skipped Tier 1 for {tier2_only_units} unit(s) "
