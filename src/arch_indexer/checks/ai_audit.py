@@ -15,8 +15,11 @@ from pathlib import Path
 from typing import Any, Literal
 
 from arch_indexer.core.auth_status import (
+    AUTH_REASON_UNRESOLVED_GUARD,
     AUTH_STATUS_NOT_DETERMINED,
+    AUTH_STATUS_PROTECTED,
     load_allow_anonymous_routes,
+    parse_auth_symbols,
     resolve_route_auth_status,
     split_http_methods,
 )
@@ -32,6 +35,9 @@ _INFRA_PREFIXES = ("/actuator/", "/swagger", "/openapi")
 _INFRA_HEALTH_SEGMENTS = frozenset({"health", "healthz", "livez", "readyz", "ping"})
 _EXTERNAL_ORIGIN_PREFIXES = ("http://", "https://", "ws://", "wss://", "//")
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_LOGIN_NAME_RE = re.compile(
+    r"auth|jwt|oidc|rbac|acl|role|perm|require|verify|token|session|policy|login", re.IGNORECASE
+)
 _PUBLIC_AUTH_INFRA_SEGMENTS = frozenset(
     {
         "login",
@@ -476,11 +482,24 @@ def _load_allow_anonymous_routes(conn: sqlite3.Connection | None) -> set[tuple[s
     return load_allow_anonymous_routes(conn)
 
 
+def _has_unproven_login_guard(ep: Mapping[str, Any]) -> bool:
+    """Whether a guard is named like a login check but could not be proven to be one."""
+    return (
+        ep.get("auth_status") == AUTH_STATUS_NOT_DETERMINED
+        and ep.get("auth_status_reason") == AUTH_REASON_UNRESOLVED_GUARD
+        and any(_LOGIN_NAME_RE.search(s) for s in parse_auth_symbols(ep.get("auth_symbols_json")))
+    )
+
+
 def _collect_unprotected_mutating_routes(
     conn: sqlite3.Connection | None,
     has_ep_table: bool,
 ) -> tuple[list[dict[str, Any]], int, int]:
-    """Flag unprotected mutating HTTP routes in files with >=1 protected sibling."""
+    """Flag unguarded mutating HTTP routes in files where a sibling has a login check.
+
+    A guard only named like a login check counts as a sign that the file uses login. Its own
+    route is not flagged, because it has a guard, and it is not counted as protected.
+    """
     if conn is None or not has_ep_table:
         return [], 0, 0
     by_file: dict[str, list[dict[str, Any]]] = {}
@@ -501,12 +520,20 @@ def _collect_unprotected_mutating_routes(
                 == AUTH_STATUS_NOT_DETERMINED
             ):
                 routes_not_determined += 1
-        protected_count = sum(1 for ep in eps if _parse_auth_symbols(ep.get("auth_symbols_json")))
-        if protected_count == 0:
+        protected_count = sum(
+            1
+            for ep in eps
+            if resolve_route_auth_status(ep, allow_anonymous_routes=allow_anon_routes)
+            == AUTH_STATUS_PROTECTED
+        )
+        if protected_count == 0 and not any(_has_unproven_login_guard(ep) for ep in eps):
             files_skipped_no_login += 1
             continue
         for ep in eps:
-            if _parse_auth_symbols(ep.get("auth_symbols_json")):
+            if (
+                resolve_route_auth_status(ep, allow_anonymous_routes=allow_anon_routes)
+                == AUTH_STATUS_PROTECTED
+            ) or _has_unproven_login_guard(ep):
                 continue
             method = _norm_method(ep.get("method"))
             methods = split_http_methods(method)

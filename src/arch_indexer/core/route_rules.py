@@ -27,6 +27,7 @@ from tree_sitter import Language, Node, Parser
 from arch_indexer.core.ast_roles import _get_language
 from arch_indexer.core.auth_resolver import LIBRARY_LOGINS
 from arch_indexer.core.auth_status import (
+    AUTH_REASON_FRAMEWORK_NOT_READ,
     AUTH_REASON_UNRESOLVED_GUARD,
     AUTH_STATUS_NOT_DETERMINED,
     AUTH_STATUS_PROTECTED,
@@ -91,6 +92,7 @@ class RoutePack:
     auth_decorators: tuple[str, ...] = ()
     auth_kwargs: tuple[str, ...] = ()
     auth_middleware_patterns: tuple[str, ...] = ()
+    auth_name_not_proof: bool = False
     route_root_dirs: tuple[str, ...] = ()
     file_pattern: str = ""
     export_methods: Mapping[str, str] = field(default_factory=dict)
@@ -213,6 +215,7 @@ def load_builtin_route_packs() -> tuple[RoutePack, ...]:
                     for p in entry.get("auth_middleware_patterns", ())
                     if str(p).strip()
                 ),
+                auth_name_not_proof=bool(entry.get("auth_name_not_proof", False)),
                 route_root_dirs=route_root_dirs,
                 file_pattern=str(entry.get("file_pattern") or "").strip(),
                 export_methods=export_methods,
@@ -1710,7 +1713,7 @@ def _extract_fluent_routes_from_bytes(
     ) -> dict[str, Any]:
         dedup = list(dict.fromkeys(s for s in auth_syms if s))
         prop = _call_property(call) if pack.framework == "hono" else None
-        return {
+        route: dict[str, Any] = {
             **({"_at": prop.start_byte} if prop is not None else {}),
             "kind": pack.kind,
             "name": h_name or f"{method} {full_path}",
@@ -1725,6 +1728,12 @@ def _extract_fluent_routes_from_bytes(
             "confidence": "exact",
             "rule_id": pack.id,
         }
+        if pack.auth_name_not_proof:
+            route["auth_status"] = AUTH_STATUS_NOT_DETERMINED
+            route["auth_status_reason"] = (
+                AUTH_REASON_UNRESOLVED_GUARD if dedup else AUTH_REASON_FRAMEWORK_NOT_READ
+            )
+        return route
 
     def _merge_route_auth(route: dict[str, Any], extra_auth: Sequence[str]) -> None:
         if not extra_auth:
@@ -1736,10 +1745,14 @@ def _extract_fluent_routes_from_bytes(
         merged = list(dict.fromkeys([*extra_auth, *cur]))
         route["auth_symbols_json"] = json.dumps(merged)
         if merged:
-            route["auth_status"] = combine_auth_statuses(
-                [route.get("auth_status"), AUTH_STATUS_PROTECTED]
-            )
-            route["auth_status_reason"] = None
+            if pack.auth_name_not_proof:
+                route["auth_status"] = AUTH_STATUS_NOT_DETERMINED
+                route["auth_status_reason"] = AUTH_REASON_UNRESOLVED_GUARD
+            else:
+                route["auth_status"] = combine_auth_statuses(
+                    [route.get("auth_status"), AUTH_STATUS_PROTECTED]
+                )
+                route["auth_status_reason"] = None
 
     def _run_group_cb(cb: Node, group_prefix: str, cur_auth: list[str]) -> list[dict[str, Any]]:
         params_n = cb.child_by_field_name("parameters") or cb.child_by_field_name("parameter")

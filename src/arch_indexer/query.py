@@ -28,7 +28,11 @@ from arch_indexer.callgraph import (
     resolve_enclosing_symbol,
 )
 from arch_indexer.config import get_cache_dir, get_repo_cache_id
-from arch_indexer.core.auth_status import load_allow_anonymous_routes, resolve_route_auth_status
+from arch_indexer.core.auth_status import (
+    AUTH_STATUS_PROTECTED,
+    load_allow_anonymous_routes,
+    resolve_route_auth_status,
+)
 from arch_indexer.core.entrypoints import (
     count_entrypoints_in_files,
     get_entrypoint,
@@ -1603,7 +1607,7 @@ def _print_entrypoint_row(entrypoint: dict[str, Any]) -> None:
         symbol,
         f"id={entrypoint['id']}",
     ]
-    if entrypoint["auth_symbols"]:
+    if entrypoint["login_status"] == AUTH_STATUS_PROTECTED and entrypoint["auth_symbols"]:
         parts.append(f"auth={','.join(str(a) for a in entrypoint['auth_symbols'])}")
     if entrypoint["symbol_line"] != entrypoint["line"]:
         parts.append(f"symbol_line={entrypoint['symbol_line']}")

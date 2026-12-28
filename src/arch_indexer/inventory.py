@@ -22,7 +22,11 @@ from arch_indexer.checks.ai_audit import (
     _is_public_allowlisted_route,
     _load_allow_anonymous_routes,
 )
-from arch_indexer.core.auth_status import resolve_route_auth_status, split_http_methods
+from arch_indexer.core.auth_status import (
+    AUTH_STATUS_PROTECTED,
+    resolve_route_auth_status,
+    split_http_methods,
+)
 from arch_indexer.core.entrypoints import list_entrypoints
 from arch_indexer.core.source_scope import in_scope
 from arch_indexer.dataflow.sarif import _entrypoint_id_for_row
@@ -172,8 +176,8 @@ def build_inventory(
         line = int(row.get("line") or 0)
         sym_fq = row.get("symbol_fqname")
         auth_symbols = _parse_auth_symbols(row.get("auth_symbols_json"))
-        authenticated = bool(auth_symbols)
         login_status = resolve_route_auth_status(row, allow_anonymous_routes=allow_anon_routes)
+        authenticated = login_status == AUTH_STATUS_PROTECTED
         methods = split_http_methods(method)
         is_mutating = ep_kind == "http" and any(m in _MUTATING_METHODS for m in methods)
         is_allow_anon = (file_path, method, route_or_trigger) in allow_anon_routes or any(
@@ -331,7 +335,9 @@ def format_inventory_text(payload: Mapping[str, Any]) -> str:
     ]
     for item in payload.get("items", ()):
         auth_label = (
-            ",".join(item.get("auth_symbols") or ()) or item.get("login_status") or "not_determined"
+            ",".join(item.get("auth_symbols") or ())
+            if item.get("login_status") == AUTH_STATUS_PROTECTED and item.get("auth_symbols")
+            else (item.get("login_status") or "not_determined")
         )
         flag = " [UNPROTECTED-MUTATING]" if item.get("unprotected_mutating") else ""
         ds = ",".join(item.get("data_stores") or ()) or "-"

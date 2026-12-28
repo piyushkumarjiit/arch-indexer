@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from arch_indexer.core.auth_status import AUTH_STATUS_PROTECTED
 from arch_indexer.core.config import (
     DEFAULT_DOCS_DIR,
     DEFAULT_MAX_DIAGRAM_EDGES,
@@ -50,8 +51,14 @@ def mermaid_id(raw: str) -> str:
 def _node_label(node: dict[str, Any]) -> str:
     """Readable label for a graph node, including auth guards on entrypoints."""
     label = _clean(node.get("label") or node.get("id", "node"), limit=44)
-    auth = node.get("metadata", {}).get("auth") if isinstance(node.get("metadata"), dict) else None
-    if isinstance(auth, list) and auth:
+    metadata = node.get("metadata") if isinstance(node.get("metadata"), dict) else {}
+    auth = metadata.get("auth")
+    login_status = metadata.get("login_status")
+    if (
+        isinstance(auth, list)
+        and auth
+        and (login_status is None or login_status == AUTH_STATUS_PROTECTED)
+    ):
         label = f"{label} [auth: {', '.join(_clean(str(a), 20) for a in auth)}]"
     return _clean(label)
 

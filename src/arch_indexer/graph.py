@@ -16,7 +16,11 @@ from urllib.parse import urlparse
 
 from arch_indexer.bundle import export_bundle
 from arch_indexer.config import DEFAULT_DOCS_DIR
-from arch_indexer.core.auth_status import load_allow_anonymous_routes, resolve_route_auth_status
+from arch_indexer.core.auth_status import (
+    AUTH_STATUS_PROTECTED,
+    load_allow_anonymous_routes,
+    resolve_route_auth_status,
+)
 from arch_indexer.core.boundaries import (  # noqa: F401
     _CALL_ONLY_BOUNDARY_SUFFIXES,
     _boundary_id,
@@ -711,12 +715,15 @@ def _entrypoint_nodes(
         if route:
             metadata["route"] = route
         auth = _parse_json_list(row["auth_symbols_json"])
-        if auth:
-            metadata["auth"] = auth
         if kind == "http":
-            metadata["login_status"] = resolve_route_auth_status(
+            login_status = resolve_route_auth_status(
                 row, allow_anonymous_routes=allow_anonymous_routes
             )
+            metadata["login_status"] = login_status
+            if auth and login_status == AUTH_STATUS_PROTECTED:
+                metadata["auth"] = auth
+        elif auth and resolve_route_auth_status(row) == AUTH_STATUS_PROTECTED:
+            metadata["auth"] = auth
 
         nodes.append(
             {

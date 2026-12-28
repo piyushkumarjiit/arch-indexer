@@ -113,12 +113,12 @@ def resolve_route_auth_status(
     allow_anonymous_routes: set[tuple[str, str, str]] | None = None,
 ) -> str:
     """Return canonical login status for an entrypoint row or dict."""
-    if parse_auth_symbols(row.get("auth_symbols_json") or row.get("auth_symbols")):
-        return AUTH_STATUS_PROTECTED
-
     stored = row.get("auth_status")
     if isinstance(stored, str) and stored in VALID_AUTH_STATUSES:
         return stored
+
+    if parse_auth_symbols(row.get("auth_symbols_json") or row.get("auth_symbols")):
+        return AUTH_STATUS_PROTECTED
 
     if allow_anonymous_routes:
         fp = str(row.get("file_path") or "")

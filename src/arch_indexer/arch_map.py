@@ -11,6 +11,7 @@ from typing import Any
 
 from arch_indexer.core.auth_status import (
     AUTH_STATUS_NOT_DETERMINED,
+    AUTH_STATUS_PROTECTED,
     has_column,
     load_allow_anonymous_routes,
     resolve_route_auth_status,
@@ -40,7 +41,7 @@ def _has_table(conn: sqlite3.Connection, table: str) -> bool:
 def _parse_auth_badge(
     raw_json: str | None, *, login_status: str = AUTH_STATUS_NOT_DETERMINED
 ) -> str:
-    if raw_json:
+    if login_status == AUTH_STATUS_PROTECTED and raw_json:
         try:
             parsed = json.loads(raw_json)
         except (TypeError, ValueError):

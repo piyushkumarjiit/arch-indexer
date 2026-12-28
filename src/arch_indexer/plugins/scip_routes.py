@@ -16,8 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from arch_indexer.core.auth_status import (
-    AUTH_STATUS_PROTECTED,
+    AUTH_STATUS_NOT_DETERMINED,
     combine_auth_status_pairs,
+    resolve_route_auth_status,
 )
 
 _ROUTE_KINDS = frozenset({"http", "http_route", "websocket", "graphql", "rpc"})
@@ -76,6 +77,12 @@ def _parse_auth(ep: dict[str, Any]) -> list[str]:
         return [str(x) for x in parsed if x] if isinstance(parsed, list) else []
     except (TypeError, ValueError):
         return []
+
+
+def _effective_auth_status(ep: dict[str, Any]) -> str | None:
+    if ep.get("auth_status") or _parse_auth(ep):
+        return resolve_route_auth_status(ep)
+    return None
 
 
 def _merge_auth(existing: list[str], extra: list[str]) -> list[str]:
@@ -253,23 +260,16 @@ def _propagate_inherited_routes(
             existing_idx = by_sym_and_route.get(route_key)
             if existing_idx is not None:
                 existing_ep = result[existing_idx]
+                base_status = _effective_auth_status(ep)
+                existing_status = _effective_auth_status(existing_ep)
                 if base_auth:
                     merged = _merge_auth(_parse_auth(existing_ep), base_auth)
                     existing_ep["auth_symbols_json"] = json.dumps(merged)
-                if existing_ep.get("auth_status") or ep.get("auth_status") or base_auth:
-                    existing_auth = _parse_auth(existing_ep)
+                if base_status is not None or existing_status is not None:
                     st, rsn = combine_auth_status_pairs(
                         [
-                            (
-                                AUTH_STATUS_PROTECTED if base_auth else ep.get("auth_status"),
-                                ep.get("auth_status_reason"),
-                            ),
-                            (
-                                AUTH_STATUS_PROTECTED
-                                if existing_auth
-                                else existing_ep.get("auth_status"),
-                                existing_ep.get("auth_status_reason"),
-                            ),
+                            (base_status, ep.get("auth_status_reason")),
+                            (existing_status, existing_ep.get("auth_status_reason")),
                         ]
                     )
                     existing_ep["auth_status"] = st
@@ -285,6 +285,7 @@ def _propagate_inherited_routes(
                 continue
             dedup_keys.add(dkey)
 
+            base_status = _effective_auth_status(ep)
             new_ep: dict[str, Any] = {
                 "kind": ep["kind"],
                 "name": impl_sym.get("name") or ep.get("name", ""),
@@ -294,8 +295,12 @@ def _propagate_inherited_routes(
                 "line": impl_sym["start_line"],
                 "symbol_fqname": impl_fq,
                 "auth_symbols_json": json.dumps(base_auth),
-                "auth_status": (AUTH_STATUS_PROTECTED if base_auth else ep.get("auth_status")),
-                "auth_status_reason": None if base_auth else ep.get("auth_status_reason"),
+                "auth_status": base_status,
+                "auth_status_reason": (
+                    ep.get("auth_status_reason")
+                    if base_status == AUTH_STATUS_NOT_DETERMINED
+                    else None
+                ),
                 "confidence": "exact",
                 "rule_id": "scip:inherited_route",
             }
