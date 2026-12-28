@@ -647,7 +647,7 @@ def test_nested_symbols_same_name_choose_smallest_enclosing_span(tmp_path: Path)
         files=[_file_rec("app.py", tier="scip"), _file_rec("lib.py", tier="scip")],
         symbols=[
             _sym_rec("app.main", "main", "app.py", 1, end_line=10),
-            _sym_rec("lib.outer_helper", "helper", "lib.py", 1, end_line=50),
+            _sym_rec("lib.outer_helper", "helper", "lib.py", 1, end_line=50, kind="class"),
             _sym_rec("lib.inner_helper", "helper", "lib.py", 10, end_line=15),
         ],
         call_edges=[
@@ -674,7 +674,8 @@ def test_nested_symbols_same_name_choose_smallest_enclosing_span(tmp_path: Path)
     assert py["missed"] == 1
     assert py["wrong"] == 0
     kinds = {m["kind"]: m for m in py["mismatches"]}
-    assert "missed_cross_file_call" in kinds
+    assert "missed_constructor_or_class" in kinds
+    assert "missed_cross_file_call" not in kinds
 
 
 def test_not_judged_other_name_reported_with_examples(tmp_path: Path) -> None:
