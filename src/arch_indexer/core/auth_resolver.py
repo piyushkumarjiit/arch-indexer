@@ -414,6 +414,7 @@ class TypeScriptReader:
             self.stack = [("", "")] * depth
             self.pos = self.in_try = 0
             self.code = self.sent = None
+            self.session_written = False
             self.seen: set[str] = set()
             self.cmp_prefixes: list[tuple[bool, ...]] = []
             if (out := self.one_path(target, guard)) == "unresolved":
@@ -663,6 +664,11 @@ class TypeScriptReader:
                 norm = key.lower() if base.data == "headers" else key
                 self.env.maps[-1][f"{base.kind}:{base.data}.{norm}"] = v
             elif base.kind == "obj":
+                if (
+                    base.data.get("...") == _IRON_SESSION
+                    and not (_NOT_IDENTITY.match(key) or _NOT_LOGIN_HEADER.search(key))
+                ):
+                    self.session_written = True
                 self.bind(_f(pat, "object"), Val("obj", {**base.data, key: v}))
             else:
                 self.nest_unread()
@@ -726,7 +732,7 @@ class TypeScriptReader:
         if v in (UNDEF, Val("lit", None)):
             return UNDEF
         if v.kind == "supabase":
-            if v.data[0] == "client" and v.data[1][0] and key == "auth":
+            if v.data[0] == "client" and v.data[1][0] and not self.session_written and key == "auth":
                 return Val("supabase", ("auth", v.data[1]))
             return UNKNOWN
         if v.kind == "obj":
@@ -1010,13 +1016,14 @@ class TypeScriptReader:
                 return obj
             raise _Exit("unresolved", UNDEF)
         if obj and obj.kind == "supabase" and obj.data[0] == "auth":
-            if prop == "getUser" and obj.data[1][0]:
+            if prop == "getUser" and obj.data[1][0] and not self.session_written:
                 self.reads_identity = True
                 user_null = Val("id", ("lit", None))
                 res = Val("obj", {"data": Val("obj", {"user": user_null}), "error": UNKNOWN})
                 return Val("promise", (True, res))
             if prop not in {"getUser", "getSession", "getClaims"}:
                 obj.data[1][0] = False
+                self.session_written = True
         if obj and obj.kind == "err" and prop.lower().endswith("response"):
             return Val("resp", obj.data)
         if target and target.kind == "library":
@@ -1066,6 +1073,7 @@ class TypeScriptReader:
             self.reads_identity,
             self.code,
             self.sent,
+            self.session_written,
         )
         try:
             return self.invoke(callee, args)
@@ -1088,6 +1096,7 @@ class TypeScriptReader:
                 self.reads_identity,
                 self.code,
                 self.sent,
+                self.session_written,
             ) = saved
             del self.cmp_prefixes[cmp_len:]
             return UNKNOWN
@@ -1132,7 +1141,8 @@ class TypeScriptReader:
             if target.kind == "library":
                 sym = target.symbol or ""
                 if sym == "iron-session.getIronSession":
-                    return Val("promise", (True, Val("obj", {"...": _IRON_SESSION})))
+                    default = UNREAD if self.session_written else _IRON_SESSION
+                    return Val("promise", (True, Val("obj", {"...": default})))
                 if (fields := SESSION_CALLS.get(sym)) is None:
                     return None
                 val = (
@@ -1159,7 +1169,15 @@ class TypeScriptReader:
             return self.invoke(fn, args)
         writes = {k: v for k, v in self.env.maps[-1].items() if ":" in k}
         key = repr(
-            (fn.data.file_path, fn.data.symbol, args, writes, self.in_try > 0, len(self.stack))
+            (
+                fn.data.file_path,
+                fn.data.symbol,
+                args,
+                writes,
+                self.in_try > 0,
+                len(self.stack),
+                self.session_written,
+            )
         )
         if key not in self.results:
             self.results[key] = self.explore(fn, args)
@@ -1181,7 +1199,7 @@ class TypeScriptReader:
         outer = (self.plan, self.pos, self.seen, self.cmp_prefixes)
         found: dict[str, tuple[str, Val, set[str]]] = {}
         shared = self.env.maps[-1]
-        before, sent = dict(shared), (self.code, self.sent)
+        before, sent, was_written = dict(shared), (self.code, self.sent), self.session_written
         self.plan = []
         try:
             for _ in range(MAX_PATHS):
@@ -1193,7 +1211,7 @@ class TypeScriptReader:
                 same = shared.keys() == before.keys()
                 if not same or any(shared[k] is not v for k, v in before.items()):
                     return None
-                if (self.code, self.sent) != sent:
+                if (self.code, self.sent, self.session_written) != (*sent, was_written):
                     return None
                 key = repr((how, val, "id" in self.seen, "cmp" in self.seen))
                 old = found.setdefault(key, (how, val, set()))
@@ -1210,6 +1228,7 @@ class TypeScriptReader:
             shared.clear()
             shared.update(before)
             self.code, self.sent = sent
+            self.session_written = was_written
             self.plan, self.pos, self.seen, self.cmp_prefixes = outer
 
     def library(self, lib: str, args: list[Val]) -> Val:
@@ -1392,8 +1411,10 @@ class TypeScriptReader:
                 if v.data.get("...") == _IRON_SESSION:
                     v.data.clear()
                     v.data["..."] = UNREAD
+                    self.session_written = True
             elif v.kind == "supabase":
                 v.data[1][0] = False
+                self.session_written = True
 
     def unread(self, name: str, prop: str, args: list[Val], obj: Val | None = None) -> Val:
         self._taint_escaped(args)
