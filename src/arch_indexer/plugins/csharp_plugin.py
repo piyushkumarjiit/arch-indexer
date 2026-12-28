@@ -1015,15 +1015,18 @@ class CSharpPlugin(LanguagePlugin):
                     raw_base = _base_type_name(base_node, sib_src)
                     if raw_base:
                         target_fq = self._resolve_base(
-                            raw_base, current_ns, eff_sib_imp, eff_sib_alias, known_fqs, type_by_name
+                            raw_base,
+                            current_ns,
+                            eff_sib_imp,
+                            eff_sib_alias,
+                            known_fqs,
+                            type_by_name,
                         )
                         base_map.setdefault(child_fq, []).append(target_fq)
 
         parsed_files: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
         for rel_path, src, root_node, imported_ns, aliases in raw_parsed_files:
-            eff_imp, eff_ali = self._merge_unit_usings(
-                imported_ns, aliases, unit_ns, unit_aliases
-            )
+            eff_imp, eff_ali = self._merge_unit_usings(imported_ns, aliases, unit_ns, unit_aliases)
             parsed_files.append((rel_path, src, root_node, eff_imp, eff_ali))
             for tnode, child_fq, _tname, current_ns in _walk_types(root_node, src):
                 if tnode.type == "class_declaration":

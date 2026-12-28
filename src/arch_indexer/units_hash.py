@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import re
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ _TS_EXACT_MANIFESTS = frozenset(
 _PY_EXACT_MANIFESTS = frozenset({"pyproject.toml", "setup.cfg"})
 _GO_EXACT_MANIFESTS = frozenset({"go.mod", "go.sum", "go.work"})
 _RUST_EXACT_MANIFESTS = frozenset({"Cargo.toml", "Cargo.lock"})
+_CSHARP_GLOBAL_USING_RE = re.compile(rb"(?m)^[ \t\xef\xbb\xbf]*global[ \t]+using\b[^;\r\n]*;")
 _JAVA_MANIFEST_RELPATHS = (
     "pom.xml",
     "build.gradle",
@@ -177,6 +179,19 @@ def _collect_manifest_files(language: str, unit: IndexUnit) -> list[Path]:
     return sorted(found, key=lambda p: _relative_posix(p, root))
 
 
+def _csharp_global_usings(unit: IndexUnit) -> list[bytes]:
+    """Return the distinct ``global using`` lines of a unit; each one applies to every file."""
+    found: set[bytes] = set()
+    for file_path in unit.files:
+        try:
+            content = file_path.read_bytes()
+        except OSError:
+            continue
+        for match in _CSHARP_GLOBAL_USING_RE.finditer(content):
+            found.add(b" ".join(match.group(0).lstrip(b"\xef\xbb\xbf").split()))
+    return sorted(found)
+
+
 def manifest_sha256(plugin: Any, unit: IndexUnit) -> str:
     """Hash a unit's build inputs, toolchain pins, and arch-indexer version."""
     language = getattr(plugin, "name", None) or unit.language
@@ -194,6 +209,10 @@ def manifest_sha256(plugin: Any, unit: IndexUnit) -> str:
             continue
         file_digest = hashlib.sha256(content).hexdigest()
         hasher.update(f"{rel_path}:{file_digest}\n".encode())
+
+    if language == "csharp":
+        for line in _csharp_global_usings(unit):
+            hasher.update(b"global_using:" + line + b"\n")
 
     return hasher.hexdigest()
 

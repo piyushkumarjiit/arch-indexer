@@ -1658,7 +1658,7 @@ def _collect_infra_boundaries(
                                         )
                         else:
                             is_cs_local_method_init = False
-                            if rel.endswith(".cs") and not ident:
+                            if rel.endswith(".cs"):
                                 m_init = re.search(
                                     r"\b([A-Za-z_]\w*)\s*=\s*new(?:\s+HttpClient)?\s*\{[^}]*\bBaseAddress\s*=",
                                     line[: um.start()],
@@ -1702,7 +1702,9 @@ def _collect_infra_boundaries(
                                                 ident = m_lhs.group(1)
                                                 break
                                 if ident:
-                                    file_host_idents.setdefault((rel, idx, host_l), set()).add(ident)
+                                    file_host_idents.setdefault((rel, idx, host_l), set()).add(
+                                        ident
+                                    )
 
         # Resolve `@ConfigurationProperties(prefix = "...")` + camel/kebab field names.
         for prefix in cfg_prefixes:
@@ -1778,13 +1780,27 @@ def _collect_infra_boundaries(
             idents.add(key_or_lit)
         return bool(idents & tokens)
 
+    def _is_cs_client_address(fp: str, ident: str) -> bool:
+        """Return True when C# code gives ``ident`` to a client, not only to some requests."""
+        if ident == "BaseAddress":
+            return True
+        name = re.escape(ident)
+        given = re.compile(
+            rf"\bBaseAddress\s*=[^;]*\b{name}\b|\bnew\s+[\w.]*Client\w*\s*\([^;]*\b{name}\b"
+        )
+        return any(given.search(text) for text in file_lines_by_path.get(fp, ()))
+
     def _hit_eligible(source_fq: str, fp: str, hit: tuple[str, str, int, str]) -> bool:
         host, key_or_lit, line_no, _ = hit
         if _is_single_client_file(fp):
             if "://" not in key_or_lit:
                 return True
             idents = file_host_idents.get((fp, line_no, host), ())
-            if any(is_base_address_ident(i) for i in idents):
+            if any(
+                is_base_address_ident(i)
+                and (not fp.endswith(".cs") or _is_cs_client_address(fp, i))
+                for i in idents
+            ):
                 return True
         sym = symbols_by_fqname.get(source_fq)
         s_start, s_end = (sym.get("start_line"), sym.get("end_line")) if sym else (None, None)

@@ -70,11 +70,6 @@ SINKS_XFAILS: dict[str, str] = {
     "java-builder": "Java WebClient.Builder URL emits ext:http without host",
     "java-constant": "Java RestClient constant URL emits ext:http without host",
     "java-feign": "Java @FeignClient annotation emits no external sink",
-    "cs-direct": "C# HttpClient.GetStringAsync emits no external sink",
-    "cs-injected": "C# injected HttpClient emits no external sink",
-    "cs-implicit-using": "C# implicit-using HttpClient emits no external sink",
-    "cs-factory": "C# IHttpClientFactory.CreateClient() emits no external sink",
-    "cs-constant": "C# HttpClient constant URL emits no external sink",
     "rs-injected": "Rust injected reqwest::Client emits ext:http without host",
 }
 
