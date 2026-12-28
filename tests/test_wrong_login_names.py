@@ -572,3 +572,45 @@ def test_go_proven_middleware_with_non_matching_alias_and_helper(tmp_path: Path)
         assert by_route[route]["login_status"] == AUTH_STATUS_PROTECTED, route
         assert "ej.WithConfig" in by_route[route]["auth_symbols"], route
         assert "security" in spec["paths"][route]["get"], route
+
+
+def test_go_unaliased_echo_jwt_default_identifier(tmp_path: Path) -> None:
+    """Unaliased github.com/labstack/echo-jwt/v4 resolves echojwt.* as protected."""
+    repo = tmp_path / "echo_unaliased"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/echounaliased\ngo 1.21\n", encoding="utf-8")
+    (repo / "main.go").write_text(
+        "package main\n"
+        "import (\n"
+        '    "github.com/labstack/echo/v4"\n'
+        '    "github.com/labstack/echo-jwt/v4"\n'
+        ")\n"
+        "func handler(c echo.Context) error { return nil }\n"
+        "func registerHelper(g *echo.Group, path string) {\n"
+        "    g.Use(echojwt.WithConfig(echojwt.Config{}))\n"
+        "    g.GET(path, handler)\n"
+        "}\n"
+        "func main() {\n"
+        "    e := echo.New()\n"
+        '    sub := e.Group("/jwt")\n'
+        '    sub.Use(echojwt.JWT([]byte("secret")))\n'
+        '    sub.GET("/direct", handler)\n'
+        '    registerHelper(e.Group("/hlp"), "/cfg")\n'
+        "}\n",
+        encoding="utf-8",
+    )
+
+    store, graph = _index_repo(repo, tmp_path / "cache")
+    try:
+        eps, _ = query_entrypoints(store.conn, kind="http")
+        spec = build_openapi_spec(store.conn, graph)
+    finally:
+        store.close()
+
+    by_route = {ep["route_or_trigger"]: ep for ep in eps}
+    assert by_route["/jwt/direct"]["login_status"] == AUTH_STATUS_PROTECTED
+    assert "echojwt.JWT" in by_route["/jwt/direct"]["auth_symbols"]
+    assert "security" in spec["paths"]["/jwt/direct"]["get"]
+    assert by_route["/hlp/cfg"]["login_status"] == AUTH_STATUS_PROTECTED
+    assert "echojwt.WithConfig" in by_route["/hlp/cfg"]["auth_symbols"]
+    assert "security" in spec["paths"]["/hlp/cfg"]["get"]

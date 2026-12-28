@@ -288,7 +288,7 @@ def _default_pkg_ident(import_path: str) -> str:
     if not parts:
         return ""
     last = parts[-2] if len(parts) > 1 and re.fullmatch(r"v\d+", parts[-1]) else parts[-1]
-    return re.sub(r"\.v\d+$", "", last)
+    return re.sub(r"\.v\d+$", "", last).replace("-", "")
 
 
 def _unwrap_type_name(node: Node | None, source_bytes: bytes) -> str:
