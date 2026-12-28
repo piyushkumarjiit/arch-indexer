@@ -8,8 +8,14 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from arch_indexer.core.ast_roles import RefRole
+from arch_indexer.core.config_wiring import (
+    _URL_LITERAL_RE,
+    is_non_host_url_literal,
+    is_user_agent_url_literal,
+)
 from arch_indexer.core.graph_rules import BUILTIN_BOUNDARY_RULES, BoundaryRuleIndex
 from arch_indexer.core.module_identity import REVERSE_DOMAIN_TLDS
 from arch_indexer.core.rule_engine import BoundaryRule, is_request_call
@@ -397,21 +403,330 @@ def collect_call_arg_site_overrides(
 _GO_HTTP_NEW_REQUEST_SYMS: frozenset[str] = frozenset(
     {"net/http.NewRequest", "net/http.NewRequestWithContext"}
 )
-_GO_HTTP_CLIENT_SYMS: frozenset[str] = frozenset(
-    {
-        "net/http.Client",
-        "net/http.DefaultClient",
-        "net/http.NewRequest",
-        "net/http.NewRequestWithContext",
-    }
-)
+_GO_HTTP_SEND_METHOD_SUFFIXES: tuple[str, ...] = (".Do", ".RoundTrip")
+_GO_LOCAL_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "0.0.0.0", "::1"})
 
 
-def _is_go_http_do_call(sym: str) -> bool:
-    if not sym.endswith(".Do"):
+def _is_go_http_send_callee(
+    sym: str,
+    file_path: str,
+    go_http_files: set[str],
+    args: list[Any] | None = None,
+) -> bool:
+    """Return True when ``sym`` is a ``Do``/``RoundTrip`` call in a ``net/http`` file."""
+    if file_path not in go_http_files or not sym.endswith(_GO_HTTP_SEND_METHOD_SUFFIXES):
         return False
-    recv = sym[:-3].rsplit(".", 1)[-1].lower()
-    return "http" in recv or "client" in recv
+    if sym.startswith("net/http."):
+        return True
+    if sym.startswith("sync."):
+        return False
+    return bool(
+        args is not None
+        and len(args) == 1
+        and isinstance(args[0], dict)
+        and args[0].get("kind") == "ref"
+    )
+
+
+def _json_list_safe(raw: Any) -> list[Any]:
+    if isinstance(raw, list):
+        return raw
+    if not isinstance(raw, str) or not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, list) else []
+    except json.JSONDecodeError:
+        return []
+
+
+def _json_dict_safe(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str) or not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
+def _extract_go_newrequest_host(
+    callee: str,
+    args: list[Any],
+    file_path: str,
+    const_urls_by_file: dict[str, dict[str, str]],
+) -> str | None:
+    """Extract a host from a literal or constant URL argument, or None if dynamic."""
+    url_pos = 2 if callee == "net/http.NewRequestWithContext" else 1
+    url_arg = next((a for a in args if isinstance(a, dict) and a.get("pos") == url_pos), None)
+    if url_arg is None:
+        return None
+    kind = url_arg.get("kind")
+    text = str(url_arg.get("text") or "")
+    candidate_texts: list[str] = []
+    if kind == "literal":
+        candidate_texts.append(text)
+    elif kind == "ref":
+        const_val = const_urls_by_file.get(file_path, {}).get(text)
+        if const_val is not None:
+            candidate_texts.append(const_val)
+    elif kind == "other":
+        candidate_texts.append(text)
+        file_consts = const_urls_by_file.get(file_path, {})
+        for ident in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", text):
+            if ident in file_consts:
+                candidate_texts.append(file_consts[ident])
+    for cand in candidate_texts:
+        if is_user_agent_url_literal(cand):
+            continue
+        m = _URL_LITERAL_RE.search(cand)
+        if not m:
+            continue
+        if is_non_host_url_literal(m.group(0), full_literal=cand):
+            continue
+        parsed = urlparse(m.group(0))
+        if parsed.hostname:
+            host = parsed.hostname.lower()
+            return None if host in _GO_LOCAL_HOSTS else host
+    return None
+
+
+def _go_newrequest_url_var(callee: str, args: list[Any]) -> str | None:
+    """Name the variable that carries the URL, when the URL is a plain variable."""
+    url_pos = 2 if callee == "net/http.NewRequestWithContext" else 1
+    url_arg = next((a for a in args if isinstance(a, dict) and a.get("pos") == url_pos), {})
+    text = str(url_arg.get("text") or "")
+    return text if url_arg.get("kind") == "ref" and text.isidentifier() else None
+
+
+def _analyze_go_new_request_sites(
+    fact_rows: Iterable[dict[str, Any]],
+    ref_rows: Iterable[dict[str, Any]],
+    unresolved_rows: Iterable[dict[str, Any]],
+    go_http_files: set[str],
+) -> tuple[
+    set[tuple[str, int]],
+    set[tuple[str, int]],
+    dict[tuple[str, int], tuple[str | None, str | None]],
+]:
+    """Prove which Go ``net/http.NewRequest*`` calls are sent via ``Do``/``RoundTrip``.
+
+    Returns ``(proved_sites, suppressed_do_sites, hosts_by_site)``; the last maps a site to its
+    host and to the variable that carries its URL.
+    """
+    const_urls_by_file: dict[str, dict[str, str]] = {}
+    calls_by_enclosing: dict[str, list[dict[str, Any]]] = {}
+    go_calls: list[dict[str, Any]] = []
+    calls_by_callee: dict[str, list[dict[str, Any]]] = {}
+    ref_callee_at_site: dict[tuple[str, int], str] = {}
+
+    for row in ref_rows:
+        fp = str(row.get("file_path") or "")
+        if fp.endswith(".go") and not fp.endswith("_test.go") and row.get("ref_kind") == "call":
+            sym = str(row.get("symbol_fqname") or "")
+            if sym.endswith(_GO_HTTP_SEND_METHOD_SUFFIXES):
+                ref_callee_at_site[(fp, int(row.get("line") or 0))] = sym
+    for row in unresolved_rows:
+        fp = str(row.get("file_path") or "")
+        if fp.endswith(".go") and not fp.endswith("_test.go") and row.get("ref_kind") == "call":
+            sym = str(row.get("raw_symbol") or "")
+            if sym.endswith(_GO_HTTP_SEND_METHOD_SUFFIXES):
+                ref_callee_at_site.setdefault((fp, int(row.get("line") or 0)), sym)
+
+    for fact in fact_rows:
+        fp = str(fact.get("file_path") or "")
+        if not fp.endswith(".go") or fp.endswith("_test.go"):
+            continue
+        fkind = fact.get("kind")
+        if fkind == "literal_const":
+            extra = _json_dict_safe(fact.get("args_json"))
+            val = extra.get("value")
+            if isinstance(val, str):
+                name_fq = str(fact.get("name_fqname") or "")
+                short = name_fq.rsplit(".", 1)[-1] if name_fq else ""
+                if short:
+                    const_urls_by_file.setdefault(fp, {})[short] = val
+        elif fkind == "call":
+            line_no = int(fact.get("line") or 0)
+            callee = str(fact.get("name_fqname") or "")
+            if not callee:
+                callee = ref_callee_at_site.get((fp, line_no), "")
+            parsed_call = {
+                "file_path": fp,
+                "line": line_no,
+                "callee": callee,
+                "enclosing": str(fact.get("enclosing_fqname") or ""),
+                "args": _json_list_safe(fact.get("args_json")),
+                "params": list(
+                    _json_dict_safe(fact.get("extra_json")).get("enclosing_params") or ()
+                ),
+            }
+            go_calls.append(parsed_call)
+            calls_by_callee.setdefault(callee, []).append(parsed_call)
+            if parsed_call["enclosing"]:
+                calls_by_enclosing.setdefault(parsed_call["enclosing"], []).append(parsed_call)
+
+    # 1. Fixed-point: which functions send a parameter via http.Client.Do / RoundTrip?
+    send_param_indices: dict[str, set[int]] = {}
+    for call in go_calls:
+        enc = call["enclosing"]
+        if not enc or not _is_go_http_send_callee(
+            call["callee"], call["file_path"], go_http_files, call["args"]
+        ):
+            continue
+        args = call["args"]
+        if not args or not isinstance(args[0], dict) or args[0].get("kind") != "ref":
+            continue
+        arg_name = str(args[0].get("text") or "")
+        if arg_name in call["params"]:
+            send_param_indices.setdefault(enc, set()).add(call["params"].index(arg_name))
+
+    for _ in range(_SEND_WRAPPER_MAX_DEPTH):
+        changed = False
+        for call in go_calls:
+            enc = call["enclosing"]
+            p_indices = send_param_indices.get(call["callee"])
+            if not enc or not p_indices:
+                continue
+            args = call["args"]
+            for p_idx in p_indices:
+                arg = next((a for a in args if isinstance(a, dict) and a.get("pos") == p_idx), None)
+                if arg is None or arg.get("kind") != "ref":
+                    continue
+                arg_name = str(arg.get("text") or "")
+                if arg_name in call["params"]:
+                    enc_idx = call["params"].index(arg_name)
+                    if enc_idx not in send_param_indices.get(enc, ()):
+                        send_param_indices.setdefault(enc, set()).add(enc_idx)
+                        changed = True
+        if not changed:
+            break
+
+    def _is_local_newreq_arg(arg: Any, enclosing_params: list[str]) -> bool:
+        if not isinstance(arg, dict) or arg.get("kind") != "ref" or arg.get("ref_fqname"):
+            return False
+        return str(arg.get("text") or "") not in enclosing_params
+
+    def _is_call_arg_of(arg: Any, send_call: dict[str, Any], callee_call: dict[str, Any]) -> bool:
+        """True when ``arg`` is the very call ``callee_call``, e.g. ``c.Do(build())``."""
+        if not isinstance(arg, dict) or arg.get("kind") != "other":
+            return False
+        if send_call["file_path"] != callee_call["file_path"]:
+            return False
+        if callee_call["line"] < send_call["line"]:
+            return False
+        short = re.escape(callee_call["callee"].rsplit(".", 1)[-1])
+        text = str(arg.get("text") or "")
+        return re.fullmatch(rf"(?:[\w.]*\.)?{short}\s*\(.*\)", text, re.S) is not None
+
+    # 2. Identify functions that send a request returned from a callee (transitively).
+    def _func_sends_callee_return(callee_fq: str, seen: set[str] | None = None) -> bool:
+        visited = seen or set()
+        if not callee_fq or callee_fq in visited:
+            return False
+        visited.add(callee_fq)
+        for call in calls_by_callee.get(callee_fq, ()):
+            caller = call["enclosing"]
+            if not caller:
+                continue
+            caller_calls = calls_by_enclosing.get(caller, ())
+            # Direct Do/RoundTrip in caller on return value or after calling callee_fq
+            for other in caller_calls:
+                o_args = other["args"]
+                if _is_go_http_send_callee(
+                    other["callee"], other["file_path"], go_http_files, o_args
+                ):
+                    if (
+                        o_args
+                        and isinstance(o_args[0], dict)
+                        and (
+                            o_args[0].get("ref_fqname") == callee_fq
+                            or _is_call_arg_of(o_args[0], other, call)
+                            or (
+                                other["line"] >= call["line"]
+                                and _is_local_newreq_arg(o_args[0], call["params"])
+                            )
+                        )
+                    ):
+                        return True
+                elif other["callee"] in send_param_indices:
+                    for p_idx in send_param_indices[other["callee"]]:
+                        arg = next(
+                            (a for a in o_args if isinstance(a, dict) and a.get("pos") == p_idx),
+                            None,
+                        )
+                        if arg and (
+                            arg.get("ref_fqname") == callee_fq
+                            or _is_call_arg_of(arg, other, call)
+                            or (
+                                other["line"] >= call["line"]
+                                and _is_local_newreq_arg(arg, call["params"])
+                            )
+                        ):
+                            return True
+            if _func_sends_callee_return(caller, visited):
+                return True
+        return False
+
+    proved_sites: set[tuple[str, int]] = set()
+    suppressed_do_sites: set[tuple[str, int]] = set()
+    hosts_by_site: dict[tuple[str, int], tuple[str | None, str | None]] = {}
+
+    # Suppress Do/RoundTrip when sending an httptest.NewRequest built in the same function.
+    for _enc, enc_calls in calls_by_enclosing.items():
+        has_httptest = any(c["callee"] == "net/http/httptest.NewRequest" for c in enc_calls)
+        has_net_http_newreq = any(
+            c["file_path"] in go_http_files and c["callee"] in _GO_HTTP_NEW_REQUEST_SYMS
+            for c in enc_calls
+        )
+        if has_httptest and not has_net_http_newreq:
+            for c in enc_calls:
+                if _is_go_http_send_callee(c["callee"], c["file_path"], go_http_files, c["args"]):
+                    suppressed_do_sites.add((c["file_path"], c["line"]))
+
+    for call in go_calls:
+        fp = call["file_path"]
+        if fp not in go_http_files or call["callee"] not in _GO_HTTP_NEW_REQUEST_SYMS:
+            continue
+        enc = call["enclosing"]
+        enc_calls = calls_by_enclosing.get(enc, ()) if enc else ()
+        same_func_do_sites: list[tuple[str, int]] = []
+        sent_in_or_via_func = False
+        has_serve_http = any(c["callee"].endswith(".ServeHTTP") for c in enc_calls)
+        for other in enc_calls:
+            if other["line"] < call["line"]:
+                continue
+            o_args = other["args"]
+            if _is_go_http_send_callee(other["callee"], other["file_path"], go_http_files, o_args):
+                if o_args and _is_local_newreq_arg(o_args[0], call["params"]):
+                    sent_in_or_via_func = True
+                    same_func_do_sites.append((other["file_path"], other["line"]))
+            elif other["callee"] in send_param_indices:
+                for p_idx in send_param_indices[other["callee"]]:
+                    arg = next(
+                        (a for a in o_args if isinstance(a, dict) and a.get("pos") == p_idx),
+                        None,
+                    )
+                    if _is_local_newreq_arg(arg, call["params"]):
+                        sent_in_or_via_func = True
+                        break
+
+        if has_serve_http and not sent_in_or_via_func:
+            continue
+        if not sent_in_or_via_func and not (enc and _func_sends_callee_return(enc)):
+            continue
+
+        site = (fp, call["line"])
+        proved_sites.add(site)
+        suppressed_do_sites.update(same_func_do_sites)
+        hosts_by_site[site] = (
+            _extract_go_newrequest_host(call["callee"], call["args"], fp, const_urls_by_file),
+            _go_newrequest_url_var(call["callee"], call["args"]),
+        )
+
+    return proved_sites, suppressed_do_sites, hosts_by_site
 
 
 def _collect_boundaries(
@@ -426,6 +741,7 @@ def _collect_boundaries(
     suppressed_http_sites: set[tuple[str, int]] | None = None,
     call_arg_overrides: dict[tuple[str, int], tuple[tuple[str, str, str, str, str], str]]
     | None = None,
+    fact_rows: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
     """Detect data stores/sinks and symbol-to-boundary candidates.
 
@@ -520,9 +836,14 @@ def _collect_boundaries(
 
         symbol = _enclosing_symbol(symbols_by_file, file_path, line)
         if symbol is not None:
-            candidates.append(
-                _boundary_candidate(symbol["fqname"], classified, file_path, line, token)
-            )
+            cand = _boundary_candidate(symbol["fqname"], classified, file_path, line, token)
+            site = (file_path, int(line))
+            if site in go_new_request_hosts:
+                cand["go_newrequest_host_checked"] = True
+                cand["go_newrequest_host"], cand["go_newrequest_url_var"] = go_new_request_hosts[
+                    site
+                ]
+            candidates.append(cand)
 
     external_roots = {_external_root(row["raw_symbol"]) for row in unresolved_rows}
     # `import fs from "node:fs"` binds the same module as `"fs"`; register the bare root
@@ -544,38 +865,24 @@ def _collect_boundaries(
             node_fs_files.add(fp)
         elif raw == "pathlib" or raw.startswith("pathlib."):
             pathlib_files.add(fp)
-        elif fp.endswith(".go") and raw == "net/http":
+        elif fp.endswith(".go") and not fp.endswith("_test.go") and raw == "net/http":
             go_http_files.add(fp)
-    go_http_client_files = (
-        {
-            r["file_path"]
-            for r in unresolved_rows
-            if r["file_path"] in go_http_files
-            and (
-                (raw := str(r.get("raw_symbol") or "")) in _GO_HTTP_CLIENT_SYMS
-                or raw.startswith(("net/http.Client.", "net/http.DefaultClient."))
-            )
-        }
-        if go_http_files
-        else set()
-    )
-    go_http_do_files = (
-        {
-            r["file_path"]
-            for r in ref_rows
-            if r["file_path"] in go_http_client_files
-            and r.get("ref_kind") == "call"
-            and _is_go_http_do_call(str(r.get("symbol_fqname") or ""))
-        }
-        | {
-            r["file_path"]
-            for r in unresolved_rows
-            if r["file_path"] in go_http_client_files
-            and r.get("ref_kind") == "call"
-            and _is_go_http_do_call(str(r.get("raw_symbol") or ""))
-        }
-        if go_http_client_files
-        else set()
+    if fact_rows:
+        for fact in fact_rows:
+            if fact.get("kind") != "import":
+                continue
+            fp = str(fact.get("file_path") or "")
+            if (
+                fp.endswith(".go")
+                and not fp.endswith("_test.go")
+                and str(fact.get("name_fqname") or "") == "net/http"
+            ):
+                go_http_files.add(fp)
+
+    go_proved_newreq_sites, go_suppressed_do_sites, go_new_request_hosts = (
+        _analyze_go_new_request_sites(fact_rows or (), ref_rows, unresolved_rows, go_http_files)
+        if go_http_files and fact_rows
+        else (set(), set(), {})
     )
 
     for row in ref_rows:
@@ -583,6 +890,15 @@ def _collect_boundaries(
         if fqname in symbols_by_fqname:
             continue
         fp = row["file_path"]
+        line_no = int(row["line"])
+        if fp.endswith(".go") and (
+            (
+                (fp, line_no) in go_suppressed_do_sites
+                and str(fqname).endswith(_GO_HTTP_SEND_METHOD_SUFFIXES)
+            )
+            or (fp.endswith("_test.go") and str(fqname).startswith("net/http."))
+        ):
+            continue
         ref_kind = row.get("ref_kind")
         classify_as: str | None = None
         should_consider = _external_root(fqname) in external_roots or (
@@ -613,7 +929,7 @@ def _collect_boundaries(
             consider(
                 fqname,
                 fp,
-                int(row["line"]),
+                line_no,
                 ref_kind=ref_kind,
                 ref_role=row.get("ref_role"),
                 allow_edge=True,
@@ -622,20 +938,29 @@ def _collect_boundaries(
     for row in unresolved_rows:
         raw_sym = row["raw_symbol"]
         fp = row["file_path"]
+        line_no = int(row["line"])
+        if fp.endswith(".go") and (
+            (
+                (fp, line_no) in go_suppressed_do_sites
+                and str(raw_sym).endswith(_GO_HTTP_SEND_METHOD_SUFFIXES)
+            )
+            or (fp.endswith("_test.go") and str(raw_sym).startswith("net/http."))
+        ):
+            continue
         rk = row.get("ref_kind")
         b_sym = row.get("boundary_symbol")
         if (
             b_sym is None
-            and fp in go_http_do_files
             and rk == "call"
-            and (_is_go_http_do_call(str(raw_sym)) or raw_sym in _GO_HTTP_NEW_REQUEST_SYMS)
+            and raw_sym in _GO_HTTP_NEW_REQUEST_SYMS
+            and (fp, line_no) in go_proved_newreq_sites
             and classify(raw_sym, ecos.get(fp)) is None
         ):
             b_sym = "net/http.Client.Do"
         consider(
             raw_sym,
             fp,
-            int(row["line"]),
+            line_no,
             ref_kind=rk,
             ref_role=row.get("ref_role"),
             allow_edge=True,

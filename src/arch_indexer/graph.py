@@ -1939,11 +1939,36 @@ def _collect_infra_boundaries(
                 break
             frontier = next_frontier
 
+    def go_local_url_host(cand: dict[str, Any]) -> str | None:
+        """Host of ``u := "https://host/..." + id`` when the function sets ``u`` only once."""
+        var, sym = cand.get("go_newrequest_url_var"), symbols_by_fqname.get(cand["source_fqname"])
+        if not var or not sym or not sym.get("start_line") or not sym.get("end_line"):
+            return None
+        try:
+            text = (repo / cand["file"]).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        body = text.splitlines()[int(sym["start_line"]) - 1 : int(sym["end_line"])]
+        name = re.escape(var)
+        sets = [ln for ln in body if re.search(rf"\b{name}\b[\w\s,]*(:=|\+?=(?!=))|&{name}\b", ln)]
+        if len(sets) != 1:
+            return None
+        found = re.fullmatch(rf'\s*{name}\s*:=\s*"https?://([\w.-]+)(?::\d+)?[/?][^"]*".*', sets[0])
+        host = found[1].lower() if found else None
+        return None if host in _LOCAL_HOSTS else host
+
     for cand in boundary_candidates:
         if cand["target"] != "ext:http":
             remaining_candidates.append(cand)
             continue
-        hit = best_host_for(cand["source_fqname"], cand["file"], cand.get("line"))
+        if cand.get("go_newrequest_host_checked"):
+            checked_host = cand.get("go_newrequest_host") or go_local_url_host(cand)
+            if not checked_host:
+                remaining_candidates.append(cand)
+                continue
+            hit = (checked_host, {"path": cand["file"], "line": cand["line"]})
+        else:
+            hit = best_host_for(cand["source_fqname"], cand["file"], cand.get("line"))
         if hit is None:
             remaining_candidates.append(cand)
             continue
@@ -2654,6 +2679,7 @@ def build_graph(
         eco_by_file=eco_by_file,
         suppressed_http_sites=suppressed_http_sites,
         call_arg_overrides=call_arg_overrides,
+        fact_rows=all_fact_rows,
     )
 
     boundary_scan_skipped: list[dict[str, Any]] = []
