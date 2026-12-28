@@ -742,3 +742,42 @@ def test_unknown_prefix_does_not_falsely_match_path_scoped_guard(tmp_path: Path)
     assert rows[0]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
 
 
+def test_hono_chained_dynamic_basepath_does_not_poison_sibling_routes(tmp_path: Path) -> None:
+    repo = tmp_path / "hono_chained_dyn_base"
+    repo.mkdir()
+    (repo / "package.json").write_text('{"name":"app","dependencies":{"hono":"^4.0.0"}}')
+    (repo / "sub.ts").write_text(
+        "import { Hono } from 'hono'\n"
+        "const sub = new Hono()\n"
+        "sub.get('/items', (c) => c.json([]))\n"
+        "export default sub\n"
+    )
+    (repo / "index.ts").write_text(
+        "import { Hono } from 'hono'\n"
+        "import sub from './sub'\n"
+        "const cfg = { prefix: process.env.API_PREFIX as string }\n"
+        "const needUser = async (c: any, next: any) => {\n"
+        "  if (!c.get('user')) return c.text('no', 401)\n"
+        "  await next()\n"
+        "}\n"
+        "const h = (c: any) => c.text('ok')\n"
+        "const app = new Hono()\n"
+        "app.use('/users/*', needUser)\n"
+        "app.get('/health', h)\n"
+        "app.basePath(cfg.prefix).get('/users', h)\n"
+        "app.route('/v1', sub)\n"
+        "export default app\n"
+    )
+    store, _ = _full_index(repo, tmp_path / "c")
+    try:
+        by_path = {r["route_or_trigger"]: r for r in _http_rows(store)}
+    finally:
+        store.close()
+    assert set(by_path) == {"/health", "/users", "/v1/items"}
+    assert by_path["/health"]["confidence"] == "exact"
+    assert by_path["/v1/items"]["confidence"] == "exact"
+    assert by_path["/users"]["confidence"] == "partial"
+    assert by_path["/users"]["auth_status"] != AUTH_STATUS_PROTECTED
+
+
+

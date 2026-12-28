@@ -5320,14 +5320,10 @@ class _HonoApps:
             recv_key = (r["file_path"], r["_express_receiver"])
             resolved_key = self._app(r["file_path"], r["_express_receiver"], names)
             r["_hono_verified"] = recv_key in verified or resolved_key in verified
-            if (
-                recv_key in self.fn_params
-                or (
-                    "@" in r["_express_receiver"]
-                    and recv_key not in self.layers.apps
-                    and recv_key not in self.layers.mounted
-                )
-                or r.get("_prefix_unknown")
+            if recv_key in self.fn_params or (
+                "@" in r["_express_receiver"]
+                and recv_key not in self.layers.apps
+                and recv_key not in self.layers.mounted
             ):
                 unknown_parents.add(recv_key)
         _apply_express_mount_prefixes(
