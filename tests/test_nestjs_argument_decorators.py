@@ -320,3 +320,140 @@ def test_open_twins_never_protected(tmp_path: Path) -> None:
     eps = _index(tmp_path / "fake_reflector", fake_reflector_files)
     assert len(eps) == 1
     assert eps[0]["auth_status"] != "protected"
+
+
+def test_base_controller_public_metadata_inherited_with_subclass_guard(tmp_path: Path) -> None:
+    files = _base_files(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "import { Auth } from './auth.decorator';\n"
+        "import { BaseController } from './base.controller';\n"
+        "@Controller('cats')\n"
+        "@Auth()\n"
+        "export class CatsController extends BaseController {\n"
+        "  @Get('open')\n"
+        "  open() { return []; }\n"
+        "}\n"
+    )
+    files["src/base.controller.ts"] = (
+        "import { SetMetadata } from '@nestjs/common';\n"
+        "import { IS_PUBLIC_KEY } from './constants';\n"
+        "@SetMetadata(IS_PUBLIC_KEY, true)\n"
+        "export class BaseController {}\n"
+    )
+    eps = _index(tmp_path / "direct_base", files)
+    assert len(eps) == 1
+    assert eps[0]["auth_status"] != "protected"
+
+    chain_files = _base_files(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "import { ParentController } from './parent.controller';\n"
+        "@Controller('cats')\n"
+        "export class CatsController extends ParentController {\n"
+        "  @Get('open')\n"
+        "  open() { return []; }\n"
+        "}\n"
+    )
+    chain_files["src/parent.controller.ts"] = (
+        "import { Auth } from './auth.decorator';\n"
+        "import { GrandParentController } from './grandparent.controller';\n"
+        "@Auth()\n"
+        "export class ParentController extends GrandParentController {}\n"
+    )
+    chain_files["src/grandparent.controller.ts"] = (
+        "import { SetMetadata } from '@nestjs/common';\n"
+        "import { IS_PUBLIC_KEY } from './constants';\n"
+        "@SetMetadata(IS_PUBLIC_KEY, true)\n"
+        "export class GrandParentController {}\n"
+    )
+    eps = _index(tmp_path / "multi_base", chain_files)
+    assert len(eps) == 1
+    assert eps[0]["auth_status"] != "protected"
+
+
+def test_barrel_star_ignores_unexported_and_prefers_own_export(tmp_path: Path) -> None:
+    star_files = _base_files(
+        "import { Controller, Get, SetMetadata } from '@nestjs/common';\n"
+        "import { Auth } from './auth.decorator';\n"
+        "@Controller('cats')\n"
+        "export class CatsController {\n"
+        "  @Auth()\n"
+        "  @SetMetadata('isPublic', true)\n"
+        "  @Get('open')\n"
+        "  open() { return []; }\n"
+        "}\n"
+    )
+    del star_files["src/constants.ts"]
+    star_files["src/constants/index.ts"] = (
+        "export * from './a';\n"
+        "export * from './b';\n"
+    )
+    star_files["src/constants/a.ts"] = "const IS_PUBLIC_KEY = 'other';\n"
+    star_files["src/constants/b.ts"] = "export const IS_PUBLIC_KEY = 'isPublic';\n"
+    eps = _index(tmp_path / "star_unexported", star_files)
+    assert len(eps) == 1
+    assert eps[0]["auth_status"] != "protected"
+
+    own_files = _base_files(
+        "import { Controller, Get, SetMetadata } from '@nestjs/common';\n"
+        "import { Auth } from './auth.decorator';\n"
+        "@Controller('cats')\n"
+        "export class CatsController {\n"
+        "  @Auth()\n"
+        "  @SetMetadata('isPublic', true)\n"
+        "  @Get('open')\n"
+        "  open() { return []; }\n"
+        "}\n"
+    )
+    del own_files["src/constants.ts"]
+    own_files["src/constants/index.ts"] = (
+        "export const IS_PUBLIC_KEY = 'isPublic';\n"
+        "export * from './legacy';\n"
+    )
+    own_files["src/constants/legacy.ts"] = "export const IS_PUBLIC_KEY = 'legacy';\n"
+    eps = _index(tmp_path / "barrel_own", own_files)
+    assert len(eps) == 1
+    assert eps[0]["auth_status"] != "protected"
+
+
+def test_passport_guard_if_block_const_does_not_shadow_outer_meta_var(tmp_path: Path) -> None:
+    files = _base_files(
+        "import { Controller, Get, SetMetadata } from '@nestjs/common';\n"
+        "import { IS_PUBLIC_KEY } from './constants';\n"
+        "import { Auth } from './auth.decorator';\n"
+        "@Controller('cats')\n"
+        "export class CatsController {\n"
+        "  @Auth()\n"
+        "  @SetMetadata(IS_PUBLIC_KEY, true)\n"
+        "  @Get('open')\n"
+        "  open() { return []; }\n"
+        "}\n"
+    )
+    files["src/jwt.guard.ts"] = (
+        "import { ExecutionContext, Injectable } from '@nestjs/common';\n"
+        "import { Reflector } from '@nestjs/core';\n"
+        "import { AuthGuard } from '@nestjs/passport';\n"
+        "import { IS_PUBLIC_KEY } from './constants';\n"
+        "const OTHER_KEY = 'otherKey';\n"
+        "@Injectable()\n"
+        "export class JwtAccessTokenGuard extends AuthGuard('jwt-access-token') {\n"
+        "  constructor(private readonly reflector: Reflector) { super(); }\n"
+        "  canActivate(context: ExecutionContext) {\n"
+        "    const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [\n"
+        "      context.getHandler(),\n"
+        "      context.getClass(),\n"
+        "    ]);\n"
+        "    if (context.getType() !== 'http') {\n"
+        "      const isPublic = this.reflector.getAllAndOverride<boolean>(OTHER_KEY, [\n"
+        "        context.getHandler(),\n"
+        "        context.getClass(),\n"
+        "      ]);\n"
+        "      throw new Error('non-http');\n"
+        "    }\n"
+        "    if (isPublic) return true;\n"
+        "    return super.canActivate(context);\n"
+        "  }\n"
+        "}\n"
+    )
+    eps = _index(tmp_path / "block_scope", files)
+    assert len(eps) == 1
+    assert eps[0]["auth_status"] != "protected"
