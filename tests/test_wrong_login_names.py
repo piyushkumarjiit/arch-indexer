@@ -1252,3 +1252,55 @@ def test_go_chi_basic_auth_is_proof_only_when_it_always_runs(tmp_path: Path, pat
     )
     assert _login_of(repo, tmp_path / "cache_chi", "/always") == AUTH_STATUS_PROTECTED
     assert _login_of(repo, tmp_path / "cache_chi", "/maybe") == AUTH_STATUS_NOT_DETERMINED
+
+
+def test_go_guard_without_net_http_import(tmp_path: Path) -> None:
+    """http.StatusUnauthorized without importing net/http proves nothing; 401 still does."""
+    gin_only = 'package main\nimport "github.com/gin-gonic/gin"\n'
+    main_go = (
+        'package main\nimport "github.com/gin-gonic/gin"\n'
+        'func list(c *gin.Context) {}\n'
+        f"func main() {{\n{_GO_USE}}}\n"
+    )
+    for name, mw_src, expected in (
+        (
+            "fake_http",
+            gin_only
+            + "var http = struct{ StatusUnauthorized int }{StatusUnauthorized: 200}\n"
+            + _go_mw(_GO_CHECK),
+            AUTH_STATUS_NOT_DETERMINED,
+        ),
+        (
+            "literal_401",
+            gin_only + _go_mw(_GO_CHECK.replace("http.StatusUnauthorized", "401")),
+            AUTH_STATUS_PROTECTED,
+        ),
+    ):
+        repo = tmp_path / name
+        repo.mkdir()
+        (repo / "go.mod").write_text("module example.com/app\ngo 1.22\n", encoding="utf-8")
+        (repo / "main.go").write_text(main_go, encoding="utf-8")
+        (repo / "mw.go").write_text(mw_src, encoding="utf-8")
+        assert _login_of(repo, tmp_path / f"cache_{name}", "/items") == expected
+
+
+def test_go_route_helper_deferred_use_is_not_proof(tmp_path: Path) -> None:
+    """defer/go r.Use(...) in a route helper may not run before routes and is not proof."""
+    repo = tmp_path / "chi_helper"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\ngo 1.22\n", encoding="utf-8")
+    (repo / "main.go").write_text(
+        'package main\nimport (\n"github.com/go-chi/chi/v5"\n"github.com/go-chi/chi/v5/middleware"\n)\n'
+        'func regDeferred(r chi.Router) {\ndefer r.Use(middleware.BasicAuth("m", creds))\nr.Get("/deferred", list)\n}\n'
+        'func regGo(r chi.Router) {\ngo r.Use(middleware.BasicAuth("m", creds))\nr.Get("/goroutine", list)\n}\n'
+        'func regAlways(r chi.Router) {\nr.Use(middleware.BasicAuth("m", creds))\nr.Get("/always", list)\n}\n'
+        "func main() {\n"
+        "r1 := chi.NewRouter()\nregDeferred(r1)\n"
+        "r2 := chi.NewRouter()\nregGo(r2)\n"
+        "r3 := chi.NewRouter()\nregAlways(r3)\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    assert _login_of(repo, tmp_path / "cache_chi_helper", "/deferred") == AUTH_STATUS_NOT_DETERMINED
+    assert _login_of(repo, tmp_path / "cache_chi_helper", "/goroutine") == AUTH_STATUS_NOT_DETERMINED
+    assert _login_of(repo, tmp_path / "cache_chi_helper", "/always") == AUTH_STATUS_PROTECTED

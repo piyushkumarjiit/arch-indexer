@@ -658,7 +658,6 @@ def _go_refuses_strangers(decl: Node, src: bytes, imports: Mapping[str, str]) ->
     if (
         text(decl.child_by_field_name("result")) != "gin.HandlerFunc"
         or imports.get("gin") != "github.com/gin-gonic/gin"
-        or imports.get("http", "net/http") != "net/http"
         or _go_local_names(decl, src) & {"gin", "http"}
         or [s.type for s in steps] != ["return_statement"]
     ):
@@ -669,11 +668,12 @@ def _go_refuses_strangers(decl: Node, src: bytes, imports: Mapping[str, str]) ->
         return False
     c = text(made[0].child_by_field_name("parameters"))[1:].removesuffix("*gin.Context)")
     then = _go_steps(inner[0].child_by_field_name("consequence"))
+    refused = _GO_REFUSED if imports.get("http") == "net/http" else ("401", "403")
     return (
         inner[0].child_by_field_name("initializer") is None
         and text(inner[0].child_by_field_name("condition")) == f'{c}.GetHeader("Authorization")==""'
         and len(then) == 2
-        and text(then[0]) in {f"{c}.AbortWithStatus({code})" for code in _GO_REFUSED}
+        and text(then[0]) in {f"{c}.AbortWithStatus({code})" for code in refused}
         and text(then[1]) == "return"
     )
 
@@ -2591,13 +2591,15 @@ class GoPlugin(LanguagePlugin):
                     mn == "Use" or (r_fw == "pocketbase" and mn in ("BindFunc", "Bind"))
                 ) and recv in ar:
                     pfxs, mws, pmws = ar[recv]
+                    pmw = (
+                        _proven_middleware_names(ca, src, raw_imp)
+                        if _go_runs_always(node)
+                        else ()
+                    )
                     ar[recv] = (
                         pfxs,
                         mws + tuple(m for m in _middleware_names(ca, src, raw_imp) if m not in mws),
-                        pmws
-                        + tuple(
-                            m for m in _proven_middleware_names(ca, src, raw_imp) if m not in pmws
-                        ),
+                        pmws + tuple(m for m in pmw if m not in pmws),
                     )
                 op_ch = rchain(fn.child_by_field_name("operand"), ar, lv) if recv else None
                 if (
