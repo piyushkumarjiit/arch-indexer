@@ -563,6 +563,156 @@ def test_go_conditional_mount_keeps_prior_guards(tmp_path: Path) -> None:
             },
             "/open",
         ),
+        (
+            "go-unguarded-listen-before-wrapped",
+            {
+                "go.mod": "module example.com/app\n\ngo 1.22\n",
+                "main.go": (
+                    "package main\n"
+                    'import "net/http"\n'
+                    "func LoggedIn(next http.Handler) http.Handler {\n"
+                    "\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n"
+                    '\t\tif r.Header.Get("Authorization") == "" {\n'
+                    '\t\t\thttp.Error(w, "no", 401)\n'
+                    "\t\t\treturn\n"
+                    "\t\t}\n"
+                    "\t\tnext.ServeHTTP(w, r)\n"
+                    "\t})\n"
+                    "}\n"
+                    "func list(w http.ResponseWriter, r *http.Request) {}\n"
+                    "func main() {\n"
+                    "\tmux := http.NewServeMux()\n"
+                    '\tmux.HandleFunc("GET /open", list)\n'
+                    '\tgo http.ListenAndServe(":8081", mux)\n'
+                    '\thttp.ListenAndServe(":8080", LoggedIn(mux))\n'
+                    "}\n"
+                ),
+            },
+            "/open",
+        ),
+        (
+            "wrapped-listen-before-go-unguarded",
+            {
+                "go.mod": "module example.com/app\n\ngo 1.22\n",
+                "main.go": (
+                    "package main\n"
+                    'import "net/http"\n'
+                    "func LoggedIn(next http.Handler) http.Handler {\n"
+                    "\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n"
+                    '\t\tif r.Header.Get("Authorization") == "" {\n'
+                    '\t\t\thttp.Error(w, "no", 401)\n'
+                    "\t\t\treturn\n"
+                    "\t\t}\n"
+                    "\t\tnext.ServeHTTP(w, r)\n"
+                    "\t})\n"
+                    "}\n"
+                    "func list(w http.ResponseWriter, r *http.Request) {}\n"
+                    "func main() {\n"
+                    "\tmux := http.NewServeMux()\n"
+                    '\tmux.HandleFunc("GET /open", list)\n'
+                    '\thttp.ListenAndServe(":8080", LoggedIn(mux))\n'
+                    '\tgo http.ListenAndServe(":8081", mux)\n'
+                    "}\n"
+                ),
+            },
+            "/open",
+        ),
+        (
+            "if-unguarded-listen-no-return-before-wrapped",
+            {
+                "go.mod": "module example.com/app\n\ngo 1.22\n",
+                "main.go": (
+                    "package main\n"
+                    'import (\n\t"log"\n\t"net/http"\n)\n'
+                    "func LoggedIn(next http.Handler) http.Handler {\n"
+                    "\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n"
+                    '\t\tif r.Header.Get("Authorization") == "" {\n'
+                    '\t\t\thttp.Error(w, "no", 401)\n'
+                    "\t\t\treturn\n"
+                    "\t\t}\n"
+                    "\t\tnext.ServeHTTP(w, r)\n"
+                    "\t})\n"
+                    "}\n"
+                    "func list(w http.ResponseWriter, r *http.Request) {}\n"
+                    "func main() {\n"
+                    "\tmux := http.NewServeMux()\n"
+                    '\tmux.HandleFunc("GET /open", list)\n'
+                    "\tdevMode := true\n"
+                    "\tif devMode {\n"
+                    '\t\tlog.Fatal(http.ListenAndServe(":8080", mux))\n'
+                    "\t}\n"
+                    '\thttp.ListenAndServe(":8080", LoggedIn(mux))\n'
+                    "}\n"
+                ),
+            },
+            "/open",
+        ),
+        (
+            "factory-two-returns-one-unguarded",
+            {
+                "go.mod": "module example.com/app\n\ngo 1.22\n",
+                "main.go": (
+                    "package main\n"
+                    'import (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+                    "func LoggedIn(next http.Handler) http.Handler {\n"
+                    "\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n"
+                    '\t\tif r.Header.Get("Authorization") == "" {\n'
+                    '\t\t\thttp.Error(w, "no", 401)\n'
+                    "\t\t\treturn\n"
+                    "\t\t}\n"
+                    "\t\tnext.ServeHTTP(w, r)\n"
+                    "\t})\n"
+                    "}\n"
+                    "func list(w http.ResponseWriter, r *http.Request) {}\n"
+                    "func newRouter(dev bool) chi.Router {\n"
+                    "\tg := chi.NewRouter()\n"
+                    "\tg.Use(LoggedIn)\n"
+                    "\to := chi.NewRouter()\n"
+                    "\tif dev {\n"
+                    "\t\treturn o\n"
+                    "\t}\n"
+                    "\treturn g\n"
+                    "}\n"
+                    "func main() {\n"
+                    "\tr := newRouter(true)\n"
+                    '\tr.Get("/open", list)\n'
+                    "}\n"
+                ),
+            },
+            "/open",
+        ),
+        (
+            "factory-with-branch-and-fresh-unguarded",
+            {
+                "go.mod": "module example.com/app\n\ngo 1.22\n",
+                "main.go": (
+                    "package main\n"
+                    'import (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+                    "func LoggedIn(next http.Handler) http.Handler {\n"
+                    "\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n"
+                    '\t\tif r.Header.Get("Authorization") == "" {\n'
+                    '\t\t\thttp.Error(w, "no", 401)\n'
+                    "\t\t\treturn\n"
+                    "\t\t}\n"
+                    "\t\tnext.ServeHTTP(w, r)\n"
+                    "\t})\n"
+                    "}\n"
+                    "func list(w http.ResponseWriter, r *http.Request) {}\n"
+                    "func newRouter(dev bool) chi.Router {\n"
+                    "\tr := chi.NewRouter()\n"
+                    "\tif dev {\n"
+                    "\t\treturn chi.NewRouter()\n"
+                    "\t}\n"
+                    "\treturn r.With(LoggedIn)\n"
+                    "}\n"
+                    "func main() {\n"
+                    "\tr := newRouter(true)\n"
+                    '\tr.Get("/open", list)\n'
+                    "}\n"
+                ),
+            },
+            "/open",
+        ),
     ],
 )
 def test_go_open_shapes_never_protected(

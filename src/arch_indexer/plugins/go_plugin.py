@@ -2456,6 +2456,7 @@ class GoPlugin(LanguagePlugin):
         graph: MountGraph[GoGuard] = MountGraph()
         fn_fqs = {f[1] for f in fns}
         returned_router: dict[str, list[NodeId]] = {}
+        non_nil_returns: Counter[str] = Counter()
         heuristic_ret: set[tuple[str, NodeId]] = set()
         local_vars: dict[str, list[NodeId]] = {}
         has_parent: set[NodeId] = set()
@@ -2723,6 +2724,16 @@ class GoPlugin(LanguagePlugin):
                             and expr_list[0].named_children
                             else expr_list[0]
                         )
+                        if text(r0, src) != "nil":
+                            p_ret = node.parent
+                            in_lit = False
+                            while p_ret is not None and p_ret != decl:
+                                if p_ret.type == "func_literal":
+                                    in_lit = True
+                                    break
+                                p_ret = p_ret.parent
+                            if not in_lit:
+                                non_nil_returns[fq] += 1
                         if (ret_nid := router_of(r0)) is not None:
                             gp_pfx, gp_known = group_prefix(r0)
                             if gp_pfx or not gp_known or r0.type == "call_expression":
@@ -2779,21 +2790,17 @@ class GoPlugin(LanguagePlugin):
                         graph.add_guard(r_nid, order_pos=node.start_byte, guard=g)
                     ft_call = text(fn_node, src)
                     if (
-                        raw_imps.get("http") == "net/http"
+                        "http" not in names
+                        and raw_imps.get("http") == "net/http"
                         and ft_call
                         in ("http.ListenAndServe", "http.ListenAndServeTLS", "http.Serve")
-                        and not saw_return
-                        and _go_server_runs_always(node)
                     ):
                         h_idx = 3 if ft_call == "http.ListenAndServeTLS" else 1
                         if len(args) > h_idx:
                             inner_h, srv_wrappers = _unwrap_net_http_handler(args[h_idx], src)
-                            if (
-                                srv_wrappers
-                                and (mux_nid := router_of(inner_h)) is not None
-                                and mux_nid not in tainted_nids
-                                and (
-                                    g := guard_from_nodes(
+                            if (mux_nid := router_of(inner_h)) is not None:
+                                g = (
+                                    guard_from_nodes(
                                         srv_wrappers,
                                         src,
                                         mod,
@@ -2803,9 +2810,21 @@ class GoPlugin(LanguagePlugin):
                                         recv_struct_fq,
                                         names,
                                     )
+                                    if srv_wrappers
+                                    else None
                                 )
-                            ):
-                                graph.add_guard(mux_nid, order_pos=-1, guard=g)
+                                if g is not None and any(is_p for _, is_p in g):
+                                    if (
+                                        not saw_return
+                                        and _go_server_runs_always(node)
+                                        and mux_nid not in tainted_nids
+                                    ):
+                                        graph.add_guard(mux_nid, order_pos=-1, guard=g)
+                                else:
+                                    tainted_nids.add(mux_nid)
+                                    graph.clear_guards_where(
+                                        mux_nid, lambda gd: tuple((m, False) for m, _ in gd)
+                                    )
                     if (
                         (mname == "Route" and len(args) == 2)
                         or (mname == "Group" and len(args) == 1)
@@ -2945,13 +2964,17 @@ class GoPlugin(LanguagePlugin):
                 graph.add_mount(up_nid, tgt, prefix=mp, prefix_known=mk, order_pos=pos)
 
         for key_nid, t in deferred_ret_binds:
+            ambiguous = non_nil_returns[t] != 1 or len(returned_router.get(t, ())) != 1
             for tgt in returned_router.get(t, ()):
                 if tgt in has_parent:
-                    graph.add_mount(tgt, key_nid, order_pos=sys.maxsize)
+                    if ambiguous:
+                        graph.mark_unknown_parent(key_nid)
+                    else:
+                        graph.add_mount(tgt, key_nid, order_pos=sys.maxsize)
                     continue
                 # A fresh router has no address of its own: ``key_nid`` is that same router.
                 for g in graph.guards_on(tgt):
-                    if (t, tgt) in heuristic_ret:
+                    if ambiguous or (t, tgt) in heuristic_ret:
                         g = tuple((m, False) for m, _ in g)
                     graph.add_guard(key_nid, order_pos=0, guard=g)
 
