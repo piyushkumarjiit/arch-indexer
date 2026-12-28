@@ -1601,22 +1601,19 @@ _EXTERNAL_HTTP_CLIENT_TYPES: dict[str, str] = {
     "HttpClient": "java.net.http.HttpClient",
     "HttpClient.Builder": "java.net.http.HttpClient.Builder",
 }
+def _build_wildcard_pkg_map(types_by_short: dict[str, str]) -> dict[str, dict[str, str]]:
+    by_pkg: dict[str, dict[str, str]] = {}
+    for short_name, fq_name in types_by_short.items():
+        suffix = f".{short_name}"
+        if fq_name.endswith(suffix):
+            by_pkg.setdefault(fq_name[: -len(suffix)], {})[short_name] = fq_name
+    return by_pkg
+
+
 _EXTERNAL_HTTP_CLIENT_TYPE_SET: frozenset[str] = frozenset(_EXTERNAL_HTTP_CLIENT_TYPES.values())
-_EXTERNAL_HTTP_CLIENT_WILDCARD_PKGS: dict[str, dict[str, str]] = {
-    "org.springframework.web.client": {
-        "RestTemplate": "org.springframework.web.client.RestTemplate",
-        "RestClient": "org.springframework.web.client.RestClient",
-        "RestClient.Builder": "org.springframework.web.client.RestClient.Builder",
-    },
-    "org.springframework.web.reactive.function.client": {
-        "WebClient": "org.springframework.web.reactive.function.client.WebClient",
-        "WebClient.Builder": "org.springframework.web.reactive.function.client.WebClient.Builder",
-    },
-    "java.net.http": {
-        "HttpClient": "java.net.http.HttpClient",
-        "HttpClient.Builder": "java.net.http.HttpClient.Builder",
-    },
-}
+_EXTERNAL_HTTP_CLIENT_WILDCARD_PKGS: dict[str, dict[str, str]] = _build_wildcard_pkg_map(
+    _EXTERNAL_HTTP_CLIENT_TYPES
+)
 _EXTERNAL_HTTP_PACKAGE_PREFIXES: tuple[str, ...] = (
     "org.springframework.web.client.",
     "org.springframework.web.reactive.function.client.",

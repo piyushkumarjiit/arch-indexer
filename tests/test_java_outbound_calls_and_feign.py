@@ -313,3 +313,30 @@ def test_java_constructor_only_kafka_producer_emits_no_edge(tmp_path: Path) -> N
     assert publishes == [], (
         f"constructor-only new KafkaProducer<>() must emit no publishes edge, got {publishes}"
     )
+
+
+def test_feign_client_with_preceding_annotation_preserves_literal_host(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "pom.xml", _POM_XML)
+    _write(
+        repo / "src" / "main" / "java" / "a" / "BillingClient.java",
+        (
+            "package a;\n"
+            "import org.springframework.cloud.openfeign.FeignClient;\n"
+            "import org.springframework.validation.annotation.Validated;\n"
+            "import org.springframework.web.bind.annotation.GetMapping;\n"
+            "@Validated\n"
+            '@FeignClient(name = "billing", url = "https://api.acmebilling.io")\n'
+            "public interface BillingClient {\n"
+            '  @GetMapping("/pay") String pay();\n'
+            "}\n"
+        ),
+    )
+
+    graph, ep_rows = _index_and_graph(repo, tmp_path)
+    assert [r for r in ep_rows if r["kind"] == "http"] == []
+    targets = {e["target"] for e in _http_edges(graph)}
+    assert "ext:host:api.acmebilling.io" in targets, (
+        f"expected ext:host:api.acmebilling.io when @FeignClient follows @Validated, got {targets}"
+    )
+    assert "ext:http" not in targets, f"unexpected unknown-host ext:http in {targets}"

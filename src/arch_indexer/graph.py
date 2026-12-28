@@ -1522,13 +1522,15 @@ def _collect_infra_boundaries(
                 file_syms = symbols_by_file.get(fp, ())
                 iface_syms = [
                     s
-                    for s in symbols_by_fqname.values()
-                    if s.get("file_path") == fp
-                    and s.get("kind") in ("interface", "class")
-                    and int(s.get("start_line") or 0) >= d_line
+                    for s in file_syms
+                    if s.get("kind") in ("interface", "class")
+                    and int(s.get("start_line") or 0) <= d_line <= int(s.get("end_line") or 0)
                 ]
                 iface_sym = (
-                    min(iface_syms, key=lambda s: int(s.get("start_line") or 0))
+                    min(
+                        iface_syms,
+                        key=lambda s: int(s.get("end_line") or 0) - int(s.get("start_line") or 0),
+                    )
                     if iface_syms
                     else None
                 )
