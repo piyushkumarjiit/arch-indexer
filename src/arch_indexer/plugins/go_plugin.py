@@ -699,6 +699,44 @@ def _go_server_runs_always(call: Node) -> bool:
     return False
 
 
+def _go_only_served_by(decl: Node, served: Node, is_own_fn: Callable[[Node], bool]) -> bool:
+    """Whether the router variable ``served`` reaches no server but the call it is an argument of.
+
+    Every other mention must register routes on it (``mux.Handle(...)``), be its declaration, or
+    hand it to a function of this project. Anything else, such as ``&http.Server{Handler: mux}``
+    or a second ``http.ListenAndServe``, may serve it without the wrapper.
+    """
+    if served.type != "identifier":
+        return False
+    stack = [decl]
+    while stack:
+        n = stack.pop()
+        stack.extend(n.named_children)
+        if n.type != "identifier" or n.text != served.text or n.start_byte == served.start_byte:
+            continue
+        up = n.parent
+        above = up.parent if up is not None else None
+        if up is None or above is None:
+            return False
+        if up.type == "selector_expression":
+            field = up.child_by_field_name("field")
+            ok = (
+                above.type == "call_expression"
+                and above.child_by_field_name("function") == up
+                and field is not None
+                and field.text != b"ServeHTTP"
+            )
+        elif up.type == "argument_list":
+            ok = is_own_fn(above)
+        elif up.type == "expression_list":
+            ok = above.type == "short_var_declaration" and above.child_by_field_name("left") == up
+        else:
+            ok = up.type == "var_spec" and up.child_by_field_name("name") == n
+        if not ok:
+            return False
+    return True
+
+
 def _go_header_var_copy(stmt: Node, hdrs: set[str], src: bytes) -> str | None:
     """Return ``tok`` if ``stmt`` is ``tok := <hdr>`` or ``var tok = <hdr>``."""
 
@@ -2530,6 +2568,15 @@ class GoPlugin(LanguagePlugin):
             while pending:
                 action, node, scope, ltypes = pending.pop()
 
+                def own_call(
+                    call: Node,
+                    src: bytes = src,
+                    mod: str = mod,
+                    imports: dict[str, str] = imports,
+                    ltypes: dict[str, str] = ltypes,
+                ) -> bool:
+                    return callee(call, src, mod, imports, ltypes) in fn_fqs
+
                 def bind(
                     ident: Node,
                     scope: dict[str, NodeId] = scope,
@@ -2717,6 +2764,16 @@ class GoPlugin(LanguagePlugin):
                 if node.type == "return_statement":
                     saw_return = True
                     expr_list = [c for c in node.named_children]
+                    p_ret = node.parent
+                    while p_ret is not None and p_ret != decl and p_ret.type != "func_literal":
+                        p_ret = p_ret.parent
+                    if p_ret == decl:
+                        first = expr_list[0] if expr_list else None
+                        if first is not None and first.type == "expression_list":
+                            first = first.named_children[0] if first.named_children else first
+                        # A bare return hands back a named result, whatever was last put in it.
+                        if first is None or text(first, src) != "nil":
+                            non_nil_returns[fq] += 1
                     if expr_list:
                         r0 = (
                             expr_list[0].named_children[0]
@@ -2724,16 +2781,6 @@ class GoPlugin(LanguagePlugin):
                             and expr_list[0].named_children
                             else expr_list[0]
                         )
-                        if text(r0, src) != "nil":
-                            p_ret = node.parent
-                            in_lit = False
-                            while p_ret is not None and p_ret != decl:
-                                if p_ret.type == "func_literal":
-                                    in_lit = True
-                                    break
-                                p_ret = p_ret.parent
-                            if not in_lit:
-                                non_nil_returns[fq] += 1
                         if (ret_nid := router_of(r0)) is not None:
                             gp_pfx, gp_known = group_prefix(r0)
                             if gp_pfx or not gp_known or r0.type == "call_expression":
@@ -2798,9 +2845,12 @@ class GoPlugin(LanguagePlugin):
                         h_idx = 3 if ft_call == "http.ListenAndServeTLS" else 1
                         if len(args) > h_idx:
                             inner_h, srv_wrappers = _unwrap_net_http_handler(args[h_idx], src)
-                            if (mux_nid := router_of(inner_h)) is not None:
-                                g = (
-                                    guard_from_nodes(
+                            if (
+                                srv_wrappers
+                                and inner_h is not None
+                                and (mux_nid := router_of(inner_h)) is not None
+                                and (
+                                    g := guard_from_nodes(
                                         srv_wrappers,
                                         src,
                                         mod,
@@ -2809,22 +2859,18 @@ class GoPlugin(LanguagePlugin):
                                         ltypes,
                                         recv_struct_fq,
                                         names,
+                                        allow_proven=(
+                                            not saw_return
+                                            and _go_server_runs_always(node)
+                                            and mux_nid not in tainted_nids
+                                            and mux_nid not in has_parent
+                                            and mux_nid in local_vars.get(fq, ())
+                                            and _go_only_served_by(decl, inner_h, own_call)
+                                        ),
                                     )
-                                    if srv_wrappers
-                                    else None
                                 )
-                                if g is not None and any(is_p for _, is_p in g):
-                                    if (
-                                        not saw_return
-                                        and _go_server_runs_always(node)
-                                        and mux_nid not in tainted_nids
-                                    ):
-                                        graph.add_guard(mux_nid, order_pos=-1, guard=g)
-                                else:
-                                    tainted_nids.add(mux_nid)
-                                    graph.clear_guards_where(
-                                        mux_nid, lambda gd: tuple((m, False) for m, _ in gd)
-                                    )
+                            ):
+                                graph.add_guard(mux_nid, order_pos=-1, guard=g)
                     if (
                         (mname == "Route" and len(args) == 2)
                         or (mname == "Group" and len(args) == 1)

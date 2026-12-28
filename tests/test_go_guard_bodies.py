@@ -794,7 +794,7 @@ def test_go_if_err_listen_and_serve_protects_top_level(tmp_path: Path) -> None:
 
 
 def test_go_net_http_handler_factory_preserved(tmp_path: Path) -> None:
-    """Handler factory call `mux.HandleFunc("GET /items", makeHandler(db))` resolves to makeHandler."""
+    """`mux.HandleFunc("GET /items", makeHandler(db))` resolves to makeHandler."""
     repo = tmp_path / "factory"
     cache = tmp_path / "cache_factory"
     repo.mkdir()
@@ -822,3 +822,105 @@ def test_go_net_http_handler_factory_preserved(tmp_path: Path) -> None:
     assert len(eps) == 1
     assert eps[0]["route_or_trigger"] == "/items"
     assert eps[0]["name"] == "makeHandler"
+
+
+_LOGIN_PKG = (
+    'package auth\n\nimport "net/http"\n\n'
+    "func Login(next http.Handler) http.Handler {\n"
+    "\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n"
+    '\t\tif r.Header.Get("Authorization") == "" {\n'
+    '\t\t\thttp.Error(w, "no", http.StatusUnauthorized)\n\t\t\treturn\n\t\t}\n'
+    "\t\tnext.ServeHTTP(w, r)\n\t})\n}\n"
+)
+_LIST = "func list(w http.ResponseWriter, r *http.Request) {}\n"
+
+
+def test_go_plain_server_keeps_router_guards(tmp_path: Path) -> None:
+    """Serving a router directly does not undo the guards registered on it with ``Use``."""
+    statuses = _index_go(
+        tmp_path,
+        "plain_server",
+        {
+            "go.mod": "module ex.com/a\n\ngo 1.22\n\nrequire github.com/go-chi/chi/v5 v5.0.0\n",
+            "auth/a.go": _LOGIN_PKG,
+            "api/api.go": (
+                'package api\n\nimport (\n\t"net/http"\n\n\t"github.com/go-chi/chi/v5"\n)\n\n'
+                'func Items(r chi.Router) { r.Get("/items", list) }\n\n' + _LIST
+            ),
+            "main.go": (
+                'package main\n\nimport (\n\t"net/http"\n\n\t"ex.com/a/api"\n\t"ex.com/a/auth"\n'
+                '\t"github.com/go-chi/chi/v5"\n)\n\n'
+                "func main() {\n\tr := chi.NewRouter()\n\tr.Use(auth.Login)\n\tapi.Items(r)\n"
+                '\thttp.ListenAndServe(":3000", r)\n}\n'
+            ),
+        },
+    )
+    assert statuses["/items"] == [AUTH_STATUS_PROTECTED]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ('\thttp.ListenAndServe(":80", auth.Login(mux))\n', AUTH_STATUS_PROTECTED),
+        (
+            '\tadd(mux)\n\thttp.ListenAndServe(":80", auth.Login(mux))\n',
+            AUTH_STATUS_PROTECTED,
+        ),
+        (
+            '\ts := &http.Server{Addr: ":81", Handler: mux}\n\tgo s.ListenAndServe()\n'
+            '\thttp.ListenAndServe(":80", auth.Login(mux))\n',
+            AUTH_STATUS_NOT_DETERMINED,
+        ),
+        (
+            '\tvar h http.Handler = mux\n\tgo http.ListenAndServe(":81", h)\n'
+            '\thttp.ListenAndServe(":80", auth.Login(mux))\n',
+            AUTH_STATUS_NOT_DETERMINED,
+        ),
+        (
+            '\tgo http.ListenAndServe(":80", auth.Login(mux))\n\thttp.ListenAndServe(":81", mux)\n',
+            AUTH_STATUS_NOT_DETERMINED,
+        ),
+    ],
+)
+def test_go_server_wrapper_counts_only_for_its_sole_server(
+    tmp_path: Path, body: str, expected: str
+) -> None:
+    """A login wrapped round the server is proof only if nothing else can serve the mux."""
+    statuses = _index_go(
+        tmp_path,
+        "sole_server",
+        {
+            "go.mod": "module ex.com/a\n\ngo 1.22\n",
+            "auth/a.go": _LOGIN_PKG,
+            "main.go": (
+                'package main\n\nimport (\n\t"net/http"\n\n\t"ex.com/a/auth"\n)\n\n' + _LIST + "\n"
+                'func add(m *http.ServeMux) { m.HandleFunc("/there", list) }\n\n'
+                'func main() {\n\tmux := http.NewServeMux()\n\tmux.HandleFunc("/here", list)\n'
+                + body
+                + "}\n"
+            ),
+        },
+    )
+    assert statuses["/here"] == [expected]
+
+
+def test_go_bare_return_makes_router_factory_ambiguous(tmp_path: Path) -> None:
+    """A bare return may hand back another router than the guarded one."""
+    statuses = _index_go(
+        tmp_path,
+        "bare_return",
+        {
+            "go.mod": "module ex.com/a\n\ngo 1.22\n\nrequire github.com/go-chi/chi/v5 v5.0.0\n",
+            "auth/a.go": _LOGIN_PKG,
+            "main.go": (
+                'package main\n\nimport (\n\t"net/http"\n\n\t"ex.com/a/auth"\n'
+                '\t"github.com/go-chi/chi/v5"\n)\n\n' + _LIST + "\n"
+                "func build(dev bool) (r chi.Router) {\n\tg := chi.NewRouter()\n"
+                "\tg.Use(auth.Login)\n\tif dev {\n\t\tr = chi.NewRouter()\n\t\treturn\n\t}\n"
+                "\treturn g\n}\n\n"
+                'func main() {\n\tr := build(true)\n\tr.Get("/here", list)\n'
+                '\thttp.ListenAndServe(":3000", r)\n}\n'
+            ),
+        },
+    )
+    assert statuses["/here"] == [AUTH_STATUS_NOT_DETERMINED]
