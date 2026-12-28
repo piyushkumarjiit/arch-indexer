@@ -412,7 +412,13 @@ def test_python_ast_parse_sites_handle_recursion_error(tmp_path: Path) -> None:
 def test_enclosing_func_name_and_roles_match_old_walk() -> None:
     import tree_sitter_python as tspython
 
-    from arch_indexer.core.ast_roles import classify_ast_node, collect_imported_packages
+    from arch_indexer.core.ast_roles import (
+        RefRole,
+        classify_ast_node,
+        classify_ast_roles,
+        classify_python_call_qualifiers,
+        collect_imported_packages,
+    )
     from arch_indexer.facts import extract_facts
     from arch_indexer.plugins.python_plugin import _build_tree_index, _enclosing_func_name
 
@@ -479,6 +485,76 @@ top_call()
     )
     facts_base = extract_facts("python", "m.py", src_bytes, root, "m")
     assert facts_fast == facts_base
+
+    expected_facts = {
+        ("import", "os", None),
+        ("import", "pkg", None),
+        ("decorator", "dec_mod", None),
+        ("call", "dec_mod", None),
+        ("call", "y.run", "m.outer"),
+        ("inherits", "Helper", "m.outer.InnerCls"),
+        ("decorator", "dec_method", "m.outer.InnerCls"),
+        ("call", "self.call", "m.outer.InnerCls.amethod"),
+        ("decorator", "dec_nested", "m.outer.InnerCls"),
+        ("call", "x.deep", "m.outer.InnerCls.nested.deepest"),
+        ("call", "deepest", "m.outer.InnerCls.nested"),
+        ("call", "a", "m.outer"),
+        ("register", "a", "m.outer"),
+        ("decorator", "dec_async", None),
+        ("call", "os.getcwd", "m.top_async"),
+        ("call", "top_call", None),
+    }
+    actual_facts = {(f["kind"], f["name_text"], f["enclosing_fqname"]) for f in facts_fast}
+    assert actual_facts == expected_facts
+
+    # Independent oracle for enclosing function names and AST roles on representative positions.
+    roles_by_pos = classify_ast_roles(
+        src_bytes,
+        "python",
+        [
+            (2, 7),   # os in `import os`
+            (5, 1),   # dec_mod
+            (6, 13),  # Helper in `x: Helper`
+            (9, 19),  # Helper in `class InnerCls(Helper)`
+            (12, 24), # call in `self.call()`
+            (17, 25), # deep in `x.deep()`
+            (24, 11), # os in `os.getcwd()`
+            (26, 0),  # top_lambda
+            (26, 25), # attr in `z.attr`
+            (27, 0),  # top_call
+        ],
+    )
+    assert roles_by_pos == {
+        (2, 7): RefRole.IMPORT,
+        (5, 1): RefRole.DECORATOR,
+        (6, 13): RefRole.TYPE_REF,
+        (9, 19): RefRole.TYPE_REF,
+        (12, 24): RefRole.METHOD_CALL,
+        (17, 25): RefRole.METHOD_CALL,
+        (24, 11): RefRole.UNKNOWN,
+        (26, 0): RefRole.WRITE,
+        (26, 25): RefRole.FIELD_READ,
+        (27, 0): RefRole.METHOD_CALL,
+    }
+    assert classify_python_call_qualifiers(src_bytes, [(24, 11)]) == {
+        (24, 11): ("getcwd", RefRole.METHOD_CALL),
+    }
+
+    enclosing_by_text: dict[str, str | None] = {}
+    stack = [root]
+    while stack:
+        n = stack.pop()
+        if n.type == "call":
+            txt = src_bytes[n.start_byte : n.end_byte].decode("utf-8")
+            enclosing_by_text[txt] = _enclosing_func_name(
+                n, src_bytes, tree_index.enclosing_func_by_id
+            )
+        stack.extend(n.named_children)
+    assert enclosing_by_text["self.call()"] == "amethod"
+    assert enclosing_by_text["x.deep()"] == "deepest"
+    assert enclosing_by_text["deepest()"] == "nested"
+    assert enclosing_by_text["os.getcwd()"] == "top_async"
+    assert enclosing_by_text["top_call()"] is None
 
 
 def test_many_calls_linear_step_growth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

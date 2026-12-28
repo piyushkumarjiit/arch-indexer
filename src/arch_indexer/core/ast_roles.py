@@ -286,6 +286,31 @@ def _python_call_role(node: Node, source: bytes) -> RefRole:
     return RefRole.CONSTRUCTOR_CALL if name[:1].isupper() else RefRole.METHOD_CALL
 
 
+def _build_python_tree_maps(root: Node) -> tuple[dict[int, Node | None], dict[int, int]]:
+    parent_by_id: dict[int, Node | None] = {}
+    anc_flags_by_id: dict[int, int] = {}
+    stack: list[tuple[Node, Node | None, int]] = [(root, None, 0)]
+    while stack:
+        node, parent, flags = stack.pop()
+        nid = node.id
+        parent_by_id[nid] = parent
+        anc_flags_by_id[nid] = flags
+        children = node.children
+        if not children:
+            continue
+        ntype = node.type
+        child_flags = flags
+        if ntype in ("import_statement", "import_from_statement"):
+            child_flags |= PY_ANC_IMPORT
+        elif ntype == "decorator":
+            child_flags |= PY_ANC_DECORATOR
+        elif ntype == "type":
+            child_flags |= PY_ANC_TYPE
+        for child in children:
+            stack.append((child, node, child_flags))
+    return parent_by_id, anc_flags_by_id
+
+
 def _classify_python(
     node: Node,
     source: bytes,
@@ -447,16 +472,17 @@ def classify_python_call_qualifiers(
     source_bytes = source.encode("utf-8") if isinstance(source, str) else source
     root = Parser(ts_lang).parse(source_bytes).root_node
     lines = source_bytes.split(b"\n")
+    parent_by_id, _ = _build_python_tree_maps(root)
     results: dict[tuple[int, int], tuple[str, RefRole]] = {}
     for pos in positions:
         node = _node_at_pos(root, lines, pos)
         if node is None:
             continue
-        parent = node.parent
+        parent = parent_by_id.get(node.id)
         if (
             _is_field(parent, "attribute", "object", node)
             and parent is not None
-            and _is_field(parent.parent, "call", "function", parent)
+            and _is_field(parent_by_id.get(parent.id), "call", "function", parent)
             and (attr := parent.child_by_field_name("attribute")) is not None
         ):
             results[pos] = (_text(attr, source_bytes), _python_call_role(attr, source_bytes))
@@ -638,6 +664,10 @@ def classify_ast_roles(
     root = Parser(ts_lang).parse(source_bytes).root_node
     lines = source_bytes.split(b"\n")
     imported_pkgs = collect_imported_packages(root, lang_key, source_bytes)
+    parent_by_id: dict[int, Node | None] | None = None
+    anc_flags_by_id: dict[int, int] | None = None
+    if lang_key == "python":
+        parent_by_id, anc_flags_by_id = _build_python_tree_maps(root)
 
     results: dict[tuple[int, int], RefRole] = {}
     for pos in positions:
@@ -645,7 +675,14 @@ def classify_ast_roles(
         results[pos] = (
             RefRole.UNKNOWN
             if node is None
-            else classify_ast_node(node, lang_key, source_bytes, imported_pkgs)
+            else classify_ast_node(
+                node,
+                lang_key,
+                source_bytes,
+                imported_pkgs,
+                parent_by_id=parent_by_id,
+                anc_flags_by_id=anc_flags_by_id,
+            )
         )
     return results
 

@@ -3457,6 +3457,7 @@ class _Resolver:
         module: str,
         parse_call: Node,
         source_bytes: bytes,
+        parent_by_id: Mapping[int, Node | None] | None = None,
     ) -> bool:
         """Whether ``parse_call``'s receiver is an ArgumentParser or builder result."""
         fn_node = parse_call.child_by_field_name("function")
@@ -3473,7 +3474,9 @@ class _Resolver:
             return self._is_argparse_target(module, callee_text)
         if expr_node.type in ("identifier", "attribute"):
             text = re.sub(r"\s+", "", _get_node_text(expr_node, source_bytes))
-            local_bindings = _enclosing_local_bindings(parse_call, source_bytes)
+            local_bindings = _enclosing_local_bindings(
+                parse_call, source_bytes, parent_by_id=parent_by_id
+            )
             head = text.split(".", 1)[0]
             if head in local_bindings:
                 if expr_node.type == "identifier":
@@ -4928,7 +4931,7 @@ class PythonPlugin(LanguagePlugin):
                         "line": anchor.start_point[0] + 1,
                         "col": anchor.start_point[1],
                         "ref_kind": "call",
-                        "ref_role": _python_ref_role(anchor, source_bytes),
+                        "ref_role": _python_ref_role(anchor, source_bytes, tree_index=tree_index),
                     }
                 )
             if (
@@ -5149,7 +5152,7 @@ class PythonPlugin(LanguagePlugin):
                     "line": arg.start_point[0] + 1,
                     "col": arg.start_point[1],
                     "ref_kind": "read",
-                    "ref_role": _python_ref_role(arg, source_bytes),
+                    "ref_role": _python_ref_role(arg, source_bytes, tree_index=tree_index),
                 }
             )
 
@@ -5179,7 +5182,7 @@ class PythonPlugin(LanguagePlugin):
                             "line": n.start_point[0] + 1,
                             "col": n.start_point[1],
                             "ref_kind": "call",
-                            "ref_role": _python_ref_role(n, source_bytes),
+                            "ref_role": _python_ref_role(n, source_bytes, tree_index=tree_index),
                         }
                     )
         if record_mount:
@@ -6400,7 +6403,9 @@ class PythonPlugin(LanguagePlugin):
             matched_parse = argparse_parse_calls[0]
         elif argparse_parse_calls:
             for call_n, fn_fq, fn_line in argparse_parse_calls:
-                if resolver.is_argparse_receiver(module_name, call_n, source_bytes):
+                if resolver.is_argparse_receiver(
+                    module_name, call_n, source_bytes, parent_by_id=tree_index.parent_by_id
+                ):
                     matched_parse = (call_n, fn_fq, fn_line)
                     break
 
