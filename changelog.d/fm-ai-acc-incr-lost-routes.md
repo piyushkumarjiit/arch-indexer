@@ -1,3 +1,3 @@
 type: fixed
 
-Preserve and rebuild cross-file Python entrypoints (such as Django `ModelAdmin.get_urls()` registered from another file) during incremental updates by tracking `source_file` on `entrypoints` and including `.register(` files in `PythonPlugin.partial_reindex_paths`.
+An incremental update no longer loses HTTP routes that one Python file registers for another, such as Django admin `get_urls()` routes registered from a different file. After a small edit, the updated index now holds the same routes as a full index.
