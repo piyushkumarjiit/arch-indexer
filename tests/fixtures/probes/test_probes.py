@@ -46,10 +46,6 @@ LOGIN_XFAILS: dict[str, str] = {
     "nest-4-app-guard": "NestJS APP_GUARD provider not propagated to controller routes",
     "nest-5-app-guard-public": "NestJS APP_GUARD + @Public() metadata not resolved on controller",
     "nest-6-useGlobalGuards": "NestJS app.useGlobalGuards() not propagated to controller routes",
-    "go-5-chi-custom": "Go Chi custom middleware body not inspected for 401 response",
-    "go-6-chi-with": "Go Chi r.With(mw) inline middleware not tracked",
-    "go-7-std-wrap-route": "Go net/http handler wrapper LoggedIn(...) not inspected",
-    "go-8-std-wrap-server": "Go net/http server wrapper LoggedIn(mux) not inspected",
 }
 
 NEXT2_XFAILS: dict[str, str] = {

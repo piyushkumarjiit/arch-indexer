@@ -92,6 +92,13 @@ class MountGraph(Generic[GuardT]):
         entries = sorted(self._guards.get(node_id, ()), key=lambda e: e.order_pos)
         return tuple(entry.guard for entry in entries)
 
+    def clear_guards_where(self, node_id: NodeId, transform: Any) -> None:
+        """Transform every guard already registered on ``node_id`` in place."""
+        if entries := self._guards.get(node_id):
+            self._guards[node_id] = [
+                _GuardEntry(order_pos=e.order_pos, guard=transform(e.guard)) for e in entries
+            ]
+
     def add_mount(
         self,
         parent: NodeId,
