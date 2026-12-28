@@ -438,7 +438,8 @@ def test_go_newrequest_same_line_do_not_dropped(tmp_path: Path) -> None:
             "sameline.go": (
                 'package svc\n\nimport "net/http"\n\n'
                 "func SameLine(c *http.Client) {\n"
-                '    req, _ := http.NewRequest("GET", "https://sameline.example.com/v1", nil); c.Do(req)\n'
+                '    req, _ := http.NewRequest("GET", "https://sameline.example.com/v1", nil);'
+                " c.Do(req)\n"
                 "}\n"
             )
         },
@@ -463,7 +464,8 @@ def test_go_newrequest_same_func_does_not_match_prior_or_param_send(tmp_path: Pa
                 "}\n\n"
                 "func OtherReq() *http.Request { return nil }\n\n"
                 "func SendIncomingThenServeHTTP(\n"
-                "    c *http.Client, incoming *http.Request, h http.Handler, w http.ResponseWriter,\n"
+                "    c *http.Client, incoming *http.Request,"
+                " h http.Handler, w http.ResponseWriter,\n"
                 ") {\n"
                 "    c.Do(incoming)\n"
                 '    req, _ := http.NewRequest("GET", "/internal", nil)\n'
