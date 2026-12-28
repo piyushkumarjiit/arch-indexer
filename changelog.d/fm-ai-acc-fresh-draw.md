@@ -1,0 +1,3 @@
+- Added `bench/draw_fresh.py` for deterministic, hash-sorted fresh public project selection with template/example exclusions, `benchmarks/corpus.toml` and optional `--exclude-file` filtering (without leaking exclusion counts or names), and dated commit-pinned snapshots.
+- Updated `bench/score.py` `compute_totals` and `_score_boundaries` to report per-project median recall, count of projects at 90% or better, worst project, and exhaustive `fp_rate` for outside-service calls.
+- Added the sanitized probe suite under `tests/fixtures/probes/` with recorded baseline results and strict `xfail` markers, plus `docs/benchmark-labelling-guide.md`.
