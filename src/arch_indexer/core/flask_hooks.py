@@ -84,6 +84,10 @@ def _around(n: Node, kind: str = "function_definition") -> Node | None:
     return up
 
 
+# Calls that make a session, or a dict that may become one.
+_SESSION_MADE = re.compile(r"(Session|Dict)$|^(session_class|dict)$")
+
+
 def _login_key(key: Node | None) -> bool:
     raw = (key.text or b"").decode("utf-8", "replace") if key else ""
     text = re.sub(r"^[rRuUfFbB]+(?=['\"])", "", raw).strip("\"'")
@@ -117,7 +121,9 @@ def _bound(fn: Node | None) -> dict[str, list[tuple[Node, Node | None]]]:
         for n in _walk(fn):
             kind = n.parent.type if n.type == "identifier" and n.parent else ""
             imp = n.parent.parent if kind == "dotted_name" and n.parent else None
-            defined = kind in {"function_definition", "class_definition"} and _f(n.parent, "name") == n
+            defined = (
+                kind in {"function_definition", "class_definition"} and _f(n.parent, "name") == n
+            )
             if defined and _around(n.parent) == fn:
                 found.setdefault(_txt(n), []).append((n, None))
                 continue
@@ -404,28 +410,8 @@ class HookReader:
             return
         if kind == "call":
             self.runs(_f(n, "function") or n, _txt(_f(n, "arguments")))
-            if self.whole:
-                fn_node = _f(n, "function") or n
-                ctor = _txt(_f(fn_node, "attribute")) or _txt(fn_node)
-                if re.search(r"(Session|Dict)$|^session_class$|^__init__$", ctor):
-                    fn = _around(n)
-                    init_params = (
-                        {
-                            _txt(_f(p, "name") or p)
-                            for p in _kids(_f(fn, "parameters"))
-                            if (_f(p, "name") or p).type == "identifier"
-                        }
-                        if fn and _txt(_f(fn, "name")) == "__init__"
-                        else set()
-                    )
-                    for arg in _kids(_f(n, "arguments")):
-                        if arg.type == "keyword_argument":
-                            continue
-                        if arg.type == "dictionary_splat" or not (
-                            arg.type in {"none", "dictionary"}
-                            or (arg.type == "identifier" and _txt(arg) in init_params)
-                        ):
-                            raise _Exit("unresolved")
+            if self.whole and self.fills(n):
+                raise _Exit("unresolved")
         if (
             (kind == "subscript" and _stored(n) and _ID_WRITE.search(_txt(n)))
             or (self.whole and _stored(n) and re.split(r"\W", _txt(n))[0] in self.stranger.bound)
@@ -477,6 +463,46 @@ class HookReader:
             self._given[key] = hit
         return self._given[key]
 
+    def fills(self, call: Node) -> bool:
+        """Whether a call may make a session or dict that already holds a login."""
+        fn = _f(call, "function") or call
+        names = [_txt(_f(fn, "attribute")) or _txt(fn), self.library(fn).rpartition(".")[2]]
+        if names[0] == "__init__":  # of the class it names, or of any base of the class around it
+            around = _around(call, "class_definition")
+            of_base = _txt(_f(fn, "object")).startswith("super(")
+            bases = _f(around, "superclasses") if of_base and around else _f(fn, "object")
+            names = re.findall(r"\w+", _txt(bases))
+        if not any(_SESSION_MADE.search(name) for name in names):
+            return False
+        for arg in _kids(_f(call, "arguments")):
+            if arg.type == "keyword_argument":
+                if _txt(_f(arg, "name")) == "initial" and not self.stored_data(_f(arg, "value")):
+                    return True
+            elif not self.stored_data(arg):
+                return True
+        return False
+
+    def stored_data(self, n: Node | None) -> bool:
+        """Whether ``n`` holds what an earlier session held, or pairs that are read themselves."""
+        if n is None or n.type in {"none", "dictionary"}:
+            return n is not None and not any(c.type == "dictionary_splat" for c in _kids(n))
+        if n.type == "call":  # ``serializer.loads(value)``, with the value not written in the code
+            args = _f(n, "arguments")
+            loads = _txt(_f(_f(n, "function"), "attribute")) == "loads"
+            return loads and args is not None and not any(c.type == "string" for c in _walk(args))
+        if n.type != "identifier" or (fn := _around(n)) is None:
+            return False
+        if len(found := _bound(fn).get(_txt(n), [])) != 1:
+            return False
+        at, value = found[0]
+        if value is not None:
+            return value.type == "call" and self.stored_data(value)
+        if at.parent and at.parent.type == "function_definition":
+            return True  # a function, such as ``on_update``, is no login
+        if _around(at) != fn or not at.parent or "parameter" not in at.parent.type:
+            return False
+        return _txt(_f(fn, "name")) in {"__init__", "open_session", "save_session"}
+
     def runs(self, fn: Node, args: str = "") -> None:
         """What is called must have a name that leads to its code."""
         attr = _txt(_f(fn, "attribute"))
@@ -484,8 +510,7 @@ class HookReader:
         lib = self.library(fn)
         dynamic = _DYNAMIC.match(lib.rpartition(".")[2] + args) or _DYNAMIC.match(name + args)
         if dynamic or (
-            self.whole
-            and re.match(r"(setdefault|update|fromkeys)\(|dict\((?!\s*\))", name + args)
+            self.whole and re.match(r"(setdefault|update|fromkeys)\(|dict\(.*=", name + args)
         ):
             raise _Exit("unresolved")
         if fn.type == "lambda" or (attr and lib and not self.is_given(name)):

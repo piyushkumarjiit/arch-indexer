@@ -571,6 +571,14 @@ def test_django_answers_are_not_used_for_a_flask_user(tmp_path: Path, ask: str) 
     assert not _protected(tmp_path, {"app.py": TOP + guard + ROUTE})
 
 
+def _opens(made: str, before: str = "") -> str:
+    """An app whose session interface opens every session with the expression ``made``."""
+    return (
+        f"{SESSIONS}{before}class S(SecureCookieSessionInterface):\n"
+        f"    def open_session(self, a, r):\n        return {made}\napp.session_interface = S()"
+    )
+
+
 @pytest.mark.parametrize(
     "hook",
     [
@@ -578,25 +586,30 @@ def test_django_answers_are_not_used_for_a_flask_user(tmp_path: Path, ask: str) 
         HOOK + 'session[f"user_id"] = 1',
         HOOK + 'session[u"user_id"] = 1',
         HOOK + 'session.setdefault(f"user_id", 1)',
-        f'{SESSIONS}class S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return {{f"user_id": 1}}\napp.session_interface = S()',
+        _opens('{f"user_id": 1}'),
         HOOK + 'tok = request.headers.get("X-Token")\n    if (tok := "guest"):\n        ' + SIGN,
         HOOK + "session.get = lambda *a: 1",
-        f'{SESSIONS}class S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return {{"\\x75ser_id": 1}}\napp.session_interface = S()',
-        f'{SESSIONS}class S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return {{"user" "_id": 1}}\napp.session_interface = S()',
-        f'{SESSIONS}K = "user_id"\nclass S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return {{K: 1}}\napp.session_interface = S()',
-        f'{SESSIONS}class S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return SecureCookieSession(user_id=1)\napp.session_interface = S()',
-        f'{SESSIONS}class S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return dict([("user_id", 1)])\napp.session_interface = S()',
-        f'{SESSIONS}class S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return dict.fromkeys(["user_id"], 1)\napp.session_interface = S()',
-        f'{SESSIONS}class S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return SecureCookieSession([("user_id", 1)])\napp.session_interface = S()',
-        f'{SESSIONS}class S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return self.session_class([("user_id", 1)])\napp.session_interface = S()',
+        _opens('{"\\x75ser_id": 1}'),
+        _opens('{"user" "_id": 1}'),
+        _opens("{K: 1}", 'K = "user_id"\n'),
+        _opens("SecureCookieSession(user_id=1)"),
+        _opens('dict([("user_id", 1)])'),
+        _opens('dict.fromkeys(["user_id"], 1)'),
+        _opens('SecureCookieSession([("user_id", 1)])'),
+        _opens('self.session_class([("user_id", 1)])'),
         "from werkzeug.datastructures import CallbackDict\n"
-        f'{SESSIONS}class S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return CallbackDict([("user_id", 1)])\napp.session_interface = S()',
-        f'{SESSIONS}PAIRS = [("user_id", 1)]\nclass S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return SecureCookieSession(PAIRS)\napp.session_interface = S()',
-        f'{SESSIONS}DATA = {{"user_id": 1}}\nclass S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return SecureCookieSession(**DATA)\napp.session_interface = S()',
-        f'tok = "guest"\n{HOOK}if False:\n        tok = request.headers.get("X-Token")\n    global tok\n    if tok:\n        {SIGN}',
-        HOOK + 'tok = request.headers.get("X-Token")\n    import math as tok\n    if tok:\n        ' + SIGN,
-        HOOK + 'tok = request.headers.get("X-Token")\n    def tok():\n        pass\n    if tok:\n        ' + SIGN,
-        HOOK + 'tok = request.headers.get("X-Token")\n    class tok:\n        pass\n    if tok:\n        ' + SIGN,
+        + _opens('CallbackDict([("user_id", 1)])'),
+        _opens("SecureCookieSession(PAIRS)", 'PAIRS = [("user_id", 1)]\n'),
+        _opens("SecureCookieSession(**DATA)", 'DATA = {"user_id": 1}\n'),
+        f'tok = "guest"\n{HOOK}if False:\n        tok = request.headers.get("X-Token")\n'
+        f"    global tok\n    if tok:\n        {SIGN}",
+        HOOK
+        + 'tok = request.headers.get("X-Token")\n    import math as tok\n    if tok:\n        '
+        + SIGN,
+        f'{HOOK}tok = request.headers.get("X-Token")\n'
+        f"    def tok():\n        pass\n    if tok:\n        {SIGN}",
+        f'{HOOK}tok = request.headers.get("X-Token")\n'
+        f"    class tok:\n        pass\n    if tok:\n        {SIGN}",
     ],
     ids=[
         "raw_string_key",
@@ -659,6 +672,64 @@ def test_server_side_callback_dict_session_interface_keeps_protected(tmp_path: P
         "        if not sid:\n"
         '            return self.session_class(sid="anon")\n'
         "        return self.session_class(sid=sid)\n"
+        "app.session_interface = ServerSessionInterface()\n"
+    )
+    assert _protected(tmp_path, {"app.py": TOP + GUARD + sessions + ROUTE})
+
+
+MAKE = "    def make(self, data):\n        return SecureCookieSession(data)\n"
+FILLED = "class Filled(SecureCookieSession):\n    def __init__(self):\n"
+FILLED += "        super().__init__(PAIRS)\n"
+
+
+@pytest.mark.parametrize(
+    ("made", "method", "extra", "closed"),
+    [
+        ("SecureCookieSession()", "", "", True),
+        ("SecureCookieSession(None)", "", "", True),
+        ('SecureCookieSession(initial=[("user_id", 1)])', "", "", False),
+        ("self.session_class(initial=PAIRS)", "", "", False),
+        ('SCS([("user_id", 1)])', "", "", False),
+        ("SecureCookieSession({**MORE})", "", "", False),
+        ("SecureCookieSession(json.loads('{\"user_id\": 1}'))", "", "", False),
+        ("self.make(PAIRS)", MAKE, "", False),
+        ("Filled()", "", FILLED, False),
+    ],
+)
+def test_a_new_session_may_not_be_filled_from_code(
+    tmp_path: Path, made: str, method: str, extra: str, closed: bool
+) -> None:
+    sessions = (
+        f"{SESSIONS}import json\nfrom flask.sessions import SecureCookieSession as SCS\n"
+        f'PAIRS = [("user_id", 1)]\nMORE = dict(PAIRS)\n{extra}'
+        f"class S(SecureCookieSessionInterface):\n{method}"
+        f"    def open_session(self, app, request):\n        return {made}\n"
+        "app.session_interface = S()\n"
+    )
+    assert _protected(tmp_path, {"app.py": TOP + GUARD + sessions + ROUTE}) is closed
+
+
+def test_a_stored_session_that_is_loaded_again_keeps_protected(tmp_path: Path) -> None:
+    """The pattern of Flask-Session and CTFd: load what an earlier request saved."""
+    sessions = (
+        "from flask.sessions import SessionInterface, SessionMixin, TaggedJSONSerializer\n"
+        "from werkzeug.datastructures import CallbackDict\nfrom store import cache\n"
+        "class Row:\n    def __init__(self, **kwargs):\n        super().__init__(**kwargs)\n"
+        "class ServerSession(CallbackDict, SessionMixin):\n"
+        "    def __init__(self, initial=None, sid=None):\n"
+        "        def on_update(self):\n            self.modified = True\n"
+        "        CallbackDict.__init__(self, initial, on_update)\n"
+        "        self.sid = sid\n"
+        "class ServerSessionInterface(SessionInterface):\n"
+        "    serializer = TaggedJSONSerializer()\n    session_class = ServerSession\n"
+        "    def open_session(self, app, request):\n"
+        '        sid = request.cookies.get(app.config["SESSION_COOKIE_NAME"])\n'
+        "        row = Row(sid=sid)\n        val = cache.get(sid)\n"
+        "        if val is not None:\n            data = self.serializer.loads(val)\n"
+        "            return self.session_class(data, sid=sid)\n"
+        "        return self.session_class(sid=sid)\n"
+        "    def save_session(self, app, session, response):\n"
+        "        cache.set(session.sid, self.serializer.dumps(dict(session)))\n"
         "app.session_interface = ServerSessionInterface()\n"
     )
     assert _protected(tmp_path, {"app.py": TOP + GUARD + sessions + ROUTE})
