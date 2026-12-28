@@ -685,3 +685,60 @@ def test_hono_namespace_imported_handler_no_star(tmp_path: Path) -> None:
     assert "*" not in rows[0]["symbol_fqname"]
     assert rows[0]["symbol_fqname"].endswith(".list")
 
+
+def test_unknown_prefix_does_not_falsely_match_path_scoped_guard(tmp_path: Path) -> None:
+    exp = tmp_path / "exp_unk_pfx"
+    exp.mkdir()
+    (exp / "package.json").write_text('{"name":"app","dependencies":{"express":"^4.19.0"}}')
+    (exp / "auth.ts").write_text(_GUARD_TS)
+    (exp / "sub.ts").write_text(
+        "import { Router } from 'express'\n"
+        "const r = Router()\n"
+        "r.get('/users', (_req, res) => res.send('ok'))\n"
+        "export default r\n"
+    )
+    (exp / "app.ts").write_text(
+        "import express from 'express'\n"
+        "import { guard } from './auth'\n"
+        "import sub from './sub'\n"
+        "const cfg = { prefix: process.env.API_PREFIX }\n"
+        "const app = express()\n"
+        "app.use('/users', guard)\n"
+        "app.use(cfg.prefix, sub)\n"
+    )
+    store, _ = _full_index(exp, tmp_path / "c_exp")
+    try:
+        rows = _http_rows(store)
+    finally:
+        store.close()
+    assert len(rows) == 1
+    assert rows[0]["route_or_trigger"] == "/users"
+    assert rows[0]["confidence"] == "partial"
+    assert rows[0]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+
+    hono = tmp_path / "hono_unk_base"
+    hono.mkdir()
+    (hono / "package.json").write_text('{"name":"app","dependencies":{"hono":"^4.0.0"}}')
+    (hono / "index.ts").write_text(
+        "import { Hono } from 'hono'\n"
+        "const cfg = { prefix: process.env.API_PREFIX as string }\n"
+        "const needUser = async (c: any, next: any) => {\n"
+        "  if (!c.get('user')) return c.text('no', 401)\n"
+        "  await next()\n"
+        "}\n"
+        "const api = new Hono().basePath(cfg.prefix)\n"
+        "api.use('/users/*', needUser)\n"
+        "api.get('/users', (c) => c.json([]))\n"
+        "export default api\n"
+    )
+    store, _ = _full_index(hono, tmp_path / "c_hono")
+    try:
+        rows = _http_rows(store)
+    finally:
+        store.close()
+    assert len(rows) == 1
+    assert rows[0]["route_or_trigger"] == "/users"
+    assert rows[0]["confidence"] == "partial"
+    assert rows[0]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+
+

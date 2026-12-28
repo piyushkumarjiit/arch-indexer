@@ -4770,9 +4770,8 @@ def _apply_express_mount_prefixes(
         ep_guards = ep.pop("_express_guards", [])
         trailing_slash = bool(ep.pop("_trailing_slash", False))
         node_id = (ep["file_path"], recv)
-        local_prefix_unknown = bool(ep.pop("_prefix_unknown", False)) or (
-            node_id in (unknown_parents or ())
-        )
+        ep_prefix_unknown = bool(ep.pop("_prefix_unknown", False))
+        local_prefix_unknown = ep_prefix_unknown or (node_id in (unknown_parents or ()))
         order_pos = ep_spot.pos if isinstance(ep_spot, _Spot) else 0
         composed = graph.compose_route(node_id, path=ep["route_or_trigger"], order_pos=order_pos)
         if len(composed) > 1 and node_id in (unknown_parents or ()):
@@ -4791,7 +4790,11 @@ def _apply_express_mount_prefixes(
             if guard_names is not None:
                 chain: list[tuple[tuple[str, str], _Spot | None, str]] = []
                 prev_spot: _Spot | None = ep_spot if isinstance(ep_spot, _Spot) else None
-                cur_path: str = ep["route_or_trigger"]
+                cur_path: str = (
+                    _normalize_route_path("?", ep["route_or_trigger"])
+                    if ep_prefix_unknown
+                    else ep["route_or_trigger"]
+                )
                 for idx in range(len(cp.node_path) - 1, -1, -1):
                     cur_node = cp.node_path[idx]
                     if idx == len(cp.node_path) - 1:
@@ -4818,9 +4821,18 @@ def _apply_express_mount_prefixes(
                                         chosen_pfx, chosen_known, raw_spot = e_pfx, e_known, e_spot
                                         break
                             else:
-                                chosen_pfx, chosen_known, raw_spot = cands[0]
+                                chosen_pfx, chosen_known, raw_spot = next(
+                                    (
+                                        c
+                                        for c in cands
+                                        if cp.prefix_unknown and (not c[1] or c[0] is None)
+                                    ),
+                                    cands[0],
+                                )
                         if chosen_known and chosen_pfx is not None:
                             cur_path = _normalize_route_path(chosen_pfx, cur_path)
+                        else:
+                            cur_path = _normalize_route_path("?", cur_path)
                         if raw_spot == "same":
                             node_spot = prev_spot
                         elif isinstance(raw_spot, _Spot):
