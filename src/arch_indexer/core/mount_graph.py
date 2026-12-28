@@ -74,25 +74,17 @@ class MountGraph(Generic[GuardT]):
         if max_paths < 1:
             raise ValueError("max_paths must be >= 1")
         self._max_paths = max_paths
-        self._nodes: set[NodeId] = set()
         self._unknown_parents: set[NodeId] = set()
         self._incoming: dict[NodeId, list[_MountEdge]] = {}
         self._escaping_children: dict[NodeId, list[_MountEdge]] = {}
         self._guards: dict[NodeId, list[_GuardEntry[GuardT]]] = {}
 
-    def add_node(self, node_id: NodeId, *, unknown_parent: bool = False) -> None:
-        """Register a router node, optionally marking its parent as unreadable."""
-        self._nodes.add(node_id)
-        if unknown_parent:
-            self._unknown_parents.add(node_id)
-
     def mark_unknown_parent(self, node_id: NodeId) -> None:
         """Mark ``node_id`` as having an unreadable parent/creator."""
-        self.add_node(node_id, unknown_parent=True)
+        self._unknown_parents.add(node_id)
 
     def add_guard(self, node_id: NodeId, *, order_pos: int, guard: GuardT) -> None:
         """Register a guard on ``node_id`` at registration position ``order_pos``."""
-        self._nodes.add(node_id)
         self._guards.setdefault(node_id, []).append(_GuardEntry(order_pos=order_pos, guard=guard))
 
     def add_mount(
@@ -106,8 +98,6 @@ class MountGraph(Generic[GuardT]):
         escape_guards: bool = False,
     ) -> None:
         """Register a mount edge ``parent -> child`` at ``order_pos``."""
-        self._nodes.add(parent)
-        self._nodes.add(child)
         effective_known = prefix_known and prefix is not None
         edge = _MountEdge(
             parent=parent,
