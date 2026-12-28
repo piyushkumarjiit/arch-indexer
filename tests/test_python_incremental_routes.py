@@ -206,3 +206,158 @@ def test_incremental_python_preserves_cross_file_registered_routes(tmp_path: Pat
         tier2_only=True,
     )
     _assert_matches_full_index(repo, inc_cache, tmp_path, "admin-unregister")
+
+
+def test_incremental_cross_unit_registration_preserves_routes(tmp_path: Path) -> None:
+    """Purges across units must not delete cross-unit entrypoints inserted by earlier units."""
+    repo = tmp_path / "repo"
+    inc_cache = tmp_path / "cache-inc"
+    app_admin = repo / "app_admin"
+    core = repo / "core"
+    app_admin.mkdir(parents=True)
+    core.mkdir(parents=True)
+    (app_admin / "__init__.py").write_text("", encoding="utf-8")
+    (core / "__init__.py").write_text("", encoding="utf-8")
+    (core / "admin_items.py").write_text(
+        """\
+from django.contrib import admin
+from django.urls import path
+
+
+class Item:
+    pass
+
+
+class ItemAdmin(admin.ModelAdmin):
+    def get_urls(self):
+        return [
+            path("export/", self.admin_site.admin_view(self.export_items), name="export"),
+            *super().get_urls(),
+        ]
+
+    def export_items(self, request):
+        return None
+""",
+        encoding="utf-8",
+    )
+    (app_admin / "admin.py").write_text(
+        """\
+from core.admin_items import Item, ItemAdmin
+
+
+def register_admin(admin_site):
+    admin_site.register(Item, ItemAdmin)
+""",
+        encoding="utf-8",
+    )
+
+    run_index(
+        repo,
+        cache_dir=inc_cache,
+        docs_dir=str(repo / "docs"),
+        force_full=True,
+        offline=True,
+        tier2_only=True,
+    )
+    assert "/admin/core/item/export/" in {row[3] for row in _snapshot_entrypoints(inc_cache)}
+
+    admin_items = core / "admin_items.py"
+    admin_items.write_text(
+        admin_items.read_text(encoding="utf-8") + "\nEXTRA = 1\n",
+        encoding="utf-8",
+    )
+    run_index(
+        repo,
+        cache_dir=inc_cache,
+        docs_dir=str(repo / "docs"),
+        force_full=False,
+        offline=True,
+        tier2_only=True,
+    )
+    _assert_matches_full_index(repo, inc_cache, tmp_path, "cross-unit-edit")
+
+
+def test_incremental_partial_reindex_expansion_triggers_cross_unit_source(tmp_path: Path) -> None:
+    """Files added by partial_reindex_paths must also trigger entrypoint_sources promotion."""
+    repo = tmp_path / "repo"
+    inc_cache = tmp_path / "cache-inc"
+    pkg_a = repo / "pkg_a"
+    pkg_b = repo / "pkg_b"
+    pkg_a.mkdir(parents=True)
+    pkg_b.mkdir(parents=True)
+    (pkg_a / "__init__.py").write_text("", encoding="utf-8")
+    (pkg_b / "__init__.py").write_text("", encoding="utf-8")
+    (pkg_a / "utils.py").write_text(
+        "def foo() -> int:\n    return 1\n",
+        encoding="utf-8",
+    )
+    (pkg_b / "helper.py").write_text(
+        "from pkg_a.utils import foo\n\ndef run() -> int:\n    return foo()\n",
+        encoding="utf-8",
+    )
+    (pkg_b / "admin_items.py").write_text(
+        """\
+from functools import wraps
+from django.contrib import admin
+from django.urls import path
+from pkg_b.helper import run
+
+
+def noop_dec(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        return fn(*args, **kwargs)
+    return wrapper
+
+
+class Item:
+    pass
+
+
+class ItemAdmin(admin.ModelAdmin):
+    def get_urls(self):
+        return [
+            path("export/", self.admin_site.admin_view(self.export_items), name="export"),
+            *super().get_urls(),
+        ]
+
+    @noop_dec
+    def export_items(self, request):
+        return run()
+""",
+        encoding="utf-8",
+    )
+    (pkg_a / "admin.py").write_text(
+        """\
+from pkg_b.admin_items import Item, ItemAdmin
+
+
+def register_admin(admin_site):
+    admin_site.register(Item, ItemAdmin)
+""",
+        encoding="utf-8",
+    )
+
+    run_index(
+        repo,
+        cache_dir=inc_cache,
+        docs_dir=str(repo / "docs"),
+        force_full=True,
+        offline=True,
+        tier2_only=True,
+    )
+    assert "/admin/pkg_b/item/export/" in {row[3] for row in _snapshot_entrypoints(inc_cache)}
+
+    (pkg_a / "utils.py").write_text(
+        "def bar() -> int:\n    return 2\n",
+        encoding="utf-8",
+    )
+    run_index(
+        repo,
+        cache_dir=inc_cache,
+        docs_dir=str(repo / "docs"),
+        force_full=False,
+        offline=True,
+        tier2_only=True,
+    )
+    _assert_matches_full_index(repo, inc_cache, tmp_path, "partial-reindex-ep-sources")
