@@ -10,7 +10,12 @@ import pytest
 
 from arch_indexer.bench.fetch import VALID_TRACKS
 from arch_indexer.bench.run import run_benchmark
-from arch_indexer.bench.score import _canonical_candidates, compute_totals, score_repo
+from arch_indexer.bench.score import (
+    _canonical_candidates,
+    compute_totals,
+    format_totals_summary,
+    score_repo,
+)
 from arch_indexer.core.store import IndexStore
 
 
@@ -254,3 +259,83 @@ def test_run_benchmark_emits_totals_and_fetch_has_new_tracks(tmp_path: Path) -> 
     assert json.loads(out_json.read_text(encoding="utf-8"))["totals"] == payload["totals"]
     assert payload["totals"]["categories"]["http_routes"]["micro_recall"] == 0.75
     assert payload["totals"]["categories"]["http_routes_method_path_only"]["micro_recall"] == 1.0
+
+
+def test_compute_totals_median_at90_worst_and_exhaustive_fp_rate(tmp_path: Path) -> None:
+    results = {
+        "r1": {
+            "scores": {
+                "http_routes": {"tp": 9, "fp": 0, "fn": 1, "recall": 0.9, "precision": 1.0},
+                "external_sinks": {"tp": 2, "fp": 1, "fn": 0, "recall": 1.0, "precision": 0.6667},
+            }
+        },
+        "r2": {
+            "scores": {
+                "http_routes": {"tp": 10, "fp": 0, "fn": 0, "recall": 1.0, "precision": 1.0},
+                "external_sinks": {"tp": 1, "fp": 1, "fn": 1, "recall": 0.5, "precision": 0.5},
+            }
+        },
+        "r3": {
+            "scores": {
+                "http_routes": {"tp": 2, "fp": 0, "fn": 8, "recall": 0.2, "precision": 1.0},
+                "external_sinks": {"tp": 3, "fp": 0, "fn": 0, "recall": 1.0, "precision": 1.0},
+            }
+        },
+    }
+    totals = compute_totals(results)
+    hr = totals["categories"]["http_routes"]
+    assert hr["median_recall"] == 0.9
+    assert hr["projects_at_90"] == 2
+    assert hr["worst_recall"] == 0.2
+    assert hr["worst_project"] == "r3"
+
+    ext = totals["categories"]["external_sinks"]
+    assert ext["fp"] == 2
+    assert ext["fp_rate"] == pytest.approx(2 / 8, abs=1e-4)
+
+    summary = format_totals_summary({"totals": totals})
+    assert "http_routes: median=90.0%, >=90%=2/3, worst=r3 (20.0%)" in summary
+    assert "external_sinks:" in summary
+    assert "fp=2 (25.0%)" in summary
+
+    # Per-repo exhaustive external_sinks reports fp and fp_rate
+    key_data = {
+        "exhaustive": {"external_sinks": True},
+        "external_sinks": [
+            {"id": "EXT-1", "canonical": "ext:api.github.com", "file": "app/sync.py", "line": 12}
+        ],
+    }
+    graph = {
+        "files": [{"path": "app/sync.py", "module_id": "app.sync"}],
+        "nodes": [],
+        "edges": [
+            {"source": "n1", "target": "ext:host:api.github.com", "file": "app/sync.py"},
+            {"source": "n2", "target": "ext:host:junk.example", "file": "app/sync.py"},
+        ],
+    }
+    repo_ext = score_repo(key_data, graph=graph, db_path=tmp_path / "missing.db")["scores"][
+        "external_sinks"
+    ]
+    assert repo_ext["fp"] == 1
+    assert repo_ext["fp_rate"] == 0.5
+
+
+def test_totals_summary_shows_sink_fp_rate_when_key_labels_no_sinks(tmp_path: Path) -> None:
+    """An exhaustive key with zero labelled sinks still surfaces the detected FP sink on stdout.
+
+    Oracle: every detected sink is a false positive when the exhaustive key labels none,
+    so fp=1 and fp_rate=100%; recall is undefined, so the median is shown as '-'.
+    """
+    key_data = {"exhaustive": {"external_sinks": True}, "external_sinks": []}
+    graph = {
+        "files": [{"path": "app/main.go", "module_id": "app.main"}],
+        "nodes": [],
+        "edges": [{"source": "n1", "target": "ext:host:junk.example", "file": "app/main.go"}],
+    }
+    scores = score_repo(key_data, graph=graph, db_path=tmp_path / "missing.db")["scores"]
+    totals = compute_totals({"fresh-paste": {"scores": scores}})
+    summary = format_totals_summary({"totals": totals})
+    sink_lines = [ln for ln in summary.splitlines() if ln.strip().startswith("external_sinks:")]
+    assert len(sink_lines) == 1
+    assert "median=-" in sink_lines[0]
+    assert "fp=1 (100.0%)" in sink_lines[0]

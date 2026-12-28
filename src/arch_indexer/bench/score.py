@@ -27,6 +27,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import statistics
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -641,7 +642,10 @@ def _score_boundaries(
         if exhaustive
         else 0
     )
-    return _pr(tp, fp, len(filtered) - tp, with_precision=exhaustive)
+    res = _pr(tp, fp, len(filtered) - tp, with_precision=exhaustive)
+    if exhaustive:
+        res["fp_rate"] = round(fp / (tp + fp), 4) if (tp + fp) > 0 else 0.0
+    return res
 
 
 def _score_audit(
@@ -1165,10 +1169,10 @@ def compute_totals(results: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     categories: dict[str, dict[str, Any]] = {}
     for cat in SCORE_CATEGORIES:
         r_tp = r_fn = p_tp = p_fp = 0
-        macro_recalls: list[float] = []
+        repo_recalls: list[tuple[str, float]] = []
         macro_precisions: list[float] = []
         has_recall = cat != "audit_hygiene"
-        for repo in results.values():
+        for slug, repo in results.items():
             scores = repo.get("scores")
             if not isinstance(scores, Mapping):
                 continue
@@ -1182,7 +1186,7 @@ def compute_totals(results: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
                 p_tp += tp
                 p_fp += fp
             if has_recall and (tp + fn) > 0 and isinstance(s.get("recall"), (int, float)):
-                macro_recalls.append(float(s["recall"]))
+                repo_recalls.append((str(slug), float(s["recall"])))
             if (
                 s.get("precision") is not None
                 and isinstance(s.get("precision"), (int, float))
@@ -1190,12 +1194,23 @@ def compute_totals(results: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
             ):
                 macro_precisions.append(float(s["precision"]))
 
+        macro_recalls = [r for _, r in repo_recalls]
         r_denom = (r_tp + r_fn) if has_recall else 0
         micro_r = round(r_tp / r_denom, 4) if r_denom > 0 else None
         micro_p = round(p_tp / (p_tp + p_fp), 4) if (p_tp + p_fp) > 0 else None
         macro_r = round(sum(macro_recalls) / len(macro_recalls), 4) if macro_recalls else None
         macro_p = (
             round(sum(macro_precisions) / len(macro_precisions), 4) if macro_precisions else None
+        )
+        median_r = round(statistics.median(macro_recalls), 4) if macro_recalls else None
+        projects_at_90 = sum(1 for r in macro_recalls if r >= 0.90)
+        worst_pair = (
+            min(repo_recalls, key=lambda pair: (pair[1], pair[0])) if repo_recalls else None
+        )
+        fp_rate = (
+            round(p_fp / (p_tp + p_fp), 4)
+            if (p_tp + p_fp) > 0
+            else (0.0 if len(macro_precisions) > 0 else None)
         )
         categories[cat] = {
             "tp": r_tp,
@@ -1207,6 +1222,11 @@ def compute_totals(results: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
             "macro_recall": macro_r,
             "macro_precision": macro_p,
             "macro_f1": _f1_score(macro_r, macro_p),
+            "median_recall": median_r,
+            "projects_at_90": projects_at_90,
+            "worst_recall": round(worst_pair[1], 4) if worst_pair else None,
+            "worst_project": worst_pair[0] if worst_pair else None,
+            "fp_rate": fp_rate,
             "repos_scored_recall": len(macro_recalls),
             "repos_scored_precision": len(macro_precisions),
         }
@@ -1337,3 +1357,35 @@ def format_login_summary(payload: Mapping[str, Any]) -> str:
     if not lines:
         return ""
     return "Login summary:\n" + "\n".join(lines)
+
+
+def format_totals_summary(payload: Mapping[str, Any]) -> str:
+    """Format per-category median, >=90% count, worst project, and exhaustive FP rate."""
+    cats = (payload.get("totals") or {}).get("categories")
+    if not isinstance(cats, Mapping):
+        return ""
+    lines: list[str] = []
+    for cat in SCORE_CATEGORIES:
+        c = cats.get(cat)
+        if not isinstance(c, Mapping):
+            continue
+        if c.get("median_recall") is None and c.get("fp_rate") is None:
+            continue
+        med = (
+            f"{float(c['median_recall']) * 100:.1f}%" if c.get("median_recall") is not None else "-"
+        )
+        at90 = int(c.get("projects_at_90") or 0)
+        total_r = int(c.get("repos_scored_recall") or 0)
+        worst_p = c.get("worst_project") or "-"
+        worst_r = (
+            f"{float(c['worst_recall']) * 100:.1f}%" if c.get("worst_recall") is not None else "-"
+        )
+        fp_part = ""
+        if c.get("fp_rate") is not None:
+            fp_part = f", fp={int(c.get('fp') or 0)} ({float(c['fp_rate']) * 100:.1f}%)"
+        lines.append(
+            f"  {cat}: median={med}, >=90%={at90}/{total_r}, worst={worst_p} ({worst_r}){fp_part}"
+        )
+    if not lines:
+        return ""
+    return "Per-project summary:\n" + "\n".join(lines)
