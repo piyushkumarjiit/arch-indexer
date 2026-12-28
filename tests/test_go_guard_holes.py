@@ -554,9 +554,7 @@ def test_zap_any_beside_gin_route_is_not_a_route(tmp_path: Path) -> None:
         ),
     ],
 )
-def test_untyped_route_receiver_filtering(
-    tmp_path: Path, name: str, files: dict[str, str]
-) -> None:
+def test_untyped_route_receiver_filtering(tmp_path: Path, name: str, files: dict[str, str]) -> None:
     """Chained external log builders and bare calls are ignored; router factories stay routes."""
     eps = _index_go_eps(tmp_path, name, files)
     routes = [(ep["method"], ep["route_or_trigger"]) for ep in eps]

@@ -2817,9 +2817,7 @@ class GoPlugin(LanguagePlugin):
                             synth_up: NodeId = (rel_path, fq, rn.start_byte)
                             graph.mark_unknown_parent(synth_up)
                             has_parent.add(key)
-                            graph.add_mount(
-                                synth_up, key, prefix=gp[0], order_pos=ln.start_byte
-                            )
+                            graph.add_mount(synth_up, key, prefix=gp[0], order_pos=ln.start_byte)
                         unwrapped = (
                             rn.child_by_field_name("operand")
                             if rn is not None and rn.type == "unary_expression"
