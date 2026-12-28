@@ -394,3 +394,27 @@ def test_java_llm_create_calls_stay_requests(tmp_path: Path) -> None:
     graph, _ = _index_and_graph(repo, tmp_path)
     edges = {(str(e["source"]).rsplit(".", 1)[-1], e["target"]) for e in _http_edges(graph)}
     assert edges == {("ask", "ext:anthropic"), ("gpt", "ext:openai")}, edges
+
+
+def test_java_llm_clients_built_from_env_are_not_requests(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "pom.xml", _POM_XML)
+    _write(
+        repo / "src" / "main" / "java" / "a" / "AiConfig.java",
+        (
+            "package a;\n"
+            "import com.anthropic.client.okhttp.AnthropicOkHttpClient;\n"
+            "import com.openai.client.okhttp.OpenAIOkHttpClient;\n"
+            "import com.openai.services.blocking.chat.ChatCompletionService;\n"
+            "public class AiConfig {\n"
+            "  private ChatCompletionService chat;\n"
+            "  public Object openAi() { return OpenAIOkHttpClient.fromEnv(); }\n"
+            "  public Object claude() { return AnthropicOkHttpClient.fromEnv(); }\n"
+            "  public Object gpt(Object p) { return chat.create(p); }\n"
+            "}\n"
+        ),
+    )
+
+    graph, _ = _index_and_graph(repo, tmp_path)
+    edges = {(str(e["source"]).rsplit(".", 1)[-1], e["target"]) for e in _http_edges(graph)}
+    assert edges == {("gpt", "ext:openai")}, edges

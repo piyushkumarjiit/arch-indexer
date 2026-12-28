@@ -2469,7 +2469,15 @@ def _is_non_mutating_config_accessor(target_fqname: str, target_sym: dict[str, A
 
 
 _JAVA_CLIENT_FACTORIES = frozenset(
-    {"build", "builder", "createDefault", "defaultClient", "newBuilder", "standard"}
+    {
+        "build",
+        "builder",
+        "createDefault",
+        "defaultClient",
+        "fromEnv",
+        "newBuilder",
+        "standard",
+    }
 )
 
 
