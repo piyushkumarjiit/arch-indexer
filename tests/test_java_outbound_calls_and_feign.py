@@ -1,0 +1,292 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Tests for PR-3b: Java resolved outbound HTTP calls and @FeignClient handling."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from arch_indexer.core.config import RepoCachePaths
+from arch_indexer.graph import build_graph
+from arch_indexer.indexer import run_index
+from arch_indexer.store import IndexStore
+
+_POM_XML = (
+    "<project><modelVersion>4.0.0</modelVersion>"
+    "<groupId>a</groupId><artifactId>a</artifactId><version>1</version></project>\n"
+)
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _index_and_graph(repo: Path, tmp_path: Path) -> tuple[dict, list[dict]]:
+    cache_dir = tmp_path / "cache"
+    run_index(repo, offline=True, force_full=True, cache_dir=cache_dir)
+    index_db = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir).index_db
+    with IndexStore(index_db, read_only=True) as store:
+        ep_rows = [
+            dict(r)
+            for r in store.conn.execute(
+                "SELECT kind, name, method, route_or_trigger, file_path, symbol_fqname "
+                "FROM entrypoints"
+            ).fetchall()
+        ]
+        graph = build_graph(store, repo)
+    return graph, ep_rows
+
+
+def _http_edges(graph: dict) -> list[dict]:
+    return [e for e in graph.get("edges", []) if e.get("kind") == "http_request"]
+
+
+def test_feign_client_literal_url_emits_no_route_and_emits_host_sink(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "pom.xml", _POM_XML)
+    _write(
+        repo / "src" / "main" / "java" / "a" / "BillingClient.java",
+        (
+            "package a;\n"
+            "import org.springframework.cloud.openfeign.FeignClient;\n"
+            "import org.springframework.web.bind.annotation.GetMapping;\n"
+            '@FeignClient(name = "billing", url = "https://api.acmebilling.io")\n'
+            "public interface BillingClient {\n"
+            '  @GetMapping("/pay") String pay();\n'
+            "}\n"
+        ),
+    )
+
+    graph, ep_rows = _index_and_graph(repo, tmp_path)
+    http_routes = [r for r in ep_rows if r["kind"] == "http"]
+    assert http_routes == [], f"expected no incoming routes for @FeignClient, got {http_routes}"
+
+    targets = {e["target"] for e in _http_edges(graph)}
+    assert "ext:host:api.acmebilling.io" in targets, (
+        f"expected ext:host:api.acmebilling.io in {targets}"
+    )
+
+
+def test_feign_client_property_or_missing_url_is_unknown_host(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "pom.xml", _POM_XML)
+    _write(
+        repo / "src" / "main" / "java" / "a" / "PropClient.java",
+        (
+            "package a;\n"
+            "import org.springframework.cloud.openfeign.FeignClient;\n"
+            "import org.springframework.web.bind.annotation.PostMapping;\n"
+            '@FeignClient(name = "billing", url = "${billing.url}")\n'
+            "public interface PropClient {\n"
+            '  @PostMapping("/charge") String charge();\n'
+            "}\n"
+        ),
+    )
+    _write(
+        repo / "src" / "main" / "java" / "a" / "NamedClient.java",
+        (
+            "package a;\n"
+            "import org.springframework.cloud.openfeign.FeignClient;\n"
+            "import org.springframework.web.bind.annotation.GetMapping;\n"
+            '@FeignClient(name = "inventory")\n'
+            "public interface NamedClient {\n"
+            '  @GetMapping("/stock") String stock();\n'
+            "}\n"
+        ),
+    )
+
+    graph, ep_rows = _index_and_graph(repo, tmp_path)
+    assert [r for r in ep_rows if r["kind"] == "http"] == []
+
+    edges = _http_edges(graph)
+    by_source = {e["source"]: e["target"] for e in edges}
+    assert any(
+        src.endswith("PropClient.charge") and tgt == "ext:http" for src, tgt in by_source.items()
+    ), f"expected unknown-host ext:http for PropClient.charge, got {edges}"
+    assert any(
+        src.endswith("NamedClient.stock") and tgt == "ext:http" for src, tgt in by_source.items()
+    ), f"expected unknown-host ext:http for NamedClient.stock, got {edges}"
+    assert not any("ext:host:" in str(e["target"]) for e in edges), (
+        f"must not guess a host from Feign name/property, got {edges}"
+    )
+
+
+def test_project_class_named_rest_template_is_not_outside_call(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "pom.xml", _POM_XML)
+    _write(
+        repo / "src" / "main" / "java" / "a" / "RestTemplate.java",
+        (
+            "package a;\n"
+            "public class RestTemplate {\n"
+            "  public String getForObject(String url, Class<String> cls) {\n"
+            '    return "local:" + url;\n'
+            "  }\n"
+            "}\n"
+        ),
+    )
+    _write(
+        repo / "src" / "main" / "java" / "a" / "Billing.java",
+        (
+            "package a;\n"
+            "public class Billing {\n"
+            "  public String pay() {\n"
+            "    RestTemplate t = new RestTemplate();\n"
+            '    return t.getForObject("https://api.acmebilling.io/pay", String.class);\n'
+            "  }\n"
+            "}\n"
+        ),
+    )
+
+    graph, _ = _index_and_graph(repo, tmp_path)
+    assert _http_edges(graph) == [], (
+        f"local class named RestTemplate must not produce outside call, got {_http_edges(graph)}"
+    )
+
+
+def test_controller_beside_feign_client_keeps_its_routes(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "pom.xml", _POM_XML)
+    _write(
+        repo / "src" / "main" / "java" / "a" / "BillingClient.java",
+        (
+            "package a;\n"
+            "import org.springframework.cloud.openfeign.FeignClient;\n"
+            "import org.springframework.web.bind.annotation.GetMapping;\n"
+            '@FeignClient(name = "billing", url = "https://api.acmebilling.io")\n'
+            "public interface BillingClient {\n"
+            '  @GetMapping("/pay") String pay();\n'
+            "}\n"
+        ),
+    )
+    _write(
+        repo / "src" / "main" / "java" / "a" / "BillingController.java",
+        (
+            "package a;\n"
+            "import org.springframework.web.bind.annotation.GetMapping;\n"
+            "import org.springframework.web.bind.annotation.RestController;\n"
+            "@RestController\n"
+            "public class BillingController implements BillingClient {\n"
+            "  @Override\n"
+            '  @GetMapping("/pay")\n'
+            '  public String pay() { return "ok"; }\n'
+            "}\n"
+        ),
+    )
+
+    graph, ep_rows = _index_and_graph(repo, tmp_path)
+    http_routes = [
+        (r["symbol_fqname"], r["route_or_trigger"]) for r in ep_rows if r["kind"] == "http"
+    ]
+    assert http_routes == [("a.BillingController.pay", "/pay")], (
+        f"expected only BillingController.pay route, got {http_routes}"
+    )
+
+    targets = {e["target"] for e in _http_edges(graph)}
+    assert "ext:host:api.acmebilling.io" in targets
+
+
+def test_calls_in_test_folders_are_not_counted(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "pom.xml", _POM_XML)
+    _write(
+        repo / "src" / "main" / "java" / "a" / "App.java",
+        'package a;\npublic class App {\n  public String ping() { return "ok"; }\n}\n',
+    )
+    _write(
+        repo / "src" / "test" / "java" / "a" / "BillingTest.java",
+        (
+            "package a;\n"
+            "import org.springframework.web.client.RestTemplate;\n"
+            "import java.net.http.HttpClient;\n"
+            "public class BillingTest {\n"
+            "  public void testPay() {\n"
+            "    RestTemplate t = new RestTemplate();\n"
+            '    t.getForObject("https://api.acmebilling.io/pay", String.class);\n'
+            "  }\n"
+            "}\n"
+        ),
+    )
+
+    graph, _ = _index_and_graph(repo, tmp_path)
+    assert _http_edges(graph) == [], (
+        f"calls in test folders must not be counted, got {_http_edges(graph)}"
+    )
+
+
+def test_java_rest_template_webclient_restclient_httpclient_calls(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "pom.xml", _POM_XML)
+    _write(
+        repo / "src" / "main" / "java" / "a" / "RestTemplateBilling.java",
+        (
+            "package a;\n"
+            "import org.springframework.web.client.RestTemplate;\n"
+            "public class RestTemplateBilling {\n"
+            "  private final RestTemplate rest;\n"
+            "  public RestTemplateBilling(RestTemplate rest) { this.rest = rest; }\n"
+            "  public String pay() {\n"
+            '    return rest.getForObject("https://resttemplate.example.com/pay", String.class);\n'
+            "  }\n"
+            "}\n"
+        ),
+    )
+    _write(
+        repo / "src" / "main" / "java" / "a" / "WebClientBuilderBilling.java",
+        (
+            "package a;\n"
+            "import org.springframework.web.reactive.function.client.WebClient;\n"
+            "public class WebClientBuilderBilling {\n"
+            "  private final WebClient.Builder builder;\n"
+            "  public WebClientBuilderBilling(WebClient.Builder builder) {\n"
+            "    this.builder = builder;\n"
+            "  }\n"
+            "  public Object pay() {\n"
+            '    return builder.build().get().uri("https://webclient.example.com/pay")'
+            ".retrieve().bodyToMono(String.class);\n"
+            "  }\n"
+            "}\n"
+        ),
+    )
+    _write(
+        repo / "src" / "main" / "java" / "a" / "RestClientBilling.java",
+        (
+            "package a;\n"
+            "import org.springframework.web.client.RestClient;\n"
+            "public class RestClientBilling {\n"
+            '  private static final String BASE = "https://restclient.example.com";\n'
+            "  private final RestClient rest;\n"
+            "  public RestClientBilling(RestClient rest) { this.rest = rest; }\n"
+            "  public String pay() {\n"
+            '    return rest.get().uri(BASE + "/pay").retrieve().body(String.class);\n'
+            "  }\n"
+            "}\n"
+        ),
+    )
+    _write(
+        repo / "src" / "main" / "java" / "a" / "JdkHttpBilling.java",
+        (
+            "package a;\n"
+            "import java.net.URI;\n"
+            "import java.net.http.HttpClient;\n"
+            "import java.net.http.HttpRequest;\n"
+            "import java.net.http.HttpResponse;\n"
+            "public class JdkHttpBilling {\n"
+            "  public String pay() throws Exception {\n"
+            "    HttpClient client = HttpClient.newHttpClient();\n"
+            '    HttpRequest req = HttpRequest.newBuilder(URI.create("https://jdkhttp.example.com/pay")).build();\n'
+            "    return client.send(req, HttpResponse.BodyHandlers.ofString()).body();\n"
+            "  }\n"
+            "}\n"
+        ),
+    )
+
+    graph, _ = _index_and_graph(repo, tmp_path)
+    targets = {e["target"] for e in _http_edges(graph)}
+    for host in (
+        "resttemplate.example.com",
+        "webclient.example.com",
+        "restclient.example.com",
+        "jdkhttp.example.com",
+    ):
+        assert f"ext:host:{host}" in targets, f"missing ext:host:{host} in {targets}"

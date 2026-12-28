@@ -1166,6 +1166,18 @@ confidence = "exact"
 examples = { positive = ["org.springframework.web.reactive.function.client.Client"], negative = ["com.unrelated.org_springframework_web_reactive_function_client_wrapper"] }
 
 [[rule]]
+id = "builtin:org.springframework.cloud.openfeign"
+kind = "external"
+boundary_kind = "http_api"
+canonical = "http"
+label = "HTTP API"
+match = { package = "org.springframework.cloud.openfeign", anchor = "root" }
+ecosystems = ["maven"]
+request_calls = ["FeignClient.request"]
+confidence = "exact"
+examples = { positive = ["org.springframework.cloud.openfeign.FeignClient"], negative = ["com.acme.feign.Foo"] }
+
+[[rule]]
 id = "builtin:okhttp3"
 kind = "external"
 boundary_kind = "http_api"
