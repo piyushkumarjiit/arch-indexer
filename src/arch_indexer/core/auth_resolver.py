@@ -475,7 +475,10 @@ class TypeScriptReader:
                 return "unresolved"
             if how == "handler":
                 return "continue"
-            return self.refuse(val.kind == "err" and val.data)
+            try:
+                return self.refuse(val.kind == "err" and val.data)
+            except _Exit:
+                return "unresolved"
 
     def args(self, n: Node | None) -> list[Val]:
         kids = _kids(n)
@@ -1617,7 +1620,10 @@ class PythonReader(TypeScriptReader):
             how, val = left.args
             if how not in {"handler", "throw"}:
                 return "unresolved"
-            out = "continue" if how == "handler" else self.refuse(bool(val.data))
+            try:
+                out = "continue" if how == "handler" else self.refuse(bool(val.data))
+            except _Exit:
+                return "unresolved"
             out = "refused_auth" if keeps and how == "throw" else out  # an error serves nobody
         finally:
             self._no_async = saved
