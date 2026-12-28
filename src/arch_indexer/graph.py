@@ -34,6 +34,7 @@ from arch_indexer.core.config_wiring import (
     is_base_address_ident,
     is_header_setting_call,
     is_non_host_url_literal,
+    is_user_agent_url_literal,
     resolve_config_wired_sinks,
 )
 from arch_indexer.core.dispatch_events import resolve_event_job_and_sidecar_dispatches
@@ -366,6 +367,66 @@ def _python_docstring_lines(source: str) -> set[int]:
             end = node.end_lineno or node.lineno
             lines.update(range(node.lineno, end + 1))
     return lines
+
+
+def _opens_block_comment(line: str) -> bool:
+    """Return True if ``line`` has an unquoted ``/*`` before any ``//`` left unclosed."""
+    quote: str | None = None
+    escaped = False
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n:
+            nxt = line[i + 1]
+            if nxt == "/":
+                return False
+            if nxt == "*":
+                end_pos = line.find("*/", i + 2)
+                if end_pos == -1:
+                    return True
+                i = end_pos + 2
+                continue
+        i += 1
+    return False
+
+
+def _extract_quoted_literal_at(line: str, pos: int) -> str:
+    """Return the enclosing quoted string literal content around ``pos``, or ``""``."""
+    quote: str | None = None
+    str_start: int | None = None
+    escaped = False
+    for idx, ch in enumerate(line):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                if str_start is not None and str_start < pos <= idx:
+                    return line[str_start + 1 : idx]
+                quote = None
+                str_start = None
+            continue
+        if ch in ('"', "'", "`"):
+            quote = ch
+            str_start = idx
+    if quote is not None and str_start is not None and str_start < pos:
+        return line[str_start + 1 :]
+    return ""
 
 
 def _should_skip_url_line(line: str, url_start: int) -> bool:
@@ -1405,7 +1466,7 @@ def _collect_infra_boundaries(
                     arg_text = str(arg.get("text") or "")
                     m = _URL_LITERAL_RE.search(arg_text)
                     if m:
-                        if "(+http://" in arg_text.lower() or "(+https://" in arg_text.lower():
+                        if is_user_agent_url_literal(arg_text):
                             continue
                         parsed = urlparse(m.group(0))
                         if parsed.hostname:
@@ -1446,18 +1507,9 @@ def _collect_infra_boundaries(
                     if end_pos == -1:
                         continue
                     in_block_comment = False
-                    if (
-                        "http://" not in line[end_pos + 2 :]
-                        and "https://" not in line[end_pos + 2 :]
-                    ):
-                        continue
-                else:
-                    open_pos = line.find("/*")
-                    if open_pos != -1 and "*/" not in line[open_pos + 2 :]:
-                        # Only enter block comment if /* is not inside a string literal
-                        before_open = line[:open_pos]
-                        if before_open.count('"') % 2 == 0 and before_open.count("'") % 2 == 0:
-                            in_block_comment = True
+                    line = line[end_pos + 2 :]
+                if _opens_block_comment(line):
+                    in_block_comment = True
             if idx in py_docstring_lines:
                 continue
             pm = _CFG_PROPS_PREFIX_RE.search(line)
@@ -1496,12 +1548,13 @@ def _collect_infra_boundaries(
                 for um in _URL_LITERAL_RE.finditer(line):
                     if _should_skip_url_line(line, um.start()):
                         continue
+                    full_lit = _extract_quoted_literal_at(line, um.start())
                     ident = _extract_env_lhs_ident(line, um.start(), rel)
                     if ident is not None and is_non_host_url_literal(
-                        um.group(0), full_literal=line, ident=ident
+                        um.group(0), full_literal=full_lit, ident=ident
                     ):
                         continue
-                    if "(+http://" in line.lower() or "(+https://" in line.lower():
+                    if is_user_agent_url_literal(full_lit or line):
                         continue
                     parsed = urlparse(um.group(0))
                     if parsed.hostname:

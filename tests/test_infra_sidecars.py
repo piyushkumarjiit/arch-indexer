@@ -934,3 +934,125 @@ def test_non_call_url_strings_ignored_with_real_call_counterparts(tmp_path: Path
         "ext:host:docs.example.org",
         "ext:host:comment.example.org",
     }
+
+
+def test_review_regressions_comment_ua_and_header_calls(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    svc_java = (
+        "class Svc {\n"
+        '    String AGENT = "Mozilla/5.0 (compatible; https://bot-const.example.org)";\n'
+        "    // Match routes like /api/*\n"
+        "    /*\n"
+        '     * https://before-close.example.org */ static final String AFTER = "https://after-close.example.org/api";\n'
+        "    void call(RestTemplate rt, HttpClient client) {\n"
+        '        headers.put(HttpHeaders.USER_AGENT, "https://header-const.example.org");\n'
+        '        request.Headers.Add(HeaderNames.UserAgent, "https://csharp-header.example.org");\n'
+        '        client.AddHeader("X-Custom", "https://pascal-header.example.org");\n'
+        '        rt.getForObject("Mozilla/5.0 (compatible; https://bot-call.example.org)", String.class);\n'
+        '        rt.getForObject("https://after-slash-star.example.org/v1", String.class);\n'
+        '        rt.getForObject(AFTER, String.class);\n'
+        "    }\n"
+        "}\n"
+    )
+    (repo / "src" / "Svc.java").write_text(svc_java, encoding="utf-8")
+
+    with IndexStore(tmp_path / "s.db") as store:
+        store.insert_files(
+            [
+                {
+                    "path": "src/Svc.java",
+                    "language": "java",
+                    "sha256": "s" * 64,
+                    "line_count": len(svc_java.splitlines()),
+                    "module": "src",
+                    "tier": "tree-sitter",
+                    "ecosystem": "maven",
+                }
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": "Svc",
+                    "name": "Svc",
+                    "kind": "class",
+                    "file_path": "src/Svc.java",
+                    "start_line": 1,
+                    "end_line": 14,
+                    "body_sha256": "sc" * 32,
+                },
+                {
+                    "fqname": "Svc.call",
+                    "name": "call",
+                    "kind": "method",
+                    "file_path": "src/Svc.java",
+                    "start_line": 6,
+                    "end_line": 13,
+                    "body_sha256": "sm" * 32,
+                },
+            ]
+        )
+        store.insert_facts(
+            [
+                {
+                    "file_path": "src/Svc.java",
+                    "line": 2,
+                    "col": 12,
+                    "kind": "literal_const",
+                    "name_text": "AGENT",
+                    "args_json": json.dumps(
+                        {"value": "Mozilla/5.0 (compatible; https://bot-const.example.org)"}
+                    ),
+                },
+                {
+                    "file_path": "src/Svc.java",
+                    "line": 10,
+                    "col": 9,
+                    "kind": "call",
+                    "name_text": "rt.getForObject",
+                    "receiver_text": "rt",
+                    "args_json": json.dumps(
+                        [
+                            {
+                                "kind": "literal",
+                                "text": '"Mozilla/5.0 (compatible; https://bot-call.example.org)"',
+                            }
+                        ]
+                    ),
+                },
+            ]
+        )
+        store.insert_unresolved_refs(
+            [
+                {
+                    "file_path": "src/Svc.java",
+                    "line": ln,
+                    "raw_symbol": "org.springframework.web.client.RestTemplate.getForObject",
+                    "language": "java",
+                    "ref_kind": "call",
+                }
+                for ln in (10, 11, 12)
+            ]
+        )
+        graph = build_graph(store, repo)
+
+    http_targets = {
+        e["target"]
+        for e in graph["edges"]
+        if e["kind"] == "http_request" and e["source"] == "sym:Svc.call"
+    }
+    assert http_targets == {
+        "ext:host:after-slash-star.example.org",
+        "ext:host:after-close.example.org",
+    }
+    all_targets = {e["target"] for e in graph["edges"] if e["kind"] == "http_request"}
+    for forbidden in (
+        "ext:host:before-close.example.org",
+        "ext:host:bot-const.example.org",
+        "ext:host:bot-call.example.org",
+        "ext:host:header-const.example.org",
+        "ext:host:csharp-header.example.org",
+        "ext:host:pascal-header.example.org",
+    ):
+        assert forbidden not in all_targets

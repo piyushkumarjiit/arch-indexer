@@ -111,18 +111,19 @@ _BASE_ADDRESS_IDENT_RE = re.compile(
 _HEADER_CALL_NAMES = frozenset(
     {
         "header",
-        "setHeader",
-        "addHeader",
-        "withHeader",
-        "defaultHeader",
-        "setDefaultHeader",
-        "setRequestProperty",
-        "addRequestProperty",
-        "addRequestHeader",
-        "withUserAgent",
-        "userAgent",
+        "setheader",
+        "addheader",
+        "withheader",
+        "defaultheader",
+        "setdefaultheader",
+        "setrequestproperty",
+        "addrequestproperty",
+        "addrequestheader",
+        "withuseragent",
+        "useragent",
     }
 )
+_USER_AGENT_PREFIXES = ("mozilla/", "dalvik/", "curl/")
 _HEADER_KEY_NAMES = frozenset(
     {
         "user-agent",
@@ -136,12 +137,15 @@ _HEADER_KEY_NAMES = frozenset(
 )
 
 
+def is_user_agent_url_literal(full_literal: str) -> bool:
+    """Return True when ``full_literal`` is a User-Agent string containing a URL."""
+    lit_l = full_literal.strip().strip("\"'`").lower().lstrip()
+    return "(+http://" in lit_l or "(+https://" in lit_l or lit_l.startswith(_USER_AGENT_PREFIXES)
+
+
 def is_non_host_url_literal(url: str, *, full_literal: str = "", ident: str = "") -> bool:
     """Return True when a URL string literal is a header, namespace, licence, or doc link."""
-    lit_l = full_literal.lower()
-    if "(+http://" in lit_l or "(+https://" in lit_l:
-        return True
-    if lit_l.lstrip().startswith(("mozilla/", "dalvik/", "curl/")):
+    if is_user_agent_url_literal(full_literal):
         return True
     if ident and _NON_HOST_IDENT_RE.search(ident):
         return True
@@ -166,11 +170,14 @@ def is_base_address_ident(ident: str) -> bool:
 
 def is_header_setting_call(name_text: str, receiver_text: str = "", first_arg: str = "") -> bool:
     """Return True when a call sets an HTTP header rather than an outbound URL."""
-    leaf = name_text.rsplit(".", 1)[-1]
+    leaf = name_text.rsplit(".", 1)[-1].lower()
     if leaf in _HEADER_CALL_NAMES:
         return True
-    if leaf.lower() in {"put", "set", "add"}:
-        if "header" in receiver_text.lower():
+    if leaf in {"put", "set", "add"}:
+        effective_receiver = receiver_text or (
+            name_text.rsplit(".", 1)[0] if "." in name_text else ""
+        )
+        if "header" in effective_receiver.lower():
             return True
         arg_key = first_arg.strip().strip("\"'`").lower()
         if arg_key in _HEADER_KEY_NAMES or arg_key.startswith("x-"):
