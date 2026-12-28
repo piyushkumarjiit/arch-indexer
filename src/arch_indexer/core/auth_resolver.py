@@ -782,8 +782,14 @@ class TypeScriptReader:
             for c in _kids(n):
                 if c.type == "spread_element":
                     sp = self.ev(_kids(c)[0])
-                    if sp.kind == "obj" and "..." not in sp.data:
+                    if sp.kind == "obj" and (
+                        "..." not in sp.data or sp.data.get("...") == _IRON_SESSION
+                    ):
+                        # A session never settles the fields of an earlier value we cannot read.
+                        unread = props.get("...", _IRON_SESSION)
                         props.update(sp.data)
+                        if unread != _IRON_SESSION:
+                            props["..."] = unread
                     else:
                         props = dict(sp.data) if sp.kind == "obj" else {"...": UNKNOWN}
                 else:
@@ -904,6 +910,16 @@ class TypeScriptReader:
 
     def call(self, n: Node) -> Val:
         fn = _f(n, "function")
+        if (
+            fn is not None
+            and fn.type == "await_expression"
+            and _f(n, "type_arguments") is not None
+            and _kids(fn)
+        ):
+            return self.awaited(self._call(n, _kids(fn)[0]))
+        return self._call(n, fn)
+
+    def _call(self, n: Node, fn: Node | None) -> Val:
         name = _txt(fn)
         root, _, prop = name.partition(".")
         obj = target = None

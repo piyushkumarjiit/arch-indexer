@@ -197,6 +197,17 @@ PROTECTED_CASES: dict[str, tuple[dict[str, str], str]] = {
         ),
         "app/api/items/route.ts",
     ),
+    "iron_user_generic": (
+        _next_iron(
+            "interface SessionData { user?: { id: string } }\n"
+            "export async function GET() {\n"
+            "  const session = await getIronSession<SessionData>(await cookies(), { password: 'x', cookieName: 'y' })\n"
+            "  if (!session.user) return NextResponse.json({ error: 'no' }, { status: 401 })\n"
+            "  return NextResponse.json([])\n"
+            "}\n"
+        ),
+        "app/api/items/route.ts",
+    ),
     "iron_isLoggedIn": (
         _next_iron(
             "export async function GET() {\n"
@@ -618,6 +629,18 @@ OPEN_TWINS: dict[str, tuple[dict[str, str], str, str | None]] = {
         "app/api/items/route.ts",
         "not_determined",
     ),
+    "iron_spread_prior_prop": (
+        _next_iron(
+            "export async function GET() {\n"
+            "  const session = await getIronSession(await cookies(), { password: 'x', cookieName: 'y' })\n"
+            "  const s = { user: { name: 'guest' }, ...session }\n"
+            "  if (!s.user) return NextResponse.json({ error: 'no' }, { status: 401 })\n"
+            "  return NextResponse.json([])\n"
+            "}\n"
+        ),
+        "app/api/items/route.ts",
+        None,
+    ),
 }
 
 
@@ -634,3 +657,17 @@ def test_open_twins_never_protected(tmp_path: Path, case: str) -> None:
     assert got != "protected"
     if want is not None:
         assert got == want
+
+
+@pytest.mark.parametrize("earlier", ["...guest()", "...globalThis.defaults"])
+def test_unread_value_spread_before_session_is_not_protected(tmp_path: Path, earlier: str) -> None:
+    files = _next_iron(
+        "import { guest } from 'some-lib'\n"
+        "export async function GET() {\n"
+        "  const session = await getIronSession(await cookies(), { password: 'x', cookieName: 'y' })\n"
+        f"  const s = {{ {earlier}, ...session }}\n"
+        "  if (!s.user) return NextResponse.json({ error: 'no' }, { status: 401 })\n"
+        "  return NextResponse.json([])\n"
+        "}\n"
+    )
+    assert _status(tmp_path, files) != "protected"
