@@ -183,3 +183,249 @@ def test_go_unrelated_do_not_classified_as_http_sink(tmp_path: Path) -> None:
     send_targets = {e["target"] for e in http_edges if e["source"].endswith(".Send")}
     assert handler_edges == []
     assert "ext:host:api.github.com" in send_targets
+
+
+def _index_and_build_go(tmp_path: Path, files: dict[str, str]) -> dict:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/svc\n\ngo 1.22\n", encoding="utf-8")
+    for rel, content in files.items():
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+    cache_dir = tmp_path / "cache"
+    run_index(repo, offline=True, force_full=True, cache_dir=cache_dir)
+    index_db = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir).index_db
+    with IndexStore(index_db, read_only=True) as store:
+        return build_graph(store, repo)
+
+
+def test_go_newrequest_sent_in_same_function_and_one_call_per_request(tmp_path: Path) -> None:
+    graph = _index_and_build_go(
+        tmp_path,
+        {
+            "client.go": (
+                'package svc\n\nimport "net/http"\n\n'
+                "type Client struct{ hc *http.Client }\n\n"
+                "func (c *Client) SendOnce() error {\n"
+                '    req, err := http.NewRequest("GET", "https://api.example.com/v1", nil)\n'
+                "    if err != nil {\n        return err\n    }\n"
+                "    _, err = c.hc.Do(req)\n"
+                "    return err\n"
+                "}\n"
+            )
+        },
+    )
+    http_edges = [
+        e
+        for e in graph.get("edges", [])
+        if e.get("kind") == "http_request" and e["source"].endswith(".SendOnce")
+    ]
+    assert len(http_edges) == 1
+    assert http_edges[0]["target"] == "ext:host:api.example.com"
+    assert http_edges[0].get("metadata", {}).get("site_count", 1) == 1
+
+
+def test_go_newrequest_built_and_never_sent_not_counted(tmp_path: Path) -> None:
+    graph = _index_and_build_go(
+        tmp_path,
+        {
+            "client.go": (
+                'package svc\n\nimport "net/http"\n\n'
+                "func OtherSend(c *http.Client, r *http.Request) { c.Do(r) }\n\n"
+                "func BuildOnly() *http.Request {\n"
+                '    req, _ := http.NewRequest("GET", "https://unused.example.com/x", nil)\n'
+                "    return req\n"
+                "}\n"
+            )
+        },
+    )
+    build_edges = [
+        e
+        for e in graph.get("edges", [])
+        if e.get("kind") == "http_request" and e["source"].endswith(".BuildOnly")
+    ]
+    assert build_edges == []
+
+
+def test_go_newrequest_servehttp_and_httptest_not_counted(tmp_path: Path) -> None:
+    graph = _index_and_build_go(
+        tmp_path,
+        {
+            "proxy.go": (
+                'package svc\n\nimport (\n    "net/http"\n    "net/http/httptest"\n)\n\n'
+                "func RealSend(c *http.Client, r *http.Request) { c.Do(r) }\n\n"
+                "func DispatchLocal(h http.Handler, w http.ResponseWriter) {\n"
+                '    req, _ := http.NewRequest("GET", "/internal", nil)\n'
+                "    h.ServeHTTP(w, req)\n"
+                "}\n\n"
+                "func HttptestBuild(c *http.Client) {\n"
+                '    req := httptest.NewRequest("GET", "/test", nil)\n'
+                "    c.Do(req)\n"
+                "}\n"
+            )
+        },
+    )
+    http_edges = [e for e in graph.get("edges", []) if e.get("kind") == "http_request"]
+    assert [e for e in http_edges if e["source"].endswith(".DispatchLocal")] == []
+    assert [e for e in http_edges if e["source"].endswith(".HttptestBuild")] == []
+
+
+def test_go_project_newrequest_not_counted(tmp_path: Path) -> None:
+    graph = _index_and_build_go(
+        tmp_path,
+        {
+            "custom.go": (
+                'package svc\n\nimport "net/http"\n\n'
+                "type MyReq struct{}\n"
+                "func NewRequest(method, url string) *MyReq { return &MyReq{} }\n"
+                "func RealSend(c *http.Client, r *http.Request) { c.Do(r) }\n\n"
+                "func CallLocal() *MyReq {\n"
+                '    return NewRequest("GET", "https://local.example.com")\n'
+                "}\n"
+            )
+        },
+    )
+    local_edges = [
+        e
+        for e in graph.get("edges", [])
+        if e.get("kind") == "http_request" and e["source"].endswith(".CallLocal")
+    ]
+    assert local_edges == []
+
+
+def test_go_newrequest_import_alias_and_cross_function(tmp_path: Path) -> None:
+    graph = _index_and_build_go(
+        tmp_path,
+        {
+            "builder.go": (
+                'package svc\n\nimport (\n    "context"\n    myhttp "net/http"\n)\n\n'
+                "func BuildReq(ctx context.Context) (*myhttp.Request, error) {\n"
+                '    return myhttp.NewRequestWithContext(ctx, "POST", '
+                '"https://alias.example.com/submit", nil)\n'
+                "}\n\n"
+                "func BuildAndPass() error {\n"
+                '    req, _ := myhttp.NewRequest("GET", "https://passed.example.com/items", nil)\n'
+                "    return SendRoundTrip(req)\n"
+                "}\n"
+            ),
+            "sender.go": (
+                'package svc\n\nimport (\n    "context"\n    "net/http"\n)\n\n'
+                "func SendBuilt(ctx context.Context, c *http.Client) error {\n"
+                "    req, err := BuildReq(ctx)\n"
+                "    if err != nil {\n        return err\n    }\n"
+                "    _, err = c.Do(req)\n"
+                "    return err\n"
+                "}\n\n"
+                "func SendRoundTrip(r *http.Request) error {\n"
+                "    _, err := http.DefaultTransport.RoundTrip(r)\n"
+                "    return err\n"
+                "}\n"
+            ),
+        },
+    )
+    http_edges = [e for e in graph.get("edges", []) if e.get("kind") == "http_request"]
+    build_req_targets = {e["target"] for e in http_edges if e["source"].endswith(".BuildReq")}
+    build_pass_targets = {e["target"] for e in http_edges if e["source"].endswith(".BuildAndPass")}
+    assert "ext:host:alias.example.com" in build_req_targets
+    assert "ext:host:passed.example.com" in build_pass_targets
+
+
+def test_go_newrequest_host_literal_or_const_only_no_guessing(tmp_path: Path) -> None:
+    graph = _index_and_build_go(
+        tmp_path,
+        {
+            "dyn.go": (
+                'package svc\n\nimport "net/http"\n\n'
+                'const knownHost = "https://const.example.com"\n'
+                'const otherDoc = "https://other.example.com/docs"\n\n'
+                "func SendConst(c *http.Client) {\n"
+                '    req, _ := http.NewRequest("GET", knownHost+"/api", nil)\n'
+                "    c.Do(req)\n"
+                "}\n\n"
+                "func SendDynamic(c *http.Client, targetURL string) {\n"
+                '    req, _ := http.NewRequest("GET", targetURL, nil)\n'
+                "    c.Do(req)\n"
+                "}\n"
+            )
+        },
+    )
+    http_edges = [e for e in graph.get("edges", []) if e.get("kind") == "http_request"]
+    const_targets = {e["target"] for e in http_edges if e["source"].endswith(".SendConst")}
+    dyn_targets = {e["target"] for e in http_edges if e["source"].endswith(".SendDynamic")}
+    assert const_targets == {"ext:host:const.example.com"}
+    assert dyn_targets == {"ext:http"}
+
+
+def test_go_newrequest_single_client_file_does_not_guess_host(tmp_path: Path) -> None:
+    graph = _index_and_build_go(
+        tmp_path,
+        {
+            "single.go": (
+                'package svc\n\nimport "net/http"\n\n'
+                'const guideURL = "https://docs.example.com/guide"\n\n'
+                "func SendDynamicOnly(c *http.Client, targetURL string) {\n"
+                '    req, _ := http.NewRequest("GET", targetURL, nil)\n'
+                "    c.Do(req)\n"
+                "}\n"
+            )
+        },
+    )
+    http_edges = [
+        e
+        for e in graph.get("edges", [])
+        if e.get("kind") == "http_request" and e["source"].endswith(".SendDynamicOnly")
+    ]
+    assert [e["target"] for e in http_edges] == ["ext:http"]
+
+
+def test_go_newrequest_in_test_file_not_counted_even_with_include_tests(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/svc\n\ngo 1.22\n", encoding="utf-8")
+    (repo / "client_test.go").write_text(
+        'package svc\n\nimport "net/http"\n\n'
+        "func TestExternal(c *http.Client) {\n"
+        '    req, _ := http.NewRequest("GET", "https://test.example.com/x", nil)\n'
+        "    c.Do(req)\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cache_dir = tmp_path / "cache"
+    run_index(repo, offline=True, force_full=True, cache_dir=cache_dir)
+    index_db = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir).index_db
+    with IndexStore(index_db, read_only=True) as store:
+        graph = build_graph(store, repo, include_tests=True)
+    test_edges = [
+        e
+        for e in graph.get("edges", [])
+        if e.get("kind") == "http_request" and e["source"].endswith(".TestExternal")
+    ]
+    assert test_edges == []
+
+
+def test_go_newrequest_sent_via_http_doer_interface(tmp_path: Path) -> None:
+    graph = _index_and_build_go(
+        tmp_path,
+        {
+            "doer.go": (
+                'package svc\n\nimport "net/http"\n\n'
+                "type httpDoer interface {\n"
+                "    Do(req *http.Request) (*http.Response, error)\n"
+                "}\n\n"
+                "type Client struct{ hc httpDoer }\n\n"
+                "func (c *Client) Fetch() error {\n"
+                '    req, err := http.NewRequest("GET", "https://doer.example.com/v1", nil)\n'
+                "    if err != nil {\n        return err\n    }\n"
+                "    _, err = c.hc.Do(req)\n"
+                "    return err\n"
+                "}\n"
+            )
+        },
+    )
+    http_edges = [
+        e
+        for e in graph.get("edges", [])
+        if e.get("kind") == "http_request" and e["source"].endswith(".Fetch")
+    ]
+    assert [e["target"] for e in http_edges] == ["ext:host:doer.example.com"]

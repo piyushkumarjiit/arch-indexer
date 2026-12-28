@@ -1943,7 +1943,14 @@ def _collect_infra_boundaries(
         if cand["target"] != "ext:http":
             remaining_candidates.append(cand)
             continue
-        hit = best_host_for(cand["source_fqname"], cand["file"], cand.get("line"))
+        if cand.get("go_newrequest_host_checked"):
+            checked_host = cand.get("go_newrequest_host")
+            if not checked_host:
+                remaining_candidates.append(cand)
+                continue
+            hit = (checked_host, {"path": cand["file"], "line": cand["line"]})
+        else:
+            hit = best_host_for(cand["source_fqname"], cand["file"], cand.get("line"))
         if hit is None:
             remaining_candidates.append(cand)
             continue
@@ -2654,6 +2661,7 @@ def build_graph(
         eco_by_file=eco_by_file,
         suppressed_http_sites=suppressed_http_sites,
         call_arg_overrides=call_arg_overrides,
+        fact_rows=all_fact_rows,
     )
 
     boundary_scan_skipped: list[dict[str, Any]] = []
