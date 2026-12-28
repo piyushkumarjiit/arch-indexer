@@ -64,16 +64,28 @@ def test_project_group_method_does_not_carry_guards(tmp_path: Path) -> None:
                 "\t}\n"
                 "}\n"
                 "func secret(c *gin.Context) {}\n"
+                "type App struct {\n"
+                "\tr *MyRouter\n"
+                "}\n"
+                "type SubRouter struct {\n"
+                "\t*MyRouter\n"
+                "}\n"
                 "func main() {\n"
                 "\tm := &MyRouter{Engine: gin.New()}\n"
                 '\tg := m.Group("/api", RequireAuth())\n'
                 '\tg.GET("/secret", secret)\n'
                 '\tm.Group("/direct", RequireAuth()).GET("/direct-secret", secret)\n'
+                "\ta := &App{r: m}\n"
+                '\tg2 := a.r.Group("/field", RequireAuth())\n'
+                '\tg2.GET("/field-secret", secret)\n'
+                "\tsr := &SubRouter{MyRouter: m}\n"
+                '\tg3 := sr.Group("/embed", RequireAuth())\n'
+                '\tg3.GET("/embed-secret", secret)\n'
                 "}\n"
             ),
         },
     )
-    assert len(eps) == 2
+    assert len(eps) == 4
     for ep in eps:
         assert ep["login_status"] == AUTH_STATUS_NOT_DETERMINED
 
@@ -211,6 +223,84 @@ def test_project_group_method_does_not_carry_guards(tmp_path: Path) -> None:
                 "}\n"
             ),
         ),
+        (
+            "gin_else_if_no_refusal",
+            (
+                "package main\n"
+                'import ("log"; "net/http"; "github.com/gin-gonic/gin")\n'
+                "func verify(t string) error { return nil }\n"
+                "func Guard() gin.HandlerFunc {\n"
+                "\treturn func(c *gin.Context) {\n"
+                '\t\ttok := c.GetHeader("Authorization")\n'
+                '\t\tif tok == "" {\n'
+                "\t\t\tc.AbortWithStatus(http.StatusUnauthorized)\n"
+                "\t\t\treturn\n"
+                "\t\t} else if err := verify(tok); err != nil {\n"
+                "\t\t\tlog.Println(err)\n"
+                "\t\t}\n"
+                "\t\tc.Next()\n"
+                "\t}\n"
+                "}\n"
+                "func h(c *gin.Context) {}\n"
+                "func main() {\n"
+                "\tr := gin.New()\n"
+                "\tr.Use(Guard())\n"
+                '\tr.GET("/x", h)\n'
+                "}\n"
+            ),
+        ),
+        (
+            "gin_else_blank_call",
+            (
+                "package main\n"
+                'import ("net/http"; "github.com/gin-gonic/gin")\n'
+                "func verify(t string) (string, error) { return t, nil }\n"
+                "func Guard() gin.HandlerFunc {\n"
+                "\treturn func(c *gin.Context) {\n"
+                '\t\ttok := c.GetHeader("Authorization")\n'
+                '\t\tif tok == "" {\n'
+                "\t\t\tc.AbortWithStatus(http.StatusUnauthorized)\n"
+                "\t\t\treturn\n"
+                "\t\t} else {\n"
+                "\t\t\t_, _ = verify(tok)\n"
+                "\t\t}\n"
+                "\t\tc.Next()\n"
+                "\t}\n"
+                "}\n"
+                "func h(c *gin.Context) {}\n"
+                "func main() {\n"
+                "\tr := gin.New()\n"
+                "\tr.Use(Guard())\n"
+                '\tr.GET("/x", h)\n'
+                "}\n"
+            ),
+        ),
+        (
+            "gin_var_spec_multivar_blank",
+            (
+                "package main\n"
+                'import ("net/http"; "github.com/gin-gonic/gin")\n'
+                "func verify(t string) (string, error) { return t, nil }\n"
+                "func Guard() gin.HandlerFunc {\n"
+                "\treturn func(c *gin.Context) {\n"
+                '\t\ttok := c.GetHeader("Authorization")\n'
+                '\t\tif tok == "" {\n'
+                "\t\t\tc.AbortWithStatus(http.StatusUnauthorized)\n"
+                "\t\t\treturn\n"
+                "\t\t}\n"
+                "\t\tvar user, _ = verify(tok)\n"
+                "\t\t_ = user\n"
+                "\t\tc.Next()\n"
+                "\t}\n"
+                "}\n"
+                "func h(c *gin.Context) {}\n"
+                "func main() {\n"
+                "\tr := gin.New()\n"
+                "\tr.Use(Guard())\n"
+                '\tr.GET("/x", h)\n'
+                "}\n"
+            ),
+        ),
     ],
 )
 def test_ignored_token_check_is_not_determined(tmp_path: Path, name: str, code: str) -> None:
@@ -309,6 +399,33 @@ def test_ignored_token_check_is_not_determined(tmp_path: Path, name: str, code: 
                 "\te := echo.New()\n"
                 "\te.Use(Guard)\n"
                 '\te.GET("/x", h)\n'
+                "}\n"
+            ),
+        ),
+        (
+            "gin_else_if_refusal",
+            (
+                "package main\n"
+                'import ("net/http"; "github.com/gin-gonic/gin")\n'
+                "func verify(t string) error { return nil }\n"
+                "func Guard() gin.HandlerFunc {\n"
+                "\treturn func(c *gin.Context) {\n"
+                '\t\ttok := c.GetHeader("Authorization")\n'
+                '\t\tif tok == "" {\n'
+                "\t\t\tc.AbortWithStatus(http.StatusUnauthorized)\n"
+                "\t\t\treturn\n"
+                "\t\t} else if err := verify(tok); err != nil {\n"
+                "\t\t\tc.AbortWithStatus(http.StatusUnauthorized)\n"
+                "\t\t\treturn\n"
+                "\t\t}\n"
+                "\t\tc.Next()\n"
+                "\t}\n"
+                "}\n"
+                "func h(c *gin.Context) {}\n"
+                "func main() {\n"
+                "\tr := gin.New()\n"
+                "\tr.Use(Guard())\n"
+                '\tr.GET("/x", h)\n'
                 "}\n"
             ),
         ),

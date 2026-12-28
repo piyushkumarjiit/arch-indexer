@@ -882,6 +882,11 @@ def _go_refuses_strangers(decl: Node, src: bytes, imports: Mapping[str, str]) ->
             return False
         check_targets = {tok}
 
+    alt = if_node.child_by_field_name("alternative")
+    if alt is not None:
+        alt_steps = [alt] if alt.type == "if_statement" else _go_steps(alt)
+        rest = [*alt_steps, *rest]
+
     cond = text(if_node.child_by_field_name("condition"))
     if cond not in {f'{t}==""' for t in check_targets} | {f"len({t})==0" for t in check_targets}:
         return False
@@ -1024,9 +1029,9 @@ def _go_refuses_strangers(decl: Node, src: bytes, imports: Mapping[str, str]) ->
                 ):
                     return True
             elif cur.type == "var_spec":
-                name_n = cur.child_by_field_name("name")
+                names_n = cur.children_by_field_name("name")
                 val_n = cur.child_by_field_name("value")
-                if name_n is not None and name_n.text == b"_" and _has_call(val_n):
+                if any(n.text == b"_" for n in names_n) and _has_call(val_n):
                     return True
             stack.extend(cur.named_children)
         return False
@@ -1977,6 +1982,7 @@ class GoPlugin(LanguagePlugin):
             pkg_consts,
             include_tests,
             struct_fields=struct_fields,
+            struct_embeds=struct_embeds,
             own_guards=own_guards,
         )
         route_helpers = self._collect_route_helpers(
@@ -2429,6 +2435,7 @@ class GoPlugin(LanguagePlugin):
         include_tests: bool,
         *,
         struct_fields: dict[tuple[str, str], str] | None = None,
+        struct_embeds: dict[str, list[str]] | None = None,
         own_guards: AbstractSet[str] = frozenset(),
     ) -> tuple[MountGraph[GoGuard], dict[str, str]]:
         """Build a shared ``MountGraph`` for Go routers, mounts, groups, and ordered guards."""
@@ -2487,7 +2494,33 @@ class GoPlugin(LanguagePlugin):
         def text(node: Node, src: bytes) -> str:
             return re.sub(r"\s+", "", _get_node_text(node, src))
 
+        s_fields = struct_fields or {}
+        s_embeds = struct_embeds or {}
+        fn_fqs = {f[1] for f in fns}
         wrappers: dict[str, tuple[int, int]] = {}
+
+        def _resolve_member(base_type: str, parts: list[str]) -> str:
+            cur_type = base_type
+            idx = 0
+            while idx < len(parts) - 1 and (cur_type, parts[idx]) in s_fields:
+                cur_type = s_fields[(cur_type, parts[idx])]
+                idx += 1
+            rest = ".".join(parts[idx:])
+            cand = f"{cur_type}.{rest}" if rest else cur_type
+            if not rest or cand in fn_fqs or not s_embeds:
+                return cand
+            seen_emb: set[str] = {cur_type}
+            queue = list(s_embeds.get(cur_type, ()))
+            while queue:
+                emb = queue.pop(0)
+                if emb in seen_emb:
+                    continue
+                seen_emb.add(emb)
+                emb_cand = f"{emb}.{rest}"
+                if emb_cand in fn_fqs:
+                    return emb_cand
+                queue.extend(s_embeds.get(emb, ()))
+            return cand
 
         def callee(
             node: Node, src: bytes, mod: str, imports: dict[str, str], ltypes: dict[str, str]
@@ -2499,13 +2532,14 @@ class GoPlugin(LanguagePlugin):
                 op, fld = fn.child_by_field_name("operand"), fn.child_by_field_name("field")
                 if op is not None and fld is not None and op.type == "call_expression":
                     base = ret_types.get(callee(op, src, mod, imports, ltypes) or "")
-                    return f"{base}.{text(fld, src)}" if base else None
-            head, _, rest = text(fn, src).partition(".")
+                    return _resolve_member(base, [text(fld, src)]) if base else None
+            parts = text(fn, src).split(".")
+            head, tail = parts[0], parts[1:]
             if head in ltypes:
-                return f"{ltypes[head]}.{rest}" if rest else ltypes[head]
+                return _resolve_member(ltypes[head], tail)
             if head in imports:
-                return f"{imports[head]}.{rest}" if rest else None
-            return None if rest else ".".join(p for p in (mod, head) if p)
+                return f"{imports[head]}.{'.'.join(tail)}" if tail else None
+            return None if tail else ".".join(p for p in (mod, head) if p)
 
         # Pass 1: declared result types, 1-hop wrappers calling `x.Mount(prefixParam, h)`,
         # and formal router parameter nodes across all supported Go router frameworks.
@@ -2541,7 +2575,6 @@ class GoPlugin(LanguagePlugin):
 
         # Pass 2: walk each function and feed MountGraph with scope-unique NodeIds.
         graph: MountGraph[GoGuard] = MountGraph()
-        fn_fqs = {f[1] for f in fns}
         returned_router: dict[str, list[NodeId]] = {}
         non_nil_returns: Counter[str] = Counter()
         heuristic_ret: set[tuple[str, NodeId]] = set()
