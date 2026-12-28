@@ -507,3 +507,61 @@ def test_domain_use_calls_do_not_invalidate_public_routes(tmp_path: Path) -> Non
     )
     s = _index_statuses(repo, tmp_path / "c1")
     assert s[("GET", "/health")] == "public"
+
+
+def test_inline_use_refusal_lambdas_and_mvc_options_helpers_not_public(tmp_path: Path) -> None:
+    ctrl = (
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace App.Controllers;\n"
+        '[Route("items")]\n'
+        "public class ItemsController : ControllerBase {\n"
+        "    [HttpGet]\n"
+        "    public IActionResult List() => Ok();\n"
+        "}\n"
+    )
+    cases = [
+        (
+            "use_two_param",
+            "var builder = WebApplication.CreateBuilder(args);\n"
+            "builder.Services.AddControllers();\n"
+            "var app = builder.Build();\n"
+            "app.Use(async (ctx, next) => { ctx.Response.StatusCode = 401; return; });\n"
+            "app.MapControllers();\n"
+            "app.Run();\n",
+        ),
+        (
+            "use_one_param",
+            "var builder = WebApplication.CreateBuilder(args);\n"
+            "builder.Services.AddControllers();\n"
+            "var app = builder.Build();\n"
+            "app.Use(next => async ctx => { ctx.Response.StatusCode = 401; return; });\n"
+            "app.MapControllers();\n"
+            "app.Run();\n",
+        ),
+        (
+            "mvc_helper_direct",
+            "var builder = WebApplication.CreateBuilder(args);\n"
+            "builder.Services.AddControllers(opt => ConfigureMvc(opt));\n"
+            "var app = builder.Build();\n"
+            "app.MapControllers();\n"
+            "app.Run();\n"
+            "static void ConfigureMvc(object opt) {}\n",
+        ),
+        (
+            "mvc_helper_member",
+            "var builder = WebApplication.CreateBuilder(args);\n"
+            "builder.Services.AddControllers(opt => MvcSetup.Configure(opt));\n"
+            "var app = builder.Build();\n"
+            "app.MapControllers();\n"
+            "app.Run();\n"
+            "static class MvcSetup { public static void Configure(object opt) {} }\n",
+        ),
+    ]
+    for name, program_cs in cases:
+        repo = tmp_path / name
+        repo.mkdir()
+        (repo / "App.csproj").write_text(_WEB_CSPROJ, encoding="utf-8")
+        (repo / "Program.cs").write_text(program_cs, encoding="utf-8")
+        (repo / "ItemsController.cs").write_text(ctrl, encoding="utf-8")
+        s = _index_statuses(repo, tmp_path / f"cache_{name}")
+        assert s[("GET", "/items")] == "not_determined", name

@@ -2203,10 +2203,12 @@ def _check_mvc_options_lambda(
             continue
         fn = n.child_by_field_name("function")
         if fn is None or fn.type != "member_access_expression":
+            view.has_unproven_conventions_or_filters = True
             continue
         mname = _strip_generics(_text(fn.child_by_field_name("name"), src))
         recv = fn.child_by_field_name("expression")
         if recv is None or recv.type != "member_access_expression":
+            view.has_unproven_conventions_or_filters = True
             continue
         prop = _text(recv.child_by_field_name("name"), src).strip()
         args = _call_args(n)
@@ -2298,15 +2300,6 @@ def _in_add_policy_call(node: Node, stop_at: Node, src: bytes) -> bool:
                 return True
         parent = parent.parent
     return False
-
-
-def _is_two_param_lambda(node: Node) -> bool:
-    if node.type != "parenthesized_lambda_expression":
-        return False
-    plist = next((c for c in node.children if c.type == "parameter_list"), None)
-    if plist is None:
-        return False
-    return sum(1 for c in plist.children if c.type == "parameter") == 2
 
 
 def _looks_like_app_builder_receiver(fn: Node, src: bytes, is_startup_file: bool) -> bool:
@@ -2421,17 +2414,17 @@ def _analyze_unit_auth(
                     if "RequireAuthorization" in _outward_fluent_call_names(n, src):
                         view.controllers_require_auth = True
                 elif mname == "Use":
-                    if len(args) != 1:
+                    if len(args) != 1 or not _looks_like_app_builder_receiver(
+                        fn, src, is_startup_file
+                    ):
                         continue
                     arg = args[0]
                     if arg.type in ("lambda_expression", "parenthesized_lambda_expression"):
-                        if not _is_two_param_lambda(arg):
-                            continue
                         if _has_refusal_pattern(arg, src) or any(
                             c.type == "return_statement" for c in _iter_nodes(arg)
                         ):
                             view.has_refusing_or_unreadable_middleware = True
-                    elif _looks_like_app_builder_receiver(fn, src, is_startup_file):
+                    else:
                         view.has_refusing_or_unreadable_middleware = True
                 elif mname == "UseMiddleware":
                     tname = ""
