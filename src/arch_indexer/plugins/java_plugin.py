@@ -1601,6 +1601,8 @@ _EXTERNAL_HTTP_CLIENT_TYPES: dict[str, str] = {
     "HttpClient": "java.net.http.HttpClient",
     "HttpClient.Builder": "java.net.http.HttpClient.Builder",
 }
+
+
 def _build_wildcard_pkg_map(types_by_short: dict[str, str]) -> dict[str, dict[str, str]]:
     by_pkg: dict[str, dict[str, str]] = {}
     for short_name, fq_name in types_by_short.items():
