@@ -565,3 +565,198 @@ def test_inline_use_refusal_lambdas_and_mvc_options_helpers_not_public(tmp_path:
         (repo / "ItemsController.cs").write_text(ctrl, encoding="utf-8")
         s = _index_statuses(repo, tmp_path / f"cache_{name}")
         assert s[("GET", "/items")] == "not_determined", name
+
+
+_PROGRAM_HEAD = "var builder = WebApplication.CreateBuilder(args);\n"
+_CONTROLLER = (
+    "using Microsoft.AspNetCore.Mvc;\n"
+    "namespace Web.Controllers;\n"
+    "[ApiController]\n"
+    '[Route("api/items")]\n'
+    "public class ItemsController : ControllerBase {\n"
+    "    [HttpGet]\n"
+    "    public IActionResult List() => Ok();\n"
+    "}\n"
+)
+
+
+def _single_route_status(
+    tmp_path: Path, name: str, program: str, extra: dict[str, str] | None = None
+) -> str:
+    repo = tmp_path / name
+    repo.mkdir(parents=True)
+    (repo / "Web.csproj").write_text(_WEB_CSPROJ, encoding="utf-8")
+    (repo / "Program.cs").write_text(program, encoding="utf-8")
+    (repo / "ItemsController.cs").write_text(_CONTROLLER, encoding="utf-8")
+    for fname, content in (extra or {}).items():
+        (repo / fname).write_text(content, encoding="utf-8")
+    return _index_statuses(repo, tmp_path / f"{name}-cache")[("GET", "/api/items")]
+
+
+def test_conditional_require_authorization_is_not_proof_of_login(tmp_path: Path) -> None:
+    # ASP.NET Core only applies RequireAuthorization on the branch that runs, so a
+    # route reached by a branch without it may be open: neither protected nor public.
+    if_else = (
+        _PROGRAM_HEAD + "builder.Services.AddControllers();\nvar app = builder.Build();\n"
+        "if (cfg) { app.MapControllers().RequireAuthorization(); } else { app.MapControllers(); }\n"
+        "app.Run();\n"
+    )
+    preproc = (
+        _PROGRAM_HEAD + "builder.Services.AddControllers();\nvar app = builder.Build();\n"
+        "#if RELEASE\napp.MapControllers().RequireAuthorization();\n#else\n"
+        "app.MapControllers();\n#endif\napp.Run();\n"
+    )
+    assert _single_route_status(tmp_path, "ifelse", if_else) == "not_determined"
+    assert _single_route_status(tmp_path, "preproc", preproc) == "not_determined"
+
+
+def test_unconditional_require_authorization_stays_protected_and_plain_app_public(
+    tmp_path: Path,
+) -> None:
+    protected = (
+        _PROGRAM_HEAD + "builder.Services.AddControllers();\nvar app = builder.Build();\n"
+        "app.UseRouting();\napp.UseAuthorization();\n"
+        "app.MapControllers().RequireAuthorization();\napp.Run();\n"
+    )
+    plain = (
+        _PROGRAM_HEAD + "builder.Services.AddControllers();\nvar app = builder.Build();\n"
+        "app.UseHttpsRedirection();\napp.UseSwagger();\napp.UseSwaggerUI();\n"
+        "app.MapControllers();\napp.Run();\n"
+    )
+    assert _single_route_status(tmp_path, "protected", protected) == "protected"
+    assert _single_route_status(tmp_path, "plain", plain) == "public"
+
+
+def test_conditional_or_permissive_global_authorize_filter_not_proof_of_login(
+    tmp_path: Path,
+) -> None:
+    tail = "var app = builder.Build();\napp.MapControllers();\napp.Run();\n"
+    conditional = (
+        _PROGRAM_HEAD + "builder.Services.AddControllers(o => { if (cfg) "
+        "{ o.Filters.Add(new AuthorizeFilter()); } });\n" + tail
+    )
+    # A policy whose only requirement is RequireAssertion(_ => true) admits strangers.
+    permissive = (
+        _PROGRAM_HEAD + "builder.Services.AddControllers(o => { o.Filters.Add(new AuthorizeFilter("
+        "new AuthorizationPolicyBuilder().RequireAssertion(_ => true).Build())); });\n" + tail
+    )
+    signed_in = (
+        _PROGRAM_HEAD + "builder.Services.AddControllers(o => { o.Filters.Add(new AuthorizeFilter("
+        "new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build())); });\n" + tail
+    )
+    assert _single_route_status(tmp_path, "cond", conditional) == "not_determined"
+    assert _single_route_status(tmp_path, "permissive", permissive) == "not_determined"
+    assert _single_route_status(tmp_path, "signedin", signed_in) == "protected"
+
+
+def test_mvc_options_via_configure_and_add_mvc_options_are_checked(tmp_path: Path) -> None:
+    tail = "var app = builder.Build();\napp.MapControllers();\napp.Run();\n"
+    configure = (
+        _PROGRAM_HEAD + "builder.Services.AddControllers();\n"
+        "builder.Services.Configure<MvcOptions>(o => o.Filters.Add(new AuthorizeFilter()));\n"
+        + tail
+    )
+    # An out-of-unit filter type may refuse requests, so the route cannot be called public.
+    add_mvc_options = (
+        _PROGRAM_HEAD + "builder.Services.AddControllers()"
+        ".AddMvcOptions(o => o.Filters.Add(new ExternalGateFilter()));\n" + tail
+    )
+    assert _single_route_status(tmp_path, "configure", configure) == "protected"
+    assert _single_route_status(tmp_path, "addmvc", add_mvc_options) == "not_determined"
+
+
+def test_map_controllers_on_map_group_not_public(tmp_path: Path) -> None:
+    via_var = (
+        _PROGRAM_HEAD + "builder.Services.AddControllers();\nvar app = builder.Build();\n"
+        'var g = app.MapGroup("").RequireAuthorization();\ng.MapControllers();\napp.Run();\n'
+    )
+    via_chain = (
+        _PROGRAM_HEAD + "builder.Services.AddControllers();\nvar app = builder.Build();\n"
+        'app.MapGroup("").AddEndpointFilter<Gate>().MapControllers();\napp.Run();\n'
+    )
+    assert _single_route_status(tmp_path, "groupvar", via_var) == "not_determined"
+    assert _single_route_status(tmp_path, "groupchain", via_chain) == "not_determined"
+
+
+def test_unknown_app_use_extension_not_public(tmp_path: Path) -> None:
+    # An out-of-unit Use* extension may install middleware that refuses strangers.
+    on_app = (
+        _PROGRAM_HEAD + "builder.Services.AddControllers();\nvar app = builder.Build();\n"
+        "app.UseApiKeyGate();\napp.MapControllers();\napp.Run();\n"
+    )
+    on_built_var = (
+        _PROGRAM_HEAD + "builder.Services.AddControllers();\nvar web = builder.Build();\n"
+        "web.UseApiKeyGate();\nweb.MapControllers();\nweb.Run();\n"
+    )
+    startup = {
+        "Pipeline.cs": (
+            "using Microsoft.AspNetCore.Builder;\n"
+            "namespace Web;\n"
+            "public class Pipeline {\n"
+            "    public void Configure(IApplicationBuilder pipe) { pipe.UseApiKeyGate(); }\n"
+            "}\n"
+        )
+    }
+    plain_program = (
+        _PROGRAM_HEAD + "builder.Services.AddControllers();\nvar app = builder.Build();\n"
+        "app.MapControllers();\napp.Run();\n"
+    )
+    in_unit_ext = {
+        "Ext.cs": (
+            "using Microsoft.AspNetCore.Builder;\n"
+            "namespace Web;\n"
+            "public static class Ext {\n"
+            "    public static IApplicationBuilder UseQuietLogs(this IApplicationBuilder app)\n"
+            "        => app;\n"
+            "}\n"
+        )
+    }
+    with_in_unit_ext = (
+        _PROGRAM_HEAD + "builder.Services.AddControllers();\nvar app = builder.Build();\n"
+        "app.UseQuietLogs();\napp.MapControllers();\napp.Run();\n"
+    )
+    assert _single_route_status(tmp_path, "onapp", on_app) == "not_determined"
+    assert _single_route_status(tmp_path, "onvar", on_built_var) == "not_determined"
+    assert _single_route_status(tmp_path, "onparam", plain_program, startup) == "not_determined"
+    assert _single_route_status(tmp_path, "inunit", with_in_unit_ext, in_unit_ext) == "public"
+
+
+def test_known_harmless_attributes_keep_public_routes(tmp_path: Path) -> None:
+    repo = tmp_path / "attrs"
+    repo.mkdir()
+    (repo / "Web.csproj").write_text(_WEB_CSPROJ, encoding="utf-8")
+    (repo / "Program.cs").write_text(
+        _PROGRAM_HEAD + "builder.Services.AddControllers();\nvar app = builder.Build();\n"
+        "app.MapControllers();\napp.Run();\n",
+        encoding="utf-8",
+    )
+    attrs = [
+        'EnableCors("x")',
+        "DisableCors",
+        "RequestSizeLimit(100)",
+        "DisableRequestSizeLimit",
+        "RequestFormLimits(MultipartBodyLengthLimit = 10)",
+        'EnableRateLimiting("x")',
+        "DisableRateLimiting",
+        "ValidateAntiForgeryToken",
+        "IgnoreAntiforgeryToken",
+        "AutoValidateAntiforgeryToken",
+        "OutputCache",
+        'SwaggerOperation("x")',
+        "SwaggerResponse(200)",
+        'SwaggerTag("x")',
+        "EnableQuery",
+        "ExcludeFromCodeCoverage",
+    ]
+    class_attrs = "".join(f"[{a}]\n" for a in attrs)
+    method_attrs = "".join(f"    [{a}]\n" for a in attrs)
+    (repo / "ItemsController.cs").write_text(
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "namespace Web.Controllers;\n"
+        "[ApiController]\n"
+        '[Route("api/items")]\n' + class_attrs + "public class ItemsController : ControllerBase {\n"
+        "    [HttpGet]\n" + method_attrs + "    public IActionResult List() => Ok();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    assert _index_statuses(repo, tmp_path)[("GET", "/api/items")] == "public"

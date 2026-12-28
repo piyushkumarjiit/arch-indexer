@@ -2054,6 +2054,22 @@ _KNOWN_SAFE_CLASS_ATTRS: frozenset[str] = frozenset(
         "EndpointSummary",
         "EndpointDescription",
         "EndpointName",
+        "EnableCors",
+        "DisableCors",
+        "RequestSizeLimit",
+        "DisableRequestSizeLimit",
+        "RequestFormLimits",
+        "EnableRateLimiting",
+        "DisableRateLimiting",
+        "ValidateAntiForgeryToken",
+        "IgnoreAntiforgeryToken",
+        "AutoValidateAntiforgeryToken",
+        "OutputCache",
+        "SwaggerOperation",
+        "SwaggerResponse",
+        "SwaggerTag",
+        "EnableQuery",
+        "ExcludeFromCodeCoverage",
         "Obsolete",
     }
 )
@@ -2083,6 +2099,22 @@ _KNOWN_SAFE_METHOD_ATTRS: frozenset[str] = frozenset(
         "EndpointSummary",
         "EndpointDescription",
         "EndpointName",
+        "EnableCors",
+        "DisableCors",
+        "RequestSizeLimit",
+        "DisableRequestSizeLimit",
+        "RequestFormLimits",
+        "EnableRateLimiting",
+        "DisableRateLimiting",
+        "ValidateAntiForgeryToken",
+        "IgnoreAntiforgeryToken",
+        "AutoValidateAntiforgeryToken",
+        "OutputCache",
+        "SwaggerOperation",
+        "SwaggerResponse",
+        "SwaggerTag",
+        "EnableQuery",
+        "ExcludeFromCodeCoverage",
         "Obsolete",
     }
 )
@@ -2189,6 +2221,15 @@ def _extract_generic_or_typeof_name(node: Node | None, src: bytes) -> str:
     return _strip_generics(_text(node, src).strip()).rsplit(".", 1)[-1]
 
 
+def _generic_arg_name(name_node: Node | None, src: bytes) -> str:
+    if name_node is None or name_node.type != "generic_name":
+        return ""
+    targs = next((c for c in name_node.children if c.type == "type_argument_list"), None)
+    if targs is None or not targs.named_children:
+        return ""
+    return _strip_generics(_text(targs.named_children[0], src)).rsplit(".", 1)[-1]
+
+
 def _check_mvc_options_lambda(
     arg: Node | None,
     src: bytes,
@@ -2245,7 +2286,16 @@ def _check_mvc_options_lambda(
             if not tname and args:
                 tname = _extract_generic_or_typeof_name(args[0], src)
             if tname == "AuthorizeFilter":
-                view.has_global_authorize_filter = True
+                if (
+                    mname == "Add"
+                    and len(args) == 1
+                    and args[0].type == "object_creation_expression"
+                    and _is_unconditional(n, src)
+                    and _authorize_filter_requires_login(args[0], src)
+                ):
+                    view.has_global_authorize_filter = True
+                else:
+                    view.has_unproven_conventions_or_filters = True
                 continue
             defs = unit_types.get(tname, [])
             if not defs:
@@ -2264,6 +2314,201 @@ def _check_mvc_options_lambda(
                     view.has_unproven_conventions_or_filters = True
         elif prop in ("Conventions", "Filters"):
             view.has_unproven_conventions_or_filters = True
+
+
+_CONDITIONAL_NODE_TYPES: frozenset[str] = frozenset(
+    {
+        "if_statement",
+        "switch_statement",
+        "switch_expression",
+        "conditional_expression",
+        "conditional_access_expression",
+        "for_statement",
+        "foreach_statement",
+        "while_statement",
+        "do_statement",
+        "try_statement",
+        "catch_clause",
+        "finally_clause",
+    }
+)
+
+_SCOPE_ROOT_NODE_TYPES: frozenset[str] = frozenset(
+    {
+        "method_declaration",
+        "constructor_declaration",
+        "local_function_statement",
+        "compilation_unit",
+    }
+)
+
+
+def _is_unconditional(node: Node, src: bytes) -> bool:
+    """Return whether ``node`` always runs when its enclosing method or program runs."""
+    stmt: Node | None = None
+    cur = node.parent
+    while cur is not None and cur.type not in _SCOPE_ROOT_NODE_TYPES:
+        if cur.type in _CONDITIONAL_NODE_TYPES or cur.type.startswith("preproc_"):
+            return False
+        if cur.type == "binary_expression":
+            op = cur.child_by_field_name("operator")
+            if op is not None and _text(op, src).strip() in ("&&", "||", "??"):
+                return False
+        if stmt is None and cur.type.endswith("_statement"):
+            stmt = cur
+        cur = cur.parent
+    if cur is None:
+        return False
+    # A directive splitting the statement itself (e.g. around `.RequireAuthorization()`).
+    return not any(
+        c.type.startswith("preproc_") or c.type == "ERROR" for c in _iter_nodes(stmt or node)
+    )
+
+
+def _authorize_filter_requires_login(node: Node, src: bytes) -> bool:
+    """Return whether ``new AuthorizeFilter(...)`` surely requires a signed-in user."""
+    args = _call_args(node)
+    if not args:
+        return True
+    if len(args) != 1:
+        return False
+    arg = args[0]
+    names: list[str] = []
+    cur: Node | None = arg
+    while cur is not None and cur.type == "invocation_expression":
+        fn = cur.child_by_field_name("function")
+        if fn is None or fn.type != "member_access_expression":
+            return False
+        names.append(_strip_generics(_text(fn.child_by_field_name("name"), src)))
+        cur = fn.child_by_field_name("expression")
+    if cur is None or cur.type != "object_creation_expression":
+        return False
+    tname = _strip_generics(_text(cur.child_by_field_name("type"), src)).rsplit(".", 1)[-1]
+    return (
+        tname == "AuthorizationPolicyBuilder"
+        and bool(names)
+        and names[0] == "Build"
+        and "RequireAuthenticatedUser" in names
+    )
+
+
+def _fluent_chain_inward_names(node: Node | None, src: bytes) -> list[str]:
+    names: list[str] = []
+    cur = node
+    while cur is not None and cur.type == "invocation_expression":
+        fn = cur.child_by_field_name("function")
+        if fn is None or fn.type != "member_access_expression":
+            break
+        names.append(_strip_generics(_text(fn.child_by_field_name("name"), src)))
+        cur = fn.child_by_field_name("expression")
+    return names
+
+
+def _names_assigned_from(root: Node, src: bytes, pred: Any) -> set[str]:
+    """Return variable names declared or assigned from an expression matching ``pred``."""
+    out: set[str] = set()
+    for n in _iter_nodes(root):
+        if n.type == "variable_declarator":
+            name = n.child_by_field_name("name")
+            value = next(
+                (c for c in n.named_children if c != name and c.type != "bracketed_argument_list"),
+                None,
+            )
+            if value is not None and value.type == "equals_value_clause":
+                value = value.named_children[0] if value.named_children else None
+            if name is not None and value is not None and pred(value):
+                out.add(_text(name, src).strip())
+        elif n.type == "assignment_expression":
+            left = n.child_by_field_name("left")
+            right = n.child_by_field_name("right")
+            if left is not None and left.type == "identifier" and right is not None and pred(right):
+                out.add(_text(left, src).strip())
+    return out
+
+
+_APP_TYPE_NAMES: frozenset[str] = frozenset({"WebApplication", "IApplicationBuilder"})
+
+_KNOWN_HARMLESS_APP_USE_CALLS: frozenset[str] = frozenset(
+    {
+        "UseAntiforgery",
+        "UseAuthentication",
+        "UseAuthorization",
+        "UseBlazorFrameworkFiles",
+        "UseBrowserLink",
+        "UseCertificateForwarding",
+        "UseCookiePolicy",
+        "UseCors",
+        "UseDatabaseErrorPage",
+        "UseDefaultFiles",
+        "UseDeveloperExceptionPage",
+        "UseDirectoryBrowser",
+        "UseEndpoints",
+        "UseExceptionHandler",
+        "UseFileServer",
+        "UseForwardedHeaders",
+        "UseHeaderPropagation",
+        "UseHealthChecks",
+        "UseHostFiltering",
+        "UseHsts",
+        "UseHttpLogging",
+        "UseHttpMethodOverride",
+        "UseHttpMetrics",
+        "UseHttpsRedirection",
+        "UseMetricServer",
+        "UseMigrationsEndPoint",
+        "UseOpenApi",
+        "UseOutputCache",
+        "UsePathBase",
+        "UseRateLimiter",
+        "UseReDoc",
+        "UseRequestDecompression",
+        "UseRequestLocalization",
+        "UseRequestTimeouts",
+        "UseResponseCaching",
+        "UseResponseCompression",
+        "UseRewriter",
+        "UseRouting",
+        "UseSerilogRequestLogging",
+        "UseSession",
+        "UseSpa",
+        "UseSpaStaticFiles",
+        "UseStaticFiles",
+        "UseStatusCodePages",
+        "UseStatusCodePagesWithReExecute",
+        "UseStatusCodePagesWithRedirects",
+        "UseSwagger",
+        "UseSwaggerUI",
+        "UseSwaggerUi",
+        "UseSwaggerUi3",
+        "UseW3CLogging",
+        "UseWebAssemblyDebugging",
+        "UseWebSockets",
+    }
+)
+
+
+def _app_receiver_names(root: Node, src: bytes) -> set[str]:
+    """Names that refer to the web application in one file."""
+    names = {"app"}
+    for n in _iter_nodes(root):
+        if n.type == "parameter":
+            ptype = _strip_generics(_text(n.child_by_field_name("type"), src)).rstrip("?")
+            if ptype.rsplit(".", 1)[-1] in _APP_TYPE_NAMES:
+                pname = n.child_by_field_name("name")
+                if pname is not None:
+                    names.add(_text(pname, src).strip())
+        elif n.type == "variable_declaration":
+            vtype = _strip_generics(_text(n.child_by_field_name("type"), src)).rstrip("?")
+            if vtype.rsplit(".", 1)[-1] in _APP_TYPE_NAMES:
+                for d in n.named_children:
+                    if d.type == "variable_declarator":
+                        dname = d.child_by_field_name("name")
+                        if dname is not None:
+                            names.add(_text(dname, src).strip())
+    names |= _names_assigned_from(
+        root, src, lambda v: _fluent_chain_inward_names(v, src)[:1] == ["Build"]
+    )
+    return names
 
 
 _POLICY_CONFIG_METHODS: frozenset[str] = frozenset(
@@ -2339,9 +2584,27 @@ def _analyze_unit_auth(
     """Assess whether this unit has a complete, non-refusing view of host auth & middleware."""
     view = _UnitAuthView()
     unit_types: dict[str, list[tuple[Node, bytes]]] = {}
+    unit_ext_methods: set[str] = set()
     for _rel, src, root in non_test_files:
         for tnode, _tfq, tname, _ns in _walk_types(root, src):
             unit_types.setdefault(tname, []).append((tnode, src))
+            tbody = tnode.child_by_field_name("body")
+            for member in tbody.children if tbody is not None else ():
+                if member.type != "method_declaration":
+                    continue
+                plist = member.child_by_field_name("parameters")
+                p0 = (
+                    next((p for p in plist.named_children if p.type == "parameter"), None)
+                    if plist
+                    else None
+                )
+                if p0 is not None and any(
+                    c.type == "modifier" and _text(c, src).strip() == "this" for c in p0.children
+                ):
+                    unit_ext_methods.add(_text(member.child_by_field_name("name"), src).strip())
+    map_calls = 0
+    map_calls_with_auth = 0
+    map_calls_with_sure_auth = 0
 
     startup_calls = {
         "CreateBuilder",
@@ -2371,6 +2634,10 @@ def _analyze_unit_auth(
         is_startup_file = fname in ("program.cs", "startup.cs")
         if is_startup_file:
             view.has_startup = True
+        app_names = _app_receiver_names(root, src)
+        group_names = _names_assigned_from(
+            root, src, lambda v: "MapGroup" in _fluent_chain_inward_names(v, src)
+        )
         for n in _iter_nodes(root):
             if n.type == "member_access_expression":
                 mname = _text(n.child_by_field_name("name"), src).strip()
@@ -2405,14 +2672,35 @@ def _analyze_unit_auth(
                             view.has_fallback_policy = True
                         elif cm != "AddPolicy":
                             view.has_unknown_auth_config = True
-                elif mname in mvc_setup_calls:
-                    if len(args) == 1:
+                elif mname in mvc_setup_calls or (
+                    mname in ("Configure", "PostConfigure", "AddMvcOptions")
+                    and (
+                        mname == "AddMvcOptions"
+                        or _generic_arg_name(fn_name_node, src) == "MvcOptions"
+                    )
+                ):
+                    if mname == "AddMvcOptions" and len(args) != 1:
+                        view.has_unproven_conventions_or_filters = True
+                    elif len(args) == 1:
                         _check_mvc_options_lambda(args[0], src, unit_types, view)
                     elif len(args) > 1:
                         view.has_unproven_conventions_or_filters = True
                 elif mname in ("MapControllers", "MapControllerRoute", "MapDefaultControllerRoute"):
+                    map_calls += 1
+                    recv = (
+                        fn.child_by_field_name("expression")
+                        if fn.type == "member_access_expression"
+                        else None
+                    )
+                    if recv is not None and (
+                        "MapGroup" in _fluent_chain_inward_names(recv, src)
+                        or (recv.type == "identifier" and _text(recv, src).strip() in group_names)
+                    ):
+                        view.has_unproven_conventions_or_filters = True
                     if "RequireAuthorization" in _outward_fluent_call_names(n, src):
-                        view.controllers_require_auth = True
+                        map_calls_with_auth += 1
+                        if _is_unconditional(n, src):
+                            map_calls_with_sure_auth += 1
                 elif mname == "Use":
                     if len(args) != 1 or not _looks_like_app_builder_receiver(
                         fn, src, is_startup_file
@@ -2450,6 +2738,26 @@ def _analyze_unit_auth(
                         or _has_refusal_pattern(branch, src)
                     ):
                         view.has_refusing_or_unreadable_middleware = True
+                elif (
+                    len(mname) > 3
+                    and mname.startswith("Use")
+                    and mname[3].isupper()
+                    and mname not in _KNOWN_HARMLESS_APP_USE_CALLS
+                    and mname not in unit_ext_methods
+                    and fn.type == "member_access_expression"
+                ):
+                    recv = fn.child_by_field_name("expression")
+                    if (
+                        recv is not None
+                        and recv.type == "identifier"
+                        and _text(recv, src).strip() in app_names
+                    ):
+                        view.has_refusing_or_unreadable_middleware = True
+    if map_calls_with_auth:
+        if map_calls_with_sure_auth == map_calls:
+            view.controllers_require_auth = True
+        else:
+            view.has_unproven_conventions_or_filters = True
     return view
 
 
