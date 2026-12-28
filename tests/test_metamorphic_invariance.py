@@ -9,8 +9,6 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-import pytest
-
 from arch_indexer.config import RepoCachePaths
 from arch_indexer.indexer import run_index
 from arch_indexer.inventory import build_inventory
@@ -601,8 +599,9 @@ def test_ts_prisma_client_rename_invariance(tmp_path: Path) -> None:
     _write_prisma_repo(ren_repo, "store")
     ren = _snapshot_repo(ren_repo, tmp_path / "prisma_ren_cache")
     assert set(ren["routes"]) == {("http", "GET", "/users")}
-    assert ren["routes"][("http", "GET", "/users")]["login_status"] == (
-        base["routes"][("http", "GET", "/users")]["login_status"]
+    assert (
+        ren["routes"][("http", "GET", "/users")]["login_status"]
+        == (base["routes"][("http", "GET", "/users")]["login_status"])
     )
     assert ren["routes"][("http", "GET", "/users")]["data_stores"] == ("ds:prisma",)
     _assert_invariance(base, ren)
