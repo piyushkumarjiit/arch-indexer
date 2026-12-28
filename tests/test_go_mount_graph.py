@@ -8,6 +8,8 @@ import io
 import json
 from pathlib import Path
 
+import pytest
+
 from arch_indexer.core.store import IndexStore
 from arch_indexer.export_openapi import build_openapi_spec
 from arch_indexer.graph import build_graph
@@ -365,3 +367,215 @@ func (s *Server) Register() {
         assert by_route[route]["confidence"] == "partial"
         assert by_route[route]["auth_status"] == "not_determined"
     assert by_route["/root/health"]["confidence"] == "exact"
+
+
+_GIN = """package main
+
+import (
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+)
+
+func h(c *gin.Context) {}
+
+func Auth() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.GetHeader("Authorization") == "" {
+			c.AbortWithStatus(http.StatusUnauthorized)
+			return
+		}
+		c.Next()
+	}
+}
+
+func reg(g gin.IRouter) { g.GET("/a", h) }
+"""
+
+_CHI = """package main
+
+import (
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+)
+
+func h(w http.ResponseWriter, r *http.Request) {}
+
+func wrap(x http.Handler) http.Handler { return x }
+
+type H struct{ http.Handler }
+"""
+
+
+def _routes(tmp_path: Path, source: str) -> dict[str, dict]:
+    repo = tmp_path / "app"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n\ngo 1.22\n", encoding="utf-8")
+    (repo / "main.go").write_text(source, encoding="utf-8")
+    return {ep["route_or_trigger"]: ep for ep in _index_go(repo)}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # The router is handed back before the guard is added.
+        """func New(dev bool) *gin.Engine {
+	r := gin.New()
+	if dev {
+		return r
+	}
+	r.Use(Auth())
+	return r
+}
+
+func main() {
+	r := New(true)
+	r.GET("/a", h)
+}
+""",
+        # Another router may have taken the guarded one's place.
+        """func run(dev bool) {
+	r := gin.New()
+	r.Use(Auth())
+	if dev {
+		r = gin.New()
+	}
+	reg(r)
+}
+""",
+        """func run(dev bool) {
+	open := gin.New()
+	g := gin.New()
+	g.Use(Auth())
+	if dev {
+		g = open
+	}
+	g.GET("/a", h)
+}
+""",
+        # The function that adds the guard may never run.
+        """func run() {
+	r := gin.New()
+	s := func() { r.Use(Auth()) }
+	_ = s
+	r.GET("/a", h)
+}
+""",
+        # The factory returns a different router from the one it guards.
+        """func build(r *gin.Engine) *gin.Engine {
+	r.Use(Auth())
+	return fresh(r)
+}
+
+func fresh(r *gin.Engine) *gin.Engine { return gin.New() }
+
+func main() {
+	q := build(gin.New())
+	q.GET("/a", h)
+}
+""",
+    ],
+    ids=["early_return", "reassigned", "reassigned_alias", "closure_not_called", "other_router"],
+)
+def test_guard_seen_through_the_graph_is_not_proof(tmp_path: Path, body: str) -> None:
+    eps = _routes(tmp_path, _GIN + "\n" + body)
+    assert eps["/a"]["auth_status"] == "not_determined"
+
+
+@pytest.mark.parametrize(
+    "api",
+    [
+        """func api() *H {
+	r := chi.NewRouter()
+	r.Get("/x", h)
+	return &H{r}
+}
+""",
+        """func api() http.Handler {
+	r := chi.NewRouter()
+	r.Get("/x", h)
+	return wrap(wrap(r))
+}
+""",
+        """func api() http.HandlerFunc {
+	r := chi.NewRouter()
+	r.Get("/x", h)
+	return func(w http.ResponseWriter, q *http.Request) { r.ServeHTTP(w, q) }
+}
+""",
+        """func api() http.Handler {
+	if dev {
+		q := chi.NewRouter()
+		q.Get("/dev", h)
+		return q
+	}
+	r := chi.NewRouter()
+	r.Get("/x", h)
+	return r
+}
+
+var dev bool
+""",
+    ],
+    ids=["struct", "wrapped", "closure", "second_return"],
+)
+def test_mounted_factory_keeps_prefix_however_the_router_is_returned(
+    tmp_path: Path, api: str
+) -> None:
+    main = '\nfunc main() {\n\tm := chi.NewRouter()\n\tm.Mount("/adm", api())\n}\n'
+    eps = _routes(tmp_path, _CHI + "\n" + api + main)
+    assert "/adm/x" in eps
+    assert "/x" not in eps
+    assert "/dev" not in eps
+
+
+def test_group_on_package_variable_keeps_prefix(tmp_path: Path) -> None:
+    body = """var R *gin.Engine
+
+func Init() {
+	R = gin.New()
+	g := R.Group("/g")
+	g.GET("/b", h)
+	reg(g)
+}
+"""
+    eps = _routes(tmp_path, _GIN + "\n" + body)
+    assert set(eps) == {"/g/b", "/g/a"}
+
+
+def test_router_from_a_factory_is_listed_once_when_mounted(tmp_path: Path) -> None:
+    body = """func newRouter() *chi.Mux {
+	r := chi.NewRouter()
+	return r
+}
+
+func api() http.Handler {
+	r := newRouter()
+	r.Get("/x", h)
+	return r
+}
+
+func main() {
+	m := chi.NewRouter()
+	m.Mount("/adm", api())
+}
+"""
+    assert set(_routes(tmp_path, _CHI + "\n" + body)) == {"/adm/x"}
+
+
+def test_routes_added_to_a_factory_router_before_it_is_mounted(tmp_path: Path) -> None:
+    body = """func newRouter() *chi.Mux {
+	r := chi.NewRouter()
+	r.Get("/built", h)
+	return r
+}
+
+func main() {
+	m := chi.NewRouter()
+	r := newRouter()
+	r.Get("/x", h)
+	m.Mount("/adm", r)
+}
+"""
+    assert set(_routes(tmp_path, _CHI + "\n" + body)) == {"/adm/x", "/adm/built"}

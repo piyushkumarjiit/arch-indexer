@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import threading
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
@@ -79,7 +80,7 @@ _HTTP_METHOD_CONSTS = {
 }
 _HTTP_METHOD_VALUES = frozenset(_HTTP_METHOD_CONSTS.values())
 Router = tuple[str, NodeId | None]  # (framework, MountGraph node ID)
-GoGuard = tuple[tuple[str, ...], tuple[str, ...]]  # (middleware names, proven names)
+GoGuard = tuple[str, ...]  # names of login-looking middleware
 _GO_SCOPE_NODES = frozenset(
     {
         "block",
@@ -1603,7 +1604,6 @@ class GoPlugin(LanguagePlugin):
             internal_import_map,
             pkg_consts,
             include_tests,
-            own_guards=own_guards,
             struct_fields=struct_fields,
         )
         route_helpers = self._collect_route_helpers(
@@ -2048,7 +2048,6 @@ class GoPlugin(LanguagePlugin):
         pkg_consts: dict[tuple[str, str], str],
         include_tests: bool,
         *,
-        own_guards: AbstractSet[tuple[str, str]] = frozenset(),
         struct_fields: dict[tuple[str, str], str] | None = None,
     ) -> tuple[MountGraph[GoGuard], dict[str, str]]:
         """Build a shared ``MountGraph`` for Go routers, mounts, groups, and ordered guards."""
@@ -2159,34 +2158,21 @@ class GoPlugin(LanguagePlugin):
         # Pass 2: walk each function and feed MountGraph with scope-unique NodeIds.
         graph: MountGraph[GoGuard] = MountGraph()
         fn_fqs = {f[1] for f in fns}
-        returned_router: dict[str, tuple[NodeId, int]] = {}
+        returned_router: dict[str, list[NodeId]] = {}
+        local_vars: dict[str, list[NodeId]] = {}
+        has_parent: set[NodeId] = set()
         deferred_mounts: list[tuple[NodeId, str, str, bool, int]] = []
         deferred_ret_binds: list[tuple[NodeId, str]] = []
 
         def guard_from_nodes(
-            nodes: list[Node],
-            src: bytes,
-            raw_imps: dict[str, str],
-            folder: str,
-            names: frozenset[str],
-            runs_always: bool,
+            nodes: list[Node], src: bytes, raw_imps: dict[str, str]
         ) -> GoGuard | None:
-            mw = _middleware_names(nodes, src, raw_imps)
-            pmw: list[str] = []
-            if runs_always:
-                pmw = _proven_middleware_names(nodes, src, raw_imps)
-                for n in nodes:
-                    fn = n.child_by_field_name("function") if n.type == "call_expression" else None
-                    own = _get_node_text(fn, src) if fn and fn.type == "identifier" else ""
-                    if (folder, own) in own_guards and own not in names and own not in pmw:
-                        pmw.append(own)
-            if not mw and not pmw:
-                return None
-            return (tuple(mw), tuple(pmw))
+            # Names only, never proof: early returns, reassigned routers and closures that may
+            # not run are not modelled here, so an inherited guard cannot show a route protected.
+            return tuple(_middleware_names(nodes, src, raw_imps)) or None
 
         for rel_path, fq, decl, src, mod, imports, raw_imps, _has_pb in fns:
             names = _go_local_names(decl, src)
-            folder = PurePosixPath(rel_path).parent.as_posix()
             rtype = _receiver_type_name(decl, src)
             recv_struct_fq = f"{mod}.{rtype}" if (mod and rtype) else (rtype or None)
             inits: dict[NodeId, str] = {}
@@ -2262,7 +2248,7 @@ class GoPlugin(LanguagePlugin):
                         ) is not None and not sf[1]:
                             graph.mark_unknown_parent(nid)
                         return nid
-                    return None
+                    return (rel_path, fq, text(n, src))  # a package variable
 
                 def group_prefix(n: Node | None, src: bytes = src) -> tuple[str, bool]:
                     parts: list[tuple[str, bool]] = []
@@ -2290,8 +2276,6 @@ class GoPlugin(LanguagePlugin):
                     n: Node | None,
                     src: bytes = src,
                     raw_imps: dict[str, str] = raw_imps,
-                    folder: str = folder,
-                    names: frozenset[str] = names,
                 ) -> list[GoGuard]:
                     out: list[GoGuard] = []
                     cur = n
@@ -2305,11 +2289,7 @@ class GoPlugin(LanguagePlugin):
                             mw_nodes = ca
                         elif mname == "Group" and len(ca) > 1:
                             mw_nodes = ca[1:]
-                        if mw_nodes and (
-                            g := guard_from_nodes(
-                                mw_nodes, src, raw_imps, folder, names, _go_runs_always(cur)
-                            )
-                        ):
+                        if mw_nodes and (g := guard_from_nodes(mw_nodes, src, raw_imps)):
                             out.append(g)
                         cur = fn.child_by_field_name("operand") if fn is not None else None
                     out.reverse()
@@ -2326,7 +2306,9 @@ class GoPlugin(LanguagePlugin):
                     for ln, rn in zip(idents, values + [None] * len(idents), strict=False):
                         alias_of = router_of(rn)
                         key = bind(ln)
+                        local_vars.setdefault(fq, []).append(key)
                         if alias_of is not None:
+                            has_parent.add(key)
                             gp_pfx, gp_known = group_prefix(rn)
                             graph.add_mount(
                                 alias_of,
@@ -2387,6 +2369,7 @@ class GoPlugin(LanguagePlugin):
                             gp_pfx, gp_known = group_prefix(r0)
                             if gp_pfx or not gp_known or r0.type == "call_expression":
                                 synth: NodeId = (rel_path, fq, r0.start_byte)
+                                has_parent.add(synth)
                                 graph.add_mount(
                                     ret_nid,
                                     synth,
@@ -2396,13 +2379,13 @@ class GoPlugin(LanguagePlugin):
                                 )
                                 for g in chain_guards(r0):
                                     graph.add_guard(synth, order_pos=node.start_byte, guard=g)
-                                returned_router.setdefault(fq, (synth, node.start_byte + 1))
+                                returned_router.setdefault(fq, []).append(synth)
                             else:
-                                returned_router.setdefault(fq, (ret_nid, node.start_byte + 1))
+                                returned_router.setdefault(fq, []).append(ret_nid)
                         elif r0.type == "call_expression":
                             for r_arg in _arg_nodes(r0.child_by_field_name("arguments")):
                                 if (ret_nid := router_of(r_arg)) is not None:
-                                    returned_router.setdefault(fq, (ret_nid, node.start_byte + 1))
+                                    returned_router.setdefault(fq, []).append(ret_nid)
                                     break
                 if node.type == "call_expression":
                     fn_node = node.child_by_field_name("function")
@@ -2416,11 +2399,7 @@ class GoPlugin(LanguagePlugin):
                         and op_node is not None
                         and op_node.type == "identifier"
                         and (r_nid := router_of(op_node))
-                        and (
-                            g := guard_from_nodes(
-                                args, src, raw_imps, folder, names, _go_runs_always(node)
-                            )
-                        )
+                        and (g := guard_from_nodes(args, src, raw_imps))
                     ):
                         graph.add_guard(r_nid, order_pos=node.start_byte, guard=g)
                     if (
@@ -2505,14 +2484,13 @@ class GoPlugin(LanguagePlugin):
                                 deferred_mounts.append(
                                     (up, inits[h_nid], mount_p, mount_known, node.start_byte)
                                 )
-                            else:
-                                graph.add_mount(
-                                    up,
-                                    h_nid,
-                                    prefix=mount_p,
-                                    prefix_known=mount_known,
-                                    order_pos=node.start_byte,
-                                )
+                            graph.add_mount(
+                                up,
+                                h_nid,
+                                prefix=mount_p,
+                                prefix_known=mount_known,
+                                order_pos=node.start_byte,
+                            )
                         elif (t := callee(handler, src, mod, imports, ltypes)) in fn_fqs:
                             deferred_mounts.append((up, t, mount_p, mount_known, node.start_byte))
                     elif (target := callee(node, src, mod, imports, ltypes)) in router_params:
@@ -2550,30 +2528,26 @@ class GoPlugin(LanguagePlugin):
                                         )
                 pending.extend(("visit", c, scope, ltypes) for c in reversed(node.named_children))
 
-        def _resolve_factory_targets(t: str) -> list[tuple[NodeId, int]]:
-            tgts: list[tuple[NodeId, int]] = []
-            seen_nids: set[NodeId] = set()
-            if t in returned_router:
-                entry = returned_router[t]
-                tgts.append(entry)
-                seen_nids.add(entry[0])
-            rt = ret_types.get(t)
-            if rt:
-                for m in ("Routes", "routes"):
-                    if (cand := f"{rt}.{m}") in returned_router:
-                        entry = returned_router[cand]
-                        if entry[0] not in seen_nids:
-                            tgts.append(entry)
-                            seen_nids.add(entry[0])
-            return tgts
+        def factory_targets(t: str) -> list[NodeId]:
+            """Routers built by factory ``t``, or by the ``Routes`` method of what it returns."""
+            fqs = [t, *(f"{ret_types.get(t)}.{m}" for m in ("Routes", "routes"))]
+            found = [n for f in fqs for n in returned_router.get(f, ())]
+            # A router may be handed back inside a struct, wrapper or closure.
+            found += [n for f in fqs for n in local_vars.get(f, ()) if n not in has_parent]
+            return list(dict.fromkeys(found))
 
         for up_nid, t, mp, mk, pos in deferred_mounts:
-            for tgt, _ in _resolve_factory_targets(t):
+            for tgt in factory_targets(t):
                 graph.add_mount(up_nid, tgt, prefix=mp, prefix_known=mk, order_pos=pos)
 
         for key_nid, t in deferred_ret_binds:
-            for tgt, ret_pos in _resolve_factory_targets(t):
-                graph.add_mount(tgt, key_nid, prefix="", prefix_known=True, order_pos=ret_pos)
+            for tgt in returned_router.get(t, ()):
+                if tgt in has_parent:
+                    graph.add_mount(tgt, key_nid, order_pos=sys.maxsize)
+                    continue
+                # A fresh router has no address of its own: ``key_nid`` is that same router.
+                for g in graph.guards_on(tgt):
+                    graph.add_guard(key_nid, order_pos=0, guard=g)
 
         return graph, ret_types
 
@@ -3727,13 +3701,8 @@ class GoPlugin(LanguagePlugin):
                         else:
                             ep_auth_syms = list(base_auth)
                             ep_proven_syms = list(base_proven)
-                            for g_mw, g_pmw in cp.guards:
-                                for m in g_mw:
-                                    if m not in ep_auth_syms:
-                                        ep_auth_syms.append(m)
-                                for m in g_pmw:
-                                    if m not in ep_proven_syms:
-                                        ep_proven_syms.append(m)
+                            for names in cp.guards:
+                                ep_auth_syms += [m for m in names if m not in ep_auth_syms]
                             for m in (*ep_proven_syms, *e.auth_mw, *e.proven_mw):
                                 if m not in ep_auth_syms:
                                     ep_auth_syms.append(m)
@@ -3848,9 +3817,11 @@ class GoPlugin(LanguagePlugin):
                                 fq, _ = resolve_fn_node(fn, local_types, recv_struct_fq)
                                 resolved_ret = ret_types.get(fq, fq) if idx < len(rhs_nodes) else fq
                                 local_types[lname] = resolved_ret
+                                # ".../chi/v5.Mux" names the same type as ".../chi.Mux".
+                                ret_type = re.sub(r"/v\d+\.", ".", resolved_ret)
                                 if (
                                     lname not in routers
-                                    and (ret_fw := router_info_from_type(resolved_ret)) is not None
+                                    and (ret_fw := router_info_from_type(ret_type)) is not None
                                 ):
                                     routers[lname] = (
                                         ret_fw,
@@ -4318,13 +4289,8 @@ class GoPlugin(LanguagePlugin):
             else:
                 auth_syms = list(base_mw)
                 proven_syms = list(base_pmw)
-                for g_mw, g_pmw in cp.guards:
-                    for m_item in g_mw:
-                        if m_item not in auth_syms:
-                            auth_syms.append(m_item)
-                    for p_item in g_pmw:
-                        if p_item not in proven_syms:
-                            proven_syms.append(p_item)
+                for names in cp.guards:
+                    auth_syms += [m for m in names if m not in auth_syms]
                 for m_item in extra_mw:
                     if m_item not in auth_syms:
                         auth_syms.append(m_item)
