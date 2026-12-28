@@ -171,6 +171,13 @@ def test_svc_canonical_counts_as_unknown_host_outside_call(tmp_path: Path) -> No
                 "file": "docker-compose.yml",
                 "line": 10,
             },
+            {
+                "source": "file:docker-compose.yml",
+                "target": "svc:billing-service",
+                "kind": "http_request",
+                "file": "docker-compose.yml",
+                "line": 14,
+            },
         ],
         "external_sinks": [],
         "unlinked_external_sinks": [],

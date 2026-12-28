@@ -607,6 +607,7 @@ def _extract_boundaries(
             prefix == "ext:"
             and tgt.startswith("svc:")
             and str(edge.get("kind") or "").lower() == "http_request"
+            and not str(edge.get("source") or "").lower().startswith("file:")
         ):
             canon = "http"
         else:
