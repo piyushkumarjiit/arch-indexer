@@ -11,6 +11,7 @@ declaration file, so the planner and the graph share one answer.
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 from collections.abc import Iterable
 from functools import lru_cache
@@ -65,24 +66,108 @@ ENTRYPOINT_TEST_FILE_SUFFIXES = (
 )
 
 
+_CSHARP_TEST_PROJECT_SUFFIXES = (".test", ".tests", ".unittests", ".integrationtests")
+_CSPROJ_IS_TEST_RE = re.compile(r"<IsTestProject>\s*true\s*</IsTestProject>", re.IGNORECASE)
+_CSPROJ_TEST_SDK_RE = re.compile(
+    r"""<PackageReference\b[^>]*\b(?:Include|Update)\s*=\s*["']Microsoft\.NET\.Test\.Sdk["']""",
+    re.IGNORECASE,
+)
+_CSPROJ_PRUNE_DIRS = frozenset(
+    {".git", "node_modules", "bin", "obj", ".venv", "venv", "vendor", "target"}
+)
+
+
 def _is_e2e_segment(segment: str) -> bool:
     """Whether a directory segment is an end-to-end test folder (``e2e``, ``e2e-*``, ``e2e_*``)."""
     lowered = segment.lower()
     return lowered == "e2e" or lowered.startswith(("e2e-", "e2e_"))
 
 
+def _is_csharp_test_project_segment(segment: str) -> bool:
+    """Whether a directory segment follows .NET test project naming conventions."""
+    return segment.lower().endswith(_CSHARP_TEST_PROJECT_SUFFIXES)
+
+
+def is_csharp_test_csproj(csproj_path: Path) -> bool:
+    """Return True if a ``.csproj`` file denotes a .NET test project."""
+    if csproj_path.stem.lower().endswith(_CSHARP_TEST_PROJECT_SUFFIXES):
+        return True
+    try:
+        with csproj_path.open("rb") as fh:
+            text = fh.read(262_144).decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    return bool(_CSPROJ_IS_TEST_RE.search(text) or _CSPROJ_TEST_SDK_RE.search(text))
+
+
+def find_csharp_test_project_dirs(repo_root: Path) -> frozenset[str]:
+    """Return repository-relative POSIX directory paths of C# test projects."""
+    root = repo_root.resolve()
+    if not root.is_dir():
+        return frozenset()
+    found: set[str] = set()
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in _CSPROJ_PRUNE_DIRS]
+        for fname in filenames:
+            if not fname.lower().endswith(".csproj"):
+                continue
+            csproj = Path(dirpath) / fname
+            if is_csharp_test_csproj(csproj):
+                rel = csproj.parent.relative_to(root).as_posix()
+                found.add(rel or ".")
+    return frozenset(found)
+
+
 @lru_cache(maxsize=16384)
-def is_test_path(path: str) -> bool:
-    """Whether a repository-relative path is test code rather than product code."""
+def _is_test_path_pure(path: str) -> bool:
+    """Cached path-only test classification."""
     parts = PurePosixPath(str(path).replace("\\", "/")).parts
     if not parts:
         return False
     lowered = [part.lower() for part in parts[:-1]]
-    if any(part in TEST_DIR_NAMES or _is_e2e_segment(part) for part in lowered):
+    if any(
+        part in TEST_DIR_NAMES or _is_e2e_segment(part) or _is_csharp_test_project_segment(part)
+        for part in lowered
+    ):
         return True
     if any(lowered[i] == "src" and lowered[i + 1] == "it" for i in range(len(lowered) - 1)):
         return True
     return any(pattern.match(parts[-1]) for pattern in TEST_FILE_PATTERNS)
+
+
+def _in_csharp_test_project_dir(path: str, csharp_test_dirs: frozenset[str]) -> bool:
+    if not csharp_test_dirs:
+        return False
+    norm = _normalize_rel_path(path)
+    if not norm:
+        return False
+    if "." in csharp_test_dirs and norm.lower().endswith(".cs"):
+        return True
+    parts = PurePosixPath(norm).parts
+    if len(parts) < 2:
+        return False
+    prefix = ""
+    for seg in parts[:-1]:
+        prefix = f"{prefix}/{seg}" if prefix else seg
+        if prefix in csharp_test_dirs:
+            return True
+    return False
+
+
+def is_test_path(
+    path: str,
+    *,
+    repo_root: Path | None = None,
+    csharp_test_dirs: frozenset[str] | None = None,
+) -> bool:
+    """Whether a repository-relative path is test code rather than product code."""
+    if _is_test_path_pure(path):
+        return True
+    if csharp_test_dirs is None and repo_root is not None:
+        csharp_test_dirs = find_csharp_test_project_dirs(repo_root)
+    if csharp_test_dirs:
+        return _in_csharp_test_project_dir(path, csharp_test_dirs)
+    return False
 
 
 @lru_cache(maxsize=16384)
@@ -293,13 +378,18 @@ def in_scope(
     path: str,
     include_tests: bool,
     scope_options: ScopeOptions | None = None,
+    *,
+    repo_root: Path | None = None,
+    csharp_test_dirs: frozenset[str] | None = None,
 ) -> bool:
     """Whether a path may shape architecture outputs under the current scope."""
     if scope_options is not None and matches_any_glob(path, scope_options.include_globs):
         return True
     if is_excluded_by_scope(path, scope_options):
         return False
-    return include_tests or not is_test_path(path)
+    return include_tests or not is_test_path(
+        path, repo_root=repo_root, csharp_test_dirs=csharp_test_dirs
+    )
 
 
 def in_scope_for_entrypoints(
@@ -320,15 +410,25 @@ def filter_rows(
     include_tests: bool,
     key: str = "file_path",
     scope_options: ScopeOptions | None = None,
+    *,
+    repo_root: Path | None = None,
+    csharp_test_dirs: frozenset[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Keep only rows whose ``key`` path belongs in architecture outputs."""
+    if csharp_test_dirs is None and repo_root is not None and not include_tests:
+        csharp_test_dirs = find_csharp_test_project_dirs(repo_root)
     cache: dict[str, bool] = {}
     out: list[dict[str, Any]] = []
     for row in rows:
         path = str(row[key])
         ok = cache.get(path)
         if ok is None:
-            ok = in_scope(path, include_tests, scope_options=scope_options)
+            ok = in_scope(
+                path,
+                include_tests,
+                scope_options=scope_options,
+                csharp_test_dirs=csharp_test_dirs,
+            )
             cache[path] = ok
         if ok:
             out.append(row)
