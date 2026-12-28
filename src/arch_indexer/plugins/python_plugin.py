@@ -76,7 +76,7 @@ def _get_node_text(node: Node, source_bytes: bytes) -> str:
     return source_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, weakref_slot=True)
 class _TreeIndex:
     """Per-parsed-file AST parent, enclosing-function, scope, and role-context maps."""
 
@@ -4429,7 +4429,7 @@ class PythonPlugin(LanguagePlugin):
         repo_root: Path,
         file_records: list[dict[str, Any]],
         all_file_records: list[dict[str, Any]],
-        parsed_by_path: dict[str, tuple[str, bytes, Node, _TreeIndex]],
+        parsed_by_path: dict[str, tuple[str, bytes, Node]],
         resolver: _Resolver,
         *,
         include_tests: bool = False,
@@ -4457,7 +4457,7 @@ class PythonPlugin(LanguagePlugin):
                 if not include_tests and is_test_path(rel_path):
                     continue
                 if rel_path in parsed_by_path:
-                    m_name, src_bytes, root_node, tree_index = parsed_by_path[rel_path]
+                    m_name, src_bytes, root_node = parsed_by_path[rel_path]
                 else:
                     try:
                         src_bytes = (repo_root / rel_path).read_bytes()
@@ -4481,13 +4481,12 @@ class PythonPlugin(LanguagePlugin):
                         repo_root, rel_path, self._root_cache
                     )
                     root_node = self.parser.parse(src_bytes).root_node
-                    tree_index = _build_tree_index(root_node, src_bytes)
                     if m_name not in resolver.cache:
                         resolver.cache[m_name] = _gather_module_facts(
                             root_node, src_bytes, m_name, importable, is_package, project
                         )
                 self._scan_router_mounts(
-                    root_node, src_bytes, rel_path, m_name, resolver, tree_index=tree_index
+                    root_node, src_bytes, rel_path, m_name, resolver
                 )
 
             self._mount_cache[key] = {
@@ -4504,6 +4503,14 @@ class PythonPlugin(LanguagePlugin):
         *,
         tree_index: _TreeIndex | None = None,
     ) -> None:
+        cached_tree_index: _TreeIndex | None = tree_index
+
+        def _get_tree_index() -> _TreeIndex:
+            nonlocal cached_tree_index
+            if cached_tree_index is None:
+                cached_tree_index = _build_tree_index(root, source_bytes)
+            return cached_tree_index
+
         stack = [root]
         while stack:
             node = stack.pop()
@@ -4566,6 +4573,7 @@ class PythonPlugin(LanguagePlugin):
                             [],
                             record_ref=False,
                             tree_index=tree_index,
+                            get_tree_index=_get_tree_index if tree_index is None else None,
                         )
             stack.extend(reversed(node.children))
         _scan_django_includes(module_name, resolver)
@@ -4629,7 +4637,6 @@ class PythonPlugin(LanguagePlugin):
             )
 
             tree = self.parser.parse(source_bytes)
-            tree_index = _build_tree_index(tree.root_node, source_bytes)
             resolver.cache[module_name] = _gather_module_facts(
                 tree.root_node, source_bytes, module_name, importable, is_package, project
             )
@@ -4643,12 +4650,11 @@ class PythonPlugin(LanguagePlugin):
                     project,
                     source_bytes,
                     tree.root_node,
-                    tree_index,
                 )
             )
 
         parsed_by_path = {
-            rel_path: (module_name, source_bytes, root_node, tree_index)
+            rel_path: (module_name, source_bytes, root_node)
             for (
                 _,
                 rel_path,
@@ -4658,7 +4664,6 @@ class PythonPlugin(LanguagePlugin):
                 _,
                 source_bytes,
                 root_node,
-                tree_index,
             ) in parsed_files
         }
         self._collect_router_mounts(
@@ -4669,6 +4674,7 @@ class PythonPlugin(LanguagePlugin):
             resolver,
             include_tests=include_tests,
         )
+        del parsed_by_path
 
         local_classes = {s["fqname"] for s in symbol_records if s.get("kind") == "class"}
 
@@ -4683,7 +4689,6 @@ class PythonPlugin(LanguagePlugin):
             project,
             source_bytes,
             root_node,
-            tree_index,
         ) in parsed_files:
             raw_parts = [p for p in rel_path.removesuffix(".py").split("/") if p]
             if raw_parts and raw_parts[-1] == "__init__":
@@ -4713,6 +4718,7 @@ class PythonPlugin(LanguagePlugin):
                                 "tier": IndexingTier.TIER2.value,
                             }
                         )
+            tree_index = _build_tree_index(root_node, source_bytes)
             self._analyze_file(
                 root_node,
                 source_bytes,
@@ -4735,6 +4741,7 @@ class PythonPlugin(LanguagePlugin):
                 include_tests=include_tests,
                 tree_index=tree_index,
             )
+            del tree_index
 
         entrypoints.extend(
             _extract_pyproject_scripts(
@@ -5043,6 +5050,7 @@ class PythonPlugin(LanguagePlugin):
         record_ref: bool = True,
         record_mount: bool = True,
         tree_index: _TreeIndex | None = None,
+        get_tree_index: Callable[[], _TreeIndex] | None = None,
     ) -> None:
         """Record ``app.include_router(r)``/``register_blueprint(bp)`` with selectable effects.
 
@@ -5051,9 +5059,16 @@ class PythonPlugin(LanguagePlugin):
         used to resolve a router's effective routes and auth; the two call sites pass
         exactly one of them.
         """
-        func_scope = _enclosing_func_name(
-            call, source_bytes, tree_index.enclosing_func_by_id if tree_index else None
-        )
+        def _func_scope() -> str | None:
+            idx = (
+                tree_index
+                if tree_index is not None
+                else (get_tree_index() if get_tree_index is not None else None)
+            )
+            return _enclosing_func_name(
+                call, source_bytes, idx.enclosing_func_by_id if idx is not None else None
+            )
+
         receiver, _, attr = fn_text.rpartition(".")
         if not receiver or attr not in ROUTER_MOUNT_ATTRS:
             # Check helper-mounted routes: ``register_routes(app)`` where ``app`` is aiohttp_app
@@ -5064,6 +5079,7 @@ class PythonPlugin(LanguagePlugin):
                     first_p = fn_facts.first_params.get(fn_t[2]) if fn_facts is not None else None
                     arg0 = _nth_positional_arg(call, 0)
                     if first_p and arg0 is not None and arg0.type in ("identifier", "attribute"):
+                        func_scope = _func_scope()
                         arg_txt = _get_node_text(arg0, source_bytes)
                         arg_t = resolver.resolve_mount_target(
                             module_name, arg_txt, func_scope=func_scope
@@ -5081,6 +5097,7 @@ class PythonPlugin(LanguagePlugin):
             return
         if attr == "add_routes" and receiver.endswith(".router"):
             receiver = receiver[: -len(".router")]
+        func_scope = _func_scope()
         recv_kind = resolver.receiver_kind(module_name, receiver, func_scope=func_scope)
         if recv_kind not in RECEIVER_ROUTE_ATTRS and recv_kind != "aiohttp_app":
             return

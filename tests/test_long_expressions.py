@@ -629,3 +629,78 @@ def test_deep_nesting_many_calls_no_recursion_error(tmp_path: Path) -> None:
     res = plugin.index_unit_tier2(unit)
     assert res.success is True
     assert len(res.references) == n
+
+
+def test_only_one_tree_index_alive_at_a_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import gc
+    import weakref
+
+    from arch_indexer.plugins import python_plugin
+    from arch_indexer.plugins.python_plugin import PythonPlugin
+
+    (tmp_path / "a.py").write_text("def f():\n    return g()\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("def h():\n    return k()\n", encoding="utf-8")
+    (tmp_path / "c.py").write_text(
+        "from fastapi import APIRouter, FastAPI\n"
+        "app = FastAPI()\n"
+        "r = APIRouter()\n"
+        "def mount():\n"
+        "    app.include_router(r)\n",
+        encoding="utf-8",
+    )
+
+    refs: list[weakref.ReferenceType] = []
+    alive_when_next_built: list[int] = []
+    orig_build = python_plugin._build_tree_index
+
+    def tracking_build(root, source_bytes):
+        gc.collect()
+        alive_when_next_built.append(sum(1 for r in refs if r() is not None))
+        idx = orig_build(root, source_bytes)
+        refs.append(weakref.ref(idx))
+        return idx
+
+    monkeypatch.setattr(python_plugin, "_build_tree_index", tracking_build)
+
+    plugin = PythonPlugin()
+    unit = plugin.detect(tmp_path)[0]
+    res = plugin.index_unit_tier2(unit)
+    assert res.success is True
+    # 1 lazy build in _collect_router_mounts for c.py + 3 per-file builds in _analyze_file.
+    assert len(refs) == 4
+    assert alive_when_next_built == [0, 0, 0, 0]
+
+
+def test_extract_facts_uses_passed_maps_and_falls_back_on_missing_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tree_sitter_python as tspython
+
+    from arch_indexer.facts import extract as facts_extract
+    from arch_indexer.facts import extract_facts
+
+    src = """
+class Outer:
+    def method(self):
+        return self.helper()
+"""
+    src_bytes = src.encode("utf-8")
+    root = Parser(Language(tspython.language())).parse(src_bytes).root_node
+    expected = extract_facts("python", "m.py", src_bytes, root, "m")
+
+    def forbid_build(self, _root):
+        raise AssertionError("_build_tree_maps should not run when maps are passed")
+
+    monkeypatch.setattr(facts_extract._Extractor, "_build_tree_maps", forbid_build)
+    actual = extract_facts(
+        "python",
+        "m.py",
+        src_bytes,
+        root,
+        "m",
+        parent_by_id={},
+        nearest_scope_by_id={},
+    )
+    assert actual == expected

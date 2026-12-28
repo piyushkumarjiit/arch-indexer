@@ -493,20 +493,19 @@ class _Extractor:
         self.crate_name = crate_name
         self.workspace_crates = dict(workspace_crates or {})
         self.field_types = dict(field_types or {})
-        self._parent_by_id: Mapping[int, Node | None] = parent_by_id or {}
-        self._nearest_scope: Mapping[int, Node | None] = nearest_scope_by_id or {}
+        self._parent_by_id: Mapping[int, Node | None] | None = parent_by_id
+        self._nearest_scope: Mapping[int, Node | None] | None = nearest_scope_by_id
 
     def _parent(self, node: Node) -> Node | None:
-        if self._parent_by_id:
-            return self._parent_by_id.get(node.id)
+        if self._parent_by_id is not None and node.id in self._parent_by_id:
+            return self._parent_by_id[node.id]
         return node.parent
 
     def _build_tree_maps(self, root: Node) -> None:
         """Walk ``root`` once iteratively to map node id -> nearest enclosing scope (and parent)."""
-        build_parents = not self._parent_by_id
-        parent_by_id: dict[int, Node | None] = {} if build_parents else {}
+        build_parents = self._parent_by_id is None
+        parent_by_id: dict[int, Node | None] = {}
         nearest_scope: dict[int, Node | None] = {}
-        is_rust = self.language == "rust"
         stack: list[tuple[Node, Node | None, Node | None]] = [(root, None, None)]
         while stack:
             node, parent, scope_node = stack.pop()
@@ -517,9 +516,7 @@ class _Extractor:
             children = node.named_children
             if not children:
                 continue
-            if self._scope_kind(node) is not None or (
-                is_rust and node.type in ("impl_item", "mod_item")
-            ):
+            if self._scope_kind(node) is not None:
                 child_scope: Node | None = node
             else:
                 child_scope = scope_node
@@ -739,7 +736,10 @@ class _Extractor:
         """Names of the enclosing classes/functions, the class fqname and function node."""
         chain: list[tuple[str, str, Node]] = []
         nearest = self._nearest_scope
-        current = nearest.get(node.id) if nearest else node.parent
+        if nearest is not None and node.id in nearest:
+            current = nearest[node.id]
+        else:
+            current = node.parent
         while current is not None:
             kind = self._scope_kind(current)
             if kind is not None:
@@ -758,7 +758,10 @@ class _Extractor:
                 mod_name = _text(current.child_by_field_name("name"), self.source)
                 if mod_name:
                     chain.append(("module", mod_name, current))
-            current = nearest.get(current.id) if nearest else current.parent
+            if nearest is not None and current.id in nearest:
+                current = nearest[current.id]
+            else:
+                current = current.parent
         chain.reverse()
         names = [name for _, name, _ in chain]
         class_fq = None
@@ -1492,7 +1495,7 @@ class _Extractor:
         return None, []
 
     def run(self, root: Node, key: str) -> list[dict[str, Any]]:
-        if self.language == "python" and not self._nearest_scope:
+        if self.language == "python" and self._nearest_scope is None:
             self._build_tree_maps(root)
         self.collect_imports(root)
         facts: list[dict[str, Any]] = []
