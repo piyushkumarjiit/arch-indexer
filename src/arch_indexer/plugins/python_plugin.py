@@ -13,6 +13,7 @@ import threading
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,7 @@ from arch_indexer.core.django_orm import OrmBinding, resolve_django_orm_rhs
 from arch_indexer.core.django_views import class_logins
 from arch_indexer.core.drf_permissions import DrfReader
 from arch_indexer.core.drf_views import PATCHES, Cls, Given
+from arch_indexer.core.flask_hooks import HookReader
 from arch_indexer.core.receiver_types import python_target_names, unwrap_python_type
 from arch_indexer.core.source_scope import in_scope, is_test_path
 from arch_indexer.core.toolchain import check_tool_status, get_repo_files
@@ -2436,21 +2438,31 @@ class _Resolver:
         stars = {f"{m}.{name}" for m in mods}
         return min(stars) if stars and stars <= known else None
 
-    def login_guards(self, module: str, decorators: list[str]) -> list[str]:
+    @cached_property
+    def hooks(self) -> HookReader:
+        """The Flask request hooks of the whole project."""
+        found = {m: self.facts(m) for m, path in self.paths.items() if not is_test_path(path)}
+        return HookReader(self, {m: f.source_bytes for m, f in found.items() if f})
+
+    def login_guards(self, module: str, decorators: list[str], flask: bool = False) -> list[str]:
         """The decorators among ``decorators`` that always refuse an anonymous caller."""
-        guards, known = [], []
-        for text in decorators:
-            head = re.split(r"[(#]", text, maxsplit=1)[0]
-            name = re.sub(r"\s+", "", head)
-            called = text[len(head) :].lstrip().startswith("(")
-            lib = self.library_login(module, name)
-            guard = GuardRef(name, module, text if called else None)
-            if lib is None:
-                guards.append(guard)
-            elif lib in LIBRARY_LOGINS or self._asks(lib, guard):
-                known.append(lib.rpartition(".")[2])
-        read = resolve_guards(guards, self.guard_target, reader=self._guard_reader).auth_symbols
-        return list(dict.fromkeys([*read, *known]))
+        self._guard_reader.vet = self.hooks.harmless if flask and decorators else None
+        try:
+            guards, known = [], []
+            for text in decorators:
+                head = re.split(r"[(#]", text, maxsplit=1)[0]
+                name = re.sub(r"\s+", "", head)
+                called = text[len(head) :].lstrip().startswith("(")
+                lib = self.library_login(module, name)
+                guard = GuardRef(name, module, text if called else None)
+                if lib is None:
+                    guards.append(guard)
+                elif lib in LIBRARY_LOGINS or self._asks(lib, guard):
+                    known.append(lib.rpartition(".")[2])
+            read = resolve_guards(guards, self.guard_target, reader=self._guard_reader).auth_symbols
+            return list(dict.fromkeys([*read, *known]))
+        finally:
+            self._guard_reader.vet = None
 
     def _asks(self, lib: str, guard: GuardRef) -> bool:
         """Whether the argument of a library decorator refuses a stranger."""
@@ -4828,11 +4840,18 @@ class PythonPlugin(LanguagePlugin):
         guards = [d.lstrip("@ ") for d in decorators]
         if recv_kind not in ("flask", "flask_restx_api", "flask_restx_ns"):
             guards = [g for g in guards if re.match(r"([\w.]+\.)?login_required", g)]
-        for guard in resolver.login_guards(
+        flask = recv_kind in ("flask", "flask_restx_api", "flask_restx_ns")
+        login_guards = resolver.login_guards(
             module_name,
             [g for g in guards if not resolver.bound_locally(module_name, func_node, _head(g))],
-        ):
-            if guard not in base_auth_symbols:
+            flask,
+        )
+        # A request hook that may sign every caller in makes each of these guards let them pass.
+        signed_in = bool(flask and login_guards) and resolver.hooks.signs_in(
+            module_name, receiver, func_node
+        )
+        for guard in login_guards:
+            if guard not in base_auth_symbols and not signed_in:
                 base_auth_symbols.append(guard)
 
         entries: list[dict[str, Any]] = []
@@ -4855,6 +4874,9 @@ class PythonPlugin(LanguagePlugin):
             auth_status_reason: str | None = None
             if auth_symbols:
                 auth_status = AUTH_STATUS_PROTECTED
+            elif signed_in:
+                auth_status = AUTH_STATUS_NOT_DETERMINED
+                auth_status_reason = AUTH_REASON_UNRESOLVED_GUARD
             elif recv_kind == "fastapi":
                 handler_facts = resolver.facts(module_name)
                 rel_fn = (

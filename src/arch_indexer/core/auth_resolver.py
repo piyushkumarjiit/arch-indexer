@@ -1486,6 +1486,9 @@ def names_permission(n: Node | None) -> bool:
 class PythonReader(TypeScriptReader):
     """Runs a Python decorator, then the wrapper it returns, for an anonymous caller."""
 
+    # Says whether code of the project that this reader cannot follow is surely harmless.
+    vet: Callable[[str, Node], bool] | None = None
+
     def __init__(self) -> None:
         self.trees: dict[str, Node] = {}
         self._no_async: bool = False
@@ -1696,7 +1699,8 @@ class PythonReader(TypeScriptReader):
         if v.kind == "id" and v.data == "user" and key in _PY_ANONYMOUS:
             self.seen.add("id")
             return Val("lit", _PY_ANONYMOUS[key])
-        if v.kind == "id" and v.data == "user" and key in {"groups", "user_permissions"}:
+        sets = {"groups", "user_permissions"} if not self.vet else set()
+        if v.kind == "id" and v.data == "user" and key in sets:
             self.seen.add("id")
             return Val("empty_mgr", key)
         if v.kind == "id":
@@ -1891,6 +1895,7 @@ class PythonReader(TypeScriptReader):
             obj = self.ev(_f(fn, "object"))
             if (
                 obj is USER
+                and not self.vet  # a Flask user is the project's own class
                 and short in {"has_perm", "has_module_perms"}
                 and first.kind == "lit"
                 and isinstance(first.data, str)
@@ -1898,7 +1903,7 @@ class PythonReader(TypeScriptReader):
             ):
                 self.seen.add("id")
                 return Val("lit", False)
-            if obj is USER and short == "has_perms":
+            if obj is USER and not self.vet and short == "has_perms":
                 arg_nodes = _kids(_f(n, "arguments"))
                 if arg_nodes and names_permission(arg_nodes[0]):
                     self.seen.add("id")
@@ -1938,6 +1943,8 @@ class PythonReader(TypeScriptReader):
                     else CMP
                 )
             args.append(obj)
+        if self.vet and not self.vet(self.fp, n):
+            raise _Exit("unresolved", UNDEF)
         return self.unread(name, short, [*args, *kw.values()])
 
     def built_in(self, name: str, prop: str, args: list[Val], obj: Val | None = None) -> Val:

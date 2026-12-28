@@ -650,16 +650,19 @@ def _django_rest_route_files(db_path: Path, changed: list[Path]) -> set[str]:
 
     That rule can stand in any file: the settings, a view, a permission or its helpers. The
     previous index still knows about ``rest_framework`` when an edit removes its last mention.
+    The same holds for a Flask route, whose request hooks and their helpers can stand anywhere.
     """
     if not changed:
         return set()
     with IndexStore(db_path, read_only=True) as store:
         known = store.conn.execute(
             "SELECT 1 FROM unresolved_refs WHERE language = 'python' "
-            "AND raw_symbol >= 'rest_framework' AND raw_symbol < 'rest_framework/' LIMIT 1"
+            "AND (raw_symbol >= 'rest_framework' AND raw_symbol < 'rest_framework/' "
+            "OR raw_symbol >= 'flask' AND raw_symbol < 'flask/') LIMIT 1"
         ).fetchone()
         if not known and not any(
-            p.is_file() and b"rest_framework" in p.read_bytes() for p in changed
+            p.is_file() and any(w in p.read_bytes() for w in (b"rest_framework", b"flask"))
+            for p in changed
         ):
             return set()
         routes = {p for p in list_entrypoint_files(store.conn, kind="http") if p.endswith(".py")}
