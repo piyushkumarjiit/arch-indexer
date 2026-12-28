@@ -586,6 +586,13 @@ def test_django_answers_are_not_used_for_a_flask_user(tmp_path: Path, ask: str) 
         f'{SESSIONS}K = "user_id"\nclass S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return {{K: 1}}\napp.session_interface = S()',
         f'{SESSIONS}class S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return SecureCookieSession(user_id=1)\napp.session_interface = S()',
         f'{SESSIONS}class S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return dict([("user_id", 1)])\napp.session_interface = S()',
+        f'{SESSIONS}class S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return dict.fromkeys(["user_id"], 1)\napp.session_interface = S()',
+        f'{SESSIONS}class S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return SecureCookieSession([("user_id", 1)])\napp.session_interface = S()',
+        f'{SESSIONS}class S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return self.session_class([("user_id", 1)])\napp.session_interface = S()',
+        "from werkzeug.datastructures import CallbackDict\n"
+        f'{SESSIONS}class S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return CallbackDict([("user_id", 1)])\napp.session_interface = S()',
+        f'{SESSIONS}PAIRS = [("user_id", 1)]\nclass S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return SecureCookieSession(PAIRS)\napp.session_interface = S()',
+        f'{SESSIONS}DATA = {{"user_id": 1}}\nclass S(SecureCookieSessionInterface):\n    def open_session(self, a, r):\n        return SecureCookieSession(**DATA)\napp.session_interface = S()',
         f'tok = "guest"\n{HOOK}if False:\n        tok = request.headers.get("X-Token")\n    global tok\n    if tok:\n        {SIGN}',
         HOOK + 'tok = request.headers.get("X-Token")\n    import math as tok\n    if tok:\n        ' + SIGN,
         HOOK + 'tok = request.headers.get("X-Token")\n    def tok():\n        pass\n    if tok:\n        ' + SIGN,
@@ -604,6 +611,12 @@ def test_django_answers_are_not_used_for_a_flask_user(tmp_path: Path, ask: str) 
         "session_interface_var_pair",
         "session_interface_kwarg",
         "session_interface_dict_list",
+        "session_interface_fromkeys",
+        "session_interface_positional_session",
+        "session_interface_positional_session_class",
+        "session_interface_positional_callback_dict",
+        "session_interface_positional_const",
+        "session_interface_kwarg_splat",
         "global_rebind",
         "import_alias_rebind",
         "nested_def_rebind",
@@ -629,3 +642,23 @@ def test_login_guards_on_test_module_does_not_keyerror(tmp_path: Path) -> None:
     names = _Resolver(parser, tmp_path, records, lambda name, _project, _path: name, {})
     assert names.login_guards("tests.test_app", ["login_required"], flask=True) == []
     assert names._guard_reader.vet is None
+
+
+def test_server_side_callback_dict_session_interface_keeps_protected(tmp_path: Path) -> None:
+    sessions = (
+        "from flask.sessions import SessionInterface, SessionMixin\n"
+        "from werkzeug.datastructures import CallbackDict\n"
+        "class ServerSession(CallbackDict, SessionMixin):\n"
+        "    def __init__(self, initial=None, sid=None):\n"
+        "        CallbackDict.__init__(self, initial)\n"
+        "        self.sid = sid\n"
+        "class ServerSessionInterface(SessionInterface):\n"
+        "    session_class = ServerSession\n"
+        "    def open_session(self, app, request):\n"
+        '        sid = request.cookies.get(app.config["SESSION_COOKIE_NAME"])\n'
+        "        if not sid:\n"
+        '            return self.session_class(sid="anon")\n'
+        "        return self.session_class(sid=sid)\n"
+        "app.session_interface = ServerSessionInterface()\n"
+    )
+    assert _protected(tmp_path, {"app.py": TOP + GUARD + sessions + ROUTE})

@@ -404,6 +404,28 @@ class HookReader:
             return
         if kind == "call":
             self.runs(_f(n, "function") or n, _txt(_f(n, "arguments")))
+            if self.whole:
+                fn_node = _f(n, "function") or n
+                ctor = _txt(_f(fn_node, "attribute")) or _txt(fn_node)
+                if re.search(r"(Session|Dict)$|^session_class$|^__init__$", ctor):
+                    fn = _around(n)
+                    init_params = (
+                        {
+                            _txt(_f(p, "name") or p)
+                            for p in _kids(_f(fn, "parameters"))
+                            if (_f(p, "name") or p).type == "identifier"
+                        }
+                        if fn and _txt(_f(fn, "name")) == "__init__"
+                        else set()
+                    )
+                    for arg in _kids(_f(n, "arguments")):
+                        if arg.type == "keyword_argument":
+                            continue
+                        if arg.type == "dictionary_splat" or not (
+                            arg.type in {"none", "dictionary"}
+                            or (arg.type == "identifier" and _txt(arg) in init_params)
+                        ):
+                            raise _Exit("unresolved")
         if (
             (kind == "subscript" and _stored(n) and _ID_WRITE.search(_txt(n)))
             or (self.whole and _stored(n) and re.split(r"\W", _txt(n))[0] in self.stranger.bound)
@@ -461,7 +483,10 @@ class HookReader:
         name = attr or _txt(fn)
         lib = self.library(fn)
         dynamic = _DYNAMIC.match(lib.rpartition(".")[2] + args) or _DYNAMIC.match(name + args)
-        if dynamic or (self.whole and re.match(r"(setdefault|update)\(|dict\((?!\s*\))", name + args)):
+        if dynamic or (
+            self.whole
+            and re.match(r"(setdefault|update|fromkeys)\(|dict\((?!\s*\))", name + args)
+        ):
             raise _Exit("unresolved")
         if fn.type == "lambda" or (attr and lib and not self.is_given(name)):
             return
