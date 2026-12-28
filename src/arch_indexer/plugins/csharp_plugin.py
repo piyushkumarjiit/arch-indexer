@@ -2636,7 +2636,7 @@ def _analyze_unit_auth(
             view.has_startup = True
         app_names = _app_receiver_names(root, src)
         group_names = _names_assigned_from(
-            root, src, lambda v: "MapGroup" in _fluent_chain_inward_names(v, src)
+            root, src, lambda v, src=src: "MapGroup" in _fluent_chain_inward_names(v, src)
         )
         for n in _iter_nodes(root):
             if n.type == "member_access_expression":
