@@ -276,6 +276,7 @@ def _entrypoint_dict(
         "login_status": resolve_route_auth_status(
             row, allow_anonymous_routes=allow_anonymous_routes
         ),
+        "confidence": row.get("confidence"),
         "module": module,
     }
 
@@ -1609,6 +1610,8 @@ def _print_entrypoint_row(entrypoint: dict[str, Any]) -> None:
     ]
     if entrypoint["login_status"] == AUTH_STATUS_PROTECTED and entrypoint["auth_symbols"]:
         parts.append(f"auth={','.join(str(a) for a in entrypoint['auth_symbols'])}")
+    if entrypoint.get("confidence") == "partial":
+        parts.append("confidence=partial(beginning=unknown)")
     if entrypoint["symbol_line"] != entrypoint["line"]:
         parts.append(f"symbol_line={entrypoint['symbol_line']}")
     print(" ".join(parts))

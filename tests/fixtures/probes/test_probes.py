@@ -27,26 +27,7 @@ import probes_sinks  # noqa: E402
 
 # Today's recorded baseline results and strict xfail reasons for failing probes.
 PATH_XFAILS: dict[str, str] = {
-    "go-gin-2-func-same-file": (
-        "Go mount prefix not propagated into same-file helper function (got GET /users)"
-    ),
-    "go-gin-3-func-other-pkg": "Go mount prefix not propagated across packages (got GET /users)",
-    "go-gin-4-method-of-handler": (
-        "Go mount prefix not propagated into handler method (got GET /users)"
-    ),
     "go-gin-5-struct-field": "Go mount prefix not tracked through struct field (got GET /users)",
-    "go-gin-6-returned-group": (
-        "Go mount prefix not tracked through returned router group (got GET /users)"
-    ),
-    "go-gin-7-interface-param": "Go gin.IRouter param not admitted as router type (got GET /users)",
-    "go-echo-2-func": (
-        "Echo group mount prefix not propagated into helper function (got GET /users)"
-    ),
-    "go-std-2-stripprefix": (
-        "net/http StripPrefix mount not propagated to sub-mux (got ANY /api/, GET /users)"
-    ),
-    "go-mux-1-subrouter": "gorilla/mux PathPrefix().Subrouter() routes not extracted",
-    "go-mux-2-func": "gorilla/mux subrouter prefix not propagated into helper (got GET /all)",
     "go-fiber-2-func": "Fiber fiber.Router param not admitted as router type",
     "fastify-2-require": "Fastify require() plugin prefix not propagated (got GET /user)",
     "fastify-3-import": "Fastify imported plugin prefix not propagated (got GET /all)",

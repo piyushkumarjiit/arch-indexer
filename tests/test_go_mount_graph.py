@@ -1,0 +1,243 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Tests for Go MountGraph integration, partial confidence, and edge cases."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+from pathlib import Path
+
+from arch_indexer.core.store import IndexStore
+from arch_indexer.export_openapi import build_openapi_spec
+from arch_indexer.graph import build_graph
+from arch_indexer.indexer import run_index
+from arch_indexer.inventory import build_inventory, format_inventory_text
+from arch_indexer.plugins.go_plugin import GoPlugin
+from arch_indexer.query import _print_entrypoint_row, query_entrypoints
+
+
+def _index_go(repo: Path) -> list[dict]:
+    plugin = GoPlugin()
+    units = plugin.detect(repo)
+    assert len(units) == 1
+    result = plugin.index_unit_tier2(units[0])
+    assert result.success
+    return [ep for ep in result.entrypoints if ep["kind"] == "http"]
+
+
+def _full_index(repo: Path, tmp_path: Path) -> tuple[IndexStore, dict]:
+    cache = tmp_path / "cache"
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        run_index(repo, cache_dir=cache, offline=True)
+    store = IndexStore.from_repo(repo, cache_dir_override=cache)
+    graph = build_graph(store, repo)
+    return store, graph
+
+
+def test_two_functions_same_var_name(tmp_path: Path) -> None:
+    repo = tmp_path / "same_var"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n\ngo 1.22\n", encoding="utf-8")
+    (repo / "main.go").write_text(
+        """package main
+
+import "github.com/gin-gonic/gin"
+
+func h(c *gin.Context) {}
+
+func setupA(r *gin.Engine) {
+	api := r.Group("/a")
+	register(api)
+}
+
+func setupB(r *gin.Engine) {
+	api := r.Group("/b")
+	registerB(api)
+}
+
+func register(g *gin.RouterGroup) {
+	g.GET("/items", h)
+}
+
+func registerB(g *gin.RouterGroup) {
+	g.GET("/items", h)
+}
+""",
+        encoding="utf-8",
+    )
+    eps = _index_go(repo)
+    routes = {(ep["method"], ep["route_or_trigger"]) for ep in eps}
+    assert ("GET", "/a/items") in routes
+    assert ("GET", "/b/items") in routes
+    assert ("GET", "/items") not in routes
+
+
+def test_unknown_group_prefix_is_partial_and_not_determined(tmp_path: Path, capsys) -> None:
+    repo = tmp_path / "unknown_prefix"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n\ngo 1.22\n", encoding="utf-8")
+    (repo / "main.go").write_text(
+        """package main
+
+import "github.com/gin-gonic/gin"
+
+type Config struct{ Prefix string }
+
+func list(c *gin.Context) {}
+
+func main() {
+	cfg := Config{Prefix: "/dynamic"}
+	r := gin.Default()
+	v1 := r.Group(cfg.Prefix)
+	v1.GET("/users", list)
+	r.Run()
+}
+""",
+        encoding="utf-8",
+    )
+    store, graph = _full_index(repo, tmp_path)
+    try:
+        rows, total = query_entrypoints(store.conn, kind="http")
+        assert total == 1
+        ep = rows[0]
+        assert ep["route_or_trigger"] == "/users"
+        assert "?" not in ep["route_or_trigger"]
+        assert ep["confidence"] == "partial"
+        assert ep["login_status"] == "not_determined"
+
+        _print_entrypoint_row(ep)
+        out = capsys.readouterr().out
+        assert "unknown" in out.lower() or "partial" in out.lower()
+
+        inv = build_inventory(store.conn, graph)
+        http_items = [i for i in inv["items"] if i["kind"] == "http"]
+        assert len(http_items) == 1
+        assert http_items[0]["confidence"] == "partial"
+        inv_text = format_inventory_text(inv)
+        assert "unknown" in inv_text.lower() or "partial" in inv_text.lower()
+
+        spec = build_openapi_spec(store.conn, graph, repo_root=repo)
+        op = spec["paths"]["/users"]["get"]
+        assert op["x-arch-confidence"] == "partial"
+        assert op.get("x-arch-prefix-unknown") is True
+        assert "unknown" in (op.get("description") or "").lower()
+    finally:
+        store.close()
+
+
+def test_untraced_struct_field_router_is_partial_and_not_determined(tmp_path: Path) -> None:
+    repo = tmp_path / "struct_field"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n\ngo 1.22\n", encoding="utf-8")
+    (repo / "server.go").write_text(
+        """package main
+
+import "github.com/gin-gonic/gin"
+
+type Server struct {
+	router *gin.Engine
+	api    *gin.RouterGroup
+}
+
+func list(c *gin.Context) {}
+
+func main() {
+	s := &Server{router: gin.New()}
+	s.api = s.router.Group("/api")
+	s.routes()
+	s.router.Run()
+}
+
+func (s *Server) routes() {
+	s.api.GET("/users", list)
+}
+""",
+        encoding="utf-8",
+    )
+    eps = _index_go(repo)
+    assert len(eps) == 1
+    ep = eps[0]
+    assert ep["route_or_trigger"] == "/users"
+    assert ep["confidence"] == "partial"
+    assert ep["auth_status"] == "not_determined"
+
+
+def test_two_parents_produce_two_routes_with_independent_login(tmp_path: Path) -> None:
+    repo = tmp_path / "two_parents"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n\ngo 1.22\n", encoding="utf-8")
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+	"net/http"
+	"github.com/gin-gonic/gin"
+)
+
+func list(c *gin.Context) {}
+
+func authMw(c *gin.Context) {
+	c.AbortWithStatus(http.StatusUnauthorized)
+}
+
+func register(rg gin.IRouter) {
+	rg.GET("/items", list)
+}
+
+func main() {
+	r := gin.Default()
+	v1 := r.Group("/v1")
+	v1.Use(authMw)
+	register(v1)
+
+	v2 := r.Group("/v2")
+	register(v2)
+	r.Run()
+}
+""",
+        encoding="utf-8",
+    )
+    eps = _index_go(repo)
+    by_route = {ep["route_or_trigger"]: ep for ep in eps}
+    assert "/v1/items" in by_route
+    assert "/v2/items" in by_route
+    assert "/items" not in by_route
+    assert json.loads(by_route["/v1/items"]["auth_symbols_json"]) != []
+    assert json.loads(by_route["/v2/items"]["auth_symbols_json"]) == []
+
+
+def test_guard_registered_after_route_does_not_apply(tmp_path: Path) -> None:
+    repo = tmp_path / "late_guard"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/app\n\ngo 1.22\n", encoding="utf-8")
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+	"net/http"
+	"github.com/gin-gonic/gin"
+)
+
+func openHandler(c *gin.Context) {}
+func secretHandler(c *gin.Context) {}
+
+func authMw(c *gin.Context) {
+	c.AbortWithStatus(http.StatusUnauthorized)
+}
+
+func main() {
+	r := gin.Default()
+	api := r.Group("/api")
+	api.GET("/open", openHandler)
+	api.Use(authMw)
+	api.GET("/secret", secretHandler)
+	r.Run()
+}
+""",
+        encoding="utf-8",
+    )
+    eps = _index_go(repo)
+    by_route = {ep["route_or_trigger"]: ep for ep in eps}
+    assert json.loads(by_route["/api/open"]["auth_symbols_json"]) == []
+    assert "authMw" in json.loads(by_route["/api/secret"]["auth_symbols_json"])

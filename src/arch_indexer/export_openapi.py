@@ -214,6 +214,9 @@ def _build_operation(
         op["x-arch-symbol"] = str(item["symbol_fqname"])
     if item.get("confidence"):
         op["x-arch-confidence"] = str(item["confidence"])
+    if item.get("confidence") == "partial":
+        op["x-arch-prefix-unknown"] = True
+        op["description"] = "Route path beginning is unknown (partial prefix)."
     if item.get("rule_id"):
         op["x-arch-rule-id"] = str(item["rule_id"])
     if item.get("data_stores"):

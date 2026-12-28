@@ -33,6 +33,7 @@ from arch_indexer.core.config import (
     DEFAULT_UNIT_TIMEOUT_SEC,
     get_cache_dir,
 )
+from arch_indexer.core.mount_graph import ComposedPath, MountGraph, NodeId
 from arch_indexer.core.source_scope import is_test_path
 from arch_indexer.core.spec_proto import _is_generated_or_excluded_file
 from arch_indexer.core.toolchain import (
@@ -77,7 +78,8 @@ _HTTP_METHOD_CONSTS = {
     "MethodTrace": "TRACE",
 }
 _HTTP_METHOD_VALUES = frozenset(_HTTP_METHOD_CONSTS.values())
-Router = tuple[str, tuple[str, ...]]  # (framework, route prefixes)
+Router = tuple[str, NodeId | None]  # (framework, MountGraph node ID)
+GoGuard = tuple[tuple[str, ...], tuple[str, ...]]  # (middleware names, proven names)
 _GO_SCOPE_NODES = frozenset(
     {
         "block",
@@ -771,7 +773,7 @@ def _is_router_type(
 ) -> str | None:
     low = type_text.lower()
     for keys, fw in (
-        (("gin.engine", "gin.routergroup"), "gin"),
+        (("gin.engine", "gin.routergroup", "gin.irouter", "gin.iroutes"), "gin"),
         (("echo.echo", "echo.group"), "echo"),
         (("chi.router", "chi.mux"), "chi"),
         (("http.servemux", "mux.router"), "net_http"),
@@ -1565,14 +1567,17 @@ class GoPlugin(LanguagePlugin):
         pkg_consts = self._collect_pkg_consts(
             context_parsed_files, internal_import_map, include_tests
         )
-        fn_mounts, local_mounts, ret_types = self._collect_chi_mounts(
-            context_parsed_files, internal_import_map, pkg_consts, include_tests
+        own_guards = self._collect_own_guards(context_parsed_files)
+        mount_graph, ret_types = self._collect_chi_mounts(
+            context_parsed_files,
+            internal_import_map,
+            pkg_consts,
+            include_tests,
+            own_guards=own_guards,
         )
         route_helpers = self._collect_route_helpers(
             context_parsed_files, internal_import_map, pkg_consts, include_tests
         )
-
-        own_guards = self._collect_own_guards(context_parsed_files)
 
         references: list[dict[str, Any]] = []
         unresolved_refs: list[dict[str, Any]] = []
@@ -1597,8 +1602,7 @@ class GoPlugin(LanguagePlugin):
                 facts,
                 include_tests=include_tests,
                 pkg_consts=pkg_consts,
-                fn_mounts=fn_mounts,
-                local_mounts=local_mounts,
+                mount_graph=mount_graph,
                 ret_types=ret_types,
                 struct_embeds=struct_embeds,
                 non_callable_fqnames=non_callable_fqnames,
@@ -1631,8 +1635,7 @@ class GoPlugin(LanguagePlugin):
                     [],
                     include_tests=include_tests,
                     pkg_consts=pkg_consts,
-                    fn_mounts=fn_mounts,
-                    local_mounts=local_mounts,
+                    mount_graph=mount_graph,
                     ret_types=ret_types,
                     struct_embeds=struct_embeds,
                     non_callable_fqnames=non_callable_fqnames,
@@ -2013,15 +2016,11 @@ class GoPlugin(LanguagePlugin):
         internal_import_map: dict[str, str],
         pkg_consts: dict[tuple[str, str], str],
         include_tests: bool,
-    ) -> tuple[dict[str, list[str]], dict[tuple[str, str], list[str]], dict[str, str]]:
-        """Map functions to the ``chi`` ``Mount`` prefixes they serve under.
-
-        Handles direct ``r.Mount(prefix, handler)`` calls, calls to 1-hop wrapper functions
-        that forward a prefix and handler parameter to ``Mount``, and intra-package calls
-        that forward a mounted ``chi.Router`` variable to a helper parameter. A mounted
-        factory also mounts the ``Routes``/``routes`` method of the struct it returns.
-        """
-        fns: list[tuple[str, Node, bytes, str, dict[str, str], dict[str, str], bool]] = []
+        *,
+        own_guards: AbstractSet[tuple[str, str]] = frozenset(),
+    ) -> tuple[MountGraph[GoGuard], dict[str, str]]:
+        """Build a shared ``MountGraph`` for Go routers, mounts, groups, and ordered guards."""
+        fns: list[tuple[str, str, Node, bytes, str, dict[str, str], dict[str, str], bool]] = []
         ret_types: dict[str, str] = {}
         for rel_path, src, root, mod in parsed_files:
             if not include_tests and is_test_path(rel_path):
@@ -2042,7 +2041,7 @@ class GoPlugin(LanguagePlugin):
                     rtype = _receiver_type_name(child, src)
                     name = _get_node_text(child.child_by_field_name("name"), src).strip()
                     fq = ".".join(p for p in (mod, rtype, name) if p)
-                    fns.append((fq, child, src, mod, imports, raw_imps, has_pb))
+                    fns.append((rel_path, fq, child, src, mod, imports, raw_imps, has_pb))
                 elif child.type == "type_declaration":
                     for spec in child.named_children:
                         if spec.type != "type_spec":
@@ -2094,27 +2093,26 @@ class GoPlugin(LanguagePlugin):
             return None if rest else ".".join(p for p in (mod, head) if p)
 
         # Pass 1: declared result types, 1-hop wrappers calling `x.Mount(prefixParam, h)`,
-        # and formal parameter indices typed `chi.Router` / `chi.Mux`.
+        # and formal router parameter nodes across all supported Go router frameworks.
         router_params: dict[str, set[int]] = {}
-        for fq, decl, src, mod, imports, raw_imps, has_pb in fns:
+        fn_param_nodes: dict[tuple[str, int], NodeId] = {}
+        for rel_path, fq, decl, src, mod, imports, raw_imps, has_pb in fns:
             if ttxt := _first_result_type(decl.child_by_field_name("result"), src):
                 ret_types[fq] = self._resolve_type_fqname(ttxt, mod, imports)
             params_node = decl.child_by_field_name("parameters")
             params: list[str] = []
             for pdecl in params_node.named_children if params_node else ():
                 ptxt_raw = _unwrap_type_name(pdecl.child_by_field_name("type"), src)
-                ptxt = ptxt_raw.lower()
-                is_chi_param = (
-                    "chi.router" in ptxt
-                    or "chi.mux" in ptxt
-                    or _is_pocketbase_router_type(
-                        ptxt_raw, has_pocketbase=has_pb, raw_imports=raw_imps
-                    )
+                is_router_param = (
+                    _is_router_type(ptxt_raw, has_pocketbase=has_pb, raw_imports=raw_imps)
+                    is not None
                 )
                 for c in pdecl.named_children:
                     if c.type == "identifier":
-                        if is_chi_param:
-                            router_params.setdefault(fq, set()).add(len(params))
+                        pidx = len(params)
+                        if is_router_param:
+                            router_params.setdefault(fq, set()).add(pidx)
+                            fn_param_nodes[(fq, pidx)] = (rel_path, fq, c.start_byte)
                         params.append(text(c, src))
             stack = list(decl.named_children)
             while stack:
@@ -2126,18 +2124,38 @@ class GoPlugin(LanguagePlugin):
                     if len(args) >= 2 and args[0] in params and args[1] in params:
                         wrappers[fq] = (params.index(args[0]), params.index(args[1]))
 
-        # Pass 2: per-function router graph. Nodes are router bindings keyed `name@decl_byte`
-        # (or `@call_byte` for a mounted factory call); each node lists `(parent, prefix)` edges.
-        fn_fqs = {f[0] for f in fns}
-        edges: list[tuple[str, str, str]] = []
-        fwd_edges: list[tuple[str, str, str]] = []
-        local_mounts: dict[tuple[str, str], list[str]] = {}
-        for fq, decl, src, mod, imports, _raw_imps, _has_pb in fns:
+        # Pass 2: walk each function and feed MountGraph with scope-unique NodeIds.
+        graph: MountGraph[GoGuard] = MountGraph()
+        fn_fqs = {f[1] for f in fns}
+        returned_router: dict[str, NodeId] = {}
+        deferred_mounts: list[tuple[NodeId, str, str, bool, int]] = []
+        deferred_ret_binds: list[tuple[NodeId, str, int]] = []
+
+        def guard_from_nodes(
+            nodes: list[Node],
+            src: bytes,
+            raw_imps: dict[str, str],
+            folder: str,
+            names: frozenset[str],
+            runs_always: bool,
+        ) -> GoGuard | None:
+            mw = _middleware_names(nodes, src, raw_imps)
+            pmw: list[str] = []
+            if runs_always:
+                pmw = _proven_middleware_names(nodes, src, raw_imps)
+                for n in nodes:
+                    fn = n.child_by_field_name("function") if n.type == "call_expression" else None
+                    own = _get_node_text(fn, src) if fn and fn.type == "identifier" else ""
+                    if (folder, own) in own_guards and own not in names and own not in pmw:
+                        pmw.append(own)
+            if not mw and not pmw:
+                return None
+            return (tuple(mw), tuple(pmw))
+
+        for rel_path, fq, decl, src, mod, imports, raw_imps, _has_pb in fns:
             names = _go_local_names(decl, src)
-            parents: dict[str, list[tuple[str, str]]] = {}
-            factory: dict[str, str] = {}
-            inits: dict[str, str] = {}
-            fwd_calls: list[tuple[str, str, str]] = []
+            folder = PurePosixPath(rel_path).parent.as_posix()
+            inits: dict[NodeId, str] = {}
 
             def ev(
                 n: Node,
@@ -2148,28 +2166,30 @@ class GoPlugin(LanguagePlugin):
             ) -> str | None:
                 return _eval_go_string_expr(n, src, mod, imports, pkg_consts.get, names)
 
-            def link(
-                child: str,
-                up: str,
-                p: str,
-                parents: dict[str, list[tuple[str, str]]] = parents,
-            ) -> None:
-                if (up, p) not in (lst := parents.setdefault(child, [])):
-                    lst.append((up, p))
-
-            pending: list[tuple[str, Node, dict[str, str], dict[str, str]]] = [
+            pending: list[tuple[str, Node, dict[str, NodeId], dict[str, str]]] = [
                 ("visit", decl, {}, {})
             ]
             while pending:
                 action, node, scope, ltypes = pending.pop()
 
-                def bind(ident: Node, scope: dict[str, str] = scope, src: bytes = src) -> str:
-                    key = scope[text(ident, src)] = f"{text(ident, src)}@{ident.start_byte}"
-                    return key
+                def bind(
+                    ident: Node,
+                    scope: dict[str, NodeId] = scope,
+                    src: bytes = src,
+                    rel_path: str = rel_path,
+                    fq: str = fq,
+                ) -> NodeId:
+                    nid: NodeId = (rel_path, fq, ident.start_byte)
+                    scope[text(ident, src)] = nid
+                    return nid
 
                 def router_of(
-                    n: Node | None, scope: dict[str, str] = scope, src: bytes = src
-                ) -> str | None:
+                    n: Node | None,
+                    scope: dict[str, NodeId] = scope,
+                    src: bytes = src,
+                    rel_path: str = rel_path,
+                    fq: str = fq,
+                ) -> NodeId | None:
                     while n is not None and n.type == "call_expression":
                         fn = n.child_by_field_name("function")
                         fld = fn.child_by_field_name("field") if fn is not None else None
@@ -2177,6 +2197,9 @@ class GoPlugin(LanguagePlugin):
                             "With",
                             "Use",
                             "Group",
+                            "PathPrefix",
+                            "Subrouter",
+                            "Methods",
                             "BindFunc",
                             "Bind",
                         ):
@@ -2184,20 +2207,62 @@ class GoPlugin(LanguagePlugin):
                         n = fn.child_by_field_name("operand")
                     if n is None or n.type not in ("identifier", "selector_expression"):
                         return None
-                    return scope.get(text(n, src), text(n, src))
+                    if (found := scope.get(text(n, src))) is not None:
+                        return found
+                    if n.type == "selector_expression":
+                        return (rel_path, fq, text(n, src))
+                    return None
 
-                def group_prefix(n: Node | None, src: bytes = src) -> str:
-                    pfx = ""
+                def group_prefix(n: Node | None, src: bytes = src) -> tuple[str, bool]:
+                    parts: list[tuple[str, bool]] = []
                     cur = n
                     while cur is not None and cur.type == "call_expression":
                         fn = cur.child_by_field_name("function")
                         fld = fn.child_by_field_name("field") if fn is not None else None
-                        if fld is not None and text(fld, src) == "Group":
+                        mname = text(fld, src) if fld is not None else ""
+                        if mname in ("Group", "PathPrefix"):
                             ca = _arg_nodes(cur.child_by_field_name("arguments"))
-                            if ca and (sub := ev(ca[0])):
-                                pfx = _join_route(sub, pfx) if pfx else sub
+                            if ca:
+                                sub = ev(ca[0])
+                                parts.append((sub or "", sub is not None))
                         cur = fn.child_by_field_name("operand") if fn is not None else None
-                    return pfx
+                    pfx = ""
+                    known = True
+                    for sub, sub_known in reversed(parts):
+                        if not sub_known:
+                            pfx, known = "", False
+                        else:
+                            pfx = _join_route(pfx, sub) if pfx else sub
+                    return pfx, known
+
+                def chain_guards(
+                    n: Node | None,
+                    src: bytes = src,
+                    raw_imps: dict[str, str] = raw_imps,
+                    folder: str = folder,
+                    names: frozenset[str] = names,
+                ) -> list[GoGuard]:
+                    out: list[GoGuard] = []
+                    cur = n
+                    while cur is not None and cur.type == "call_expression":
+                        fn = cur.child_by_field_name("function")
+                        fld = fn.child_by_field_name("field") if fn is not None else None
+                        mname = text(fld, src) if fld is not None else ""
+                        ca = _arg_nodes(cur.child_by_field_name("arguments"))
+                        mw_nodes: list[Node] = []
+                        if mname in ("Use", "With", "BindFunc", "Bind"):
+                            mw_nodes = ca
+                        elif mname == "Group" and len(ca) > 1:
+                            mw_nodes = ca[1:]
+                        if mw_nodes and (
+                            g := guard_from_nodes(
+                                mw_nodes, src, raw_imps, folder, names, _go_runs_always(cur)
+                            )
+                        ):
+                            out.append(g)
+                        cur = fn.child_by_field_name("operand") if fn is not None else None
+                    out.reverse()
+                    return out
 
                 if action == "bind_var":
                     is_var = node.type == "var_spec"
@@ -2211,7 +2276,16 @@ class GoPlugin(LanguagePlugin):
                         alias_of = router_of(rn)
                         key = bind(ln)
                         if alias_of is not None:
-                            link(key, alias_of, group_prefix(rn))
+                            gp_pfx, gp_known = group_prefix(rn)
+                            graph.add_mount(
+                                alias_of,
+                                key,
+                                prefix=gp_pfx,
+                                prefix_known=gp_known,
+                                order_pos=ln.start_byte,
+                            )
+                            for g in chain_guards(rn):
+                                graph.add_guard(key, order_pos=ln.start_byte, guard=g)
                         unwrapped = (
                             rn.child_by_field_name("operand")
                             if rn is not None and rn.type == "unary_expression"
@@ -2228,6 +2302,8 @@ class GoPlugin(LanguagePlugin):
                             ltypes[text(ln, src)] = ret_types.get(t, t)
                             if t in fn_fqs:
                                 inits[key] = t
+                                if alias_of is None:
+                                    deferred_ret_binds.append((key, t, ln.start_byte))
                     continue
 
                 if node.type in _GO_SCOPE_NODES:
@@ -2236,7 +2312,7 @@ class GoPlugin(LanguagePlugin):
                     ttxt = _unwrap_type_name(node.child_by_field_name("type"), src)
                     for c in node.named_children:
                         if c.type == "identifier":
-                            scope[text(c, src)] = f"{text(c, src)}@{c.start_byte}"
+                            scope[text(c, src)] = (rel_path, fq, c.start_byte)
                             if ttxt:
                                 ltypes[text(c, src)] = self._resolve_type_fqname(ttxt, mod, imports)
                     continue
@@ -2247,19 +2323,71 @@ class GoPlugin(LanguagePlugin):
                     pending.append(("bind_var", node, scope, ltypes))
                     pending.extend(("visit", c, scope, ltypes) for c in reversed(values))
                     continue
+                if node.type == "return_statement":
+                    expr_list = [c for c in node.named_children]
+                    if expr_list:
+                        r0 = (
+                            expr_list[0].named_children[0]
+                            if expr_list[0].type == "expression_list"
+                            and expr_list[0].named_children
+                            else expr_list[0]
+                        )
+                        if (ret_nid := router_of(r0)) is not None:
+                            gp_pfx, gp_known = group_prefix(r0)
+                            if gp_pfx or not gp_known or r0.type == "call_expression":
+                                synth: NodeId = (rel_path, fq, r0.start_byte)
+                                graph.add_mount(
+                                    ret_nid,
+                                    synth,
+                                    prefix=gp_pfx,
+                                    prefix_known=gp_known,
+                                    order_pos=node.start_byte,
+                                )
+                                for g in chain_guards(r0):
+                                    graph.add_guard(synth, order_pos=node.start_byte, guard=g)
+                                returned_router.setdefault(fq, synth)
+                            else:
+                                returned_router.setdefault(fq, ret_nid)
+                        elif r0.type == "call_expression":
+                            for r_arg in _arg_nodes(r0.child_by_field_name("arguments")):
+                                if (ret_nid := router_of(r_arg)) is not None:
+                                    returned_router.setdefault(fq, ret_nid)
+                                    break
                 if node.type == "call_expression":
                     fn_node = node.child_by_field_name("function")
                     recv, _, mname = text(fn_node, src).rpartition(".")
                     op_node = fn_node.child_by_field_name("operand")
-                    up = router_of(op_node) or recv
-                    op_gp = group_prefix(op_node)
+                    up = router_of(op_node) or (rel_path, fq, node.start_byte)
+                    op_gp, op_known = group_prefix(op_node)
                     args = _arg_nodes(node.child_by_field_name("arguments"))
+                    if (
+                        mname in ("Use", "BindFunc", "Bind")
+                        and op_node is not None
+                        and op_node.type == "identifier"
+                        and (r_nid := router_of(op_node))
+                        and (
+                            g := guard_from_nodes(
+                                args, src, raw_imps, folder, names, _go_runs_always(node)
+                            )
+                        )
+                    ):
+                        graph.add_guard(r_nid, order_pos=node.start_byte, guard=g)
                     if (
                         (mname == "Route" and len(args) == 2)
                         or (mname == "Group" and len(args) == 1)
                     ) and args[-1].type == "func_literal":
-                        sub = ev(args[0]) if mname == "Route" else ""
-                        sub_p = _join_route(op_gp, sub or "") if op_gp else (sub or "")
+                        if mname == "Route":
+                            sub = ev(args[0])
+                            sub_known = sub is not None
+                        else:
+                            sub, sub_known = "", True
+                        if not op_known:
+                            sub_p, sub_p_known = (sub or ""), False
+                        elif not sub_known:
+                            sub_p, sub_p_known = "", False
+                        else:
+                            sub_p = _join_route(op_gp, sub or "") if op_gp else (sub or "")
+                            sub_p_known = True
                         params = args[-1].child_by_field_name("parameters")
                         pids = [
                             c
@@ -2268,75 +2396,115 @@ class GoPlugin(LanguagePlugin):
                             if c.type == "identifier"
                         ]
                         if pids:
-                            link(f"{text(pids[0], src)}@{pids[0].start_byte}", up, sub_p)
+                            child_nid: NodeId = (rel_path, fq, pids[0].start_byte)
+                            graph.add_mount(
+                                up,
+                                child_nid,
+                                prefix=sub_p,
+                                prefix_known=sub_p_known,
+                                order_pos=node.start_byte,
+                            )
+                            for g in chain_guards(op_node):
+                                graph.add_guard(child_nid, order_pos=node.start_byte, guard=g)
                         pending.append(("visit", args[-1], scope, ltypes))
                         continue
+                    if (
+                        mname == "Handle"
+                        and len(args) >= 2
+                        and args[1].type == "call_expression"
+                        and (sfn := args[1].child_by_field_name("function")) is not None
+                        and text(sfn, src).endswith("StripPrefix")
+                    ):
+                        s_args = _arg_nodes(args[1].child_by_field_name("arguments"))
+                        if len(s_args) >= 2:
+                            sp = ev(s_args[0])
+                            sp_known = sp is not None
+                            if (sub_mux := router_of(s_args[1])) is not None:
+                                graph.add_mount(
+                                    up,
+                                    sub_mux,
+                                    prefix=sp or "",
+                                    prefix_known=sp_known,
+                                    order_pos=node.start_byte,
+                                )
+                            elif (st := callee(s_args[1], src, mod, imports, ltypes)) in fn_fqs:
+                                deferred_mounts.append(
+                                    (up, st, sp or "", sp_known, node.start_byte)
+                                )
                     pair = (0, 1) if mname == "Mount" else None
                     pair = pair or wrappers.get(callee(node, src, mod, imports, ltypes) or "")
-                    if pair and max(pair) < len(args) and (p := ev(args[pair[0]])) is not None:
+                    if pair and max(pair) < len(args):
+                        p = ev(args[pair[0]])
+                        p_known = p is not None
                         handler = args[pair[1]]
-                        if handler.type == "identifier":
-                            key = scope.get(text(handler, src), text(handler, src))
-                            if key in inits:
-                                factory[key] = inits[key]
+                        if mname == "Mount":
+                            if not op_known:
+                                mount_p, mount_known = (p or ""), False
+                            elif not p_known:
+                                mount_p, mount_known = "", False
+                            else:
+                                mount_p = _join_route(op_gp, p or "") if op_gp else (p or "")
+                                mount_known = True
                         else:
-                            key = f"@{handler.start_byte}"
-                            if (t := callee(handler, src, mod, imports, ltypes)) in fn_fqs:
-                                factory[key] = t
-                        mount_p = _join_route(op_gp, p) if (mname == "Mount" and op_gp) else p
-                        link(key, up if mname == "Mount" else "", mount_p)
+                            mount_p, mount_known = (p or ""), p_known
+                        if handler.type == "identifier" and (
+                            h_nid := scope.get(text(handler, src))
+                        ):
+                            if h_nid in inits:
+                                deferred_mounts.append(
+                                    (up, inits[h_nid], mount_p, mount_known, node.start_byte)
+                                )
+                            else:
+                                graph.add_mount(
+                                    up,
+                                    h_nid,
+                                    prefix=mount_p,
+                                    prefix_known=mount_known,
+                                    order_pos=node.start_byte,
+                                )
+                        elif (t := callee(handler, src, mod, imports, ltypes)) in fn_fqs:
+                            deferred_mounts.append((up, t, mount_p, mount_known, node.start_byte))
                     elif (target := callee(node, src, mod, imports, ltypes)) in router_params:
                         for pidx in router_params[target]:
                             if pidx < len(args) and (arg_r := router_of(args[pidx])) is not None:
-                                fwd_calls.append((arg_r, group_prefix(args[pidx]), target))
+                                gp_pfx, gp_known = group_prefix(args[pidx])
+                                child_param = fn_param_nodes.get((target, pidx))
+                                if child_param is not None:
+                                    graph.add_mount(
+                                        arg_r,
+                                        child_param,
+                                        prefix=gp_pfx,
+                                        prefix_known=gp_known,
+                                        order_pos=node.start_byte,
+                                    )
+                                    for g in chain_guards(args[pidx]):
+                                        graph.add_guard(
+                                            child_param, order_pos=node.start_byte, guard=g
+                                        )
                 pending.extend(("visit", c, scope, ltypes) for c in reversed(node.named_children))
 
-            def full(
-                key: str, seen: frozenset[str], parents: dict[str, list[tuple[str, str]]] = parents
-            ) -> list[str]:
-                out: list[str] = []
-                for up, p in parents.get(key, ()):
-                    for base in full(up, seen | {up}) if up in parents and up not in seen else [""]:
-                        if (joined := _join_route(base, p) if p else base) not in out:
-                            out.append(joined)
-                return out or [""]
+        def _resolve_factory_targets(t: str) -> list[NodeId]:
+            tgts: list[NodeId] = []
+            if t in returned_router:
+                tgts.append(returned_router[t])
+            rt = ret_types.get(t)
+            if rt:
+                for m in ("Routes", "routes"):
+                    if (cand := f"{rt}.{m}") in returned_router:
+                        nid = returned_router[cand]
+                        if nid not in tgts:
+                            tgts.append(nid)
+            return tgts
 
-            for key in parents:
-                local_mounts[(fq, key)] = full(key, frozenset((key,)))
-            edges.extend((fq, p, t) for key, t in factory.items() for p in local_mounts[(fq, key)])
-            fwd_edges.extend(
-                (fq, _join_route(p, gp) if gp else p, t)
-                for arg_r, gp, t in fwd_calls
-                for p in local_mounts.get((fq, arg_r), [""])
-            )
+        for up_nid, t, mp, mk, pos in deferred_mounts:
+            for tgt in _resolve_factory_targets(t):
+                graph.add_mount(up_nid, tgt, prefix=mp, prefix_known=mk, order_pos=pos)
 
-        # Pass 3: propagate prefixes from unmounted callers along mount and router-param edges.
+        for key_nid, t, pos in deferred_ret_binds:
+            for tgt in _resolve_factory_targets(t):
+                graph.add_mount(tgt, key_nid, prefix="", prefix_known=True, order_pos=pos)
 
-        def targets(t: str) -> list[str]:
-            routes = [f"{ret_types.get(t)}.{m}" for m in ("Routes", "routes")]
-            return [t, *(r for r in routes if r in fn_fqs)]
-
-        by_caller: dict[str, list[tuple[str, list[str]]]] = {}
-        mounted: set[str] = set()
-        for caller, p, t in edges:
-            tgts = targets(t)
-            by_caller.setdefault(caller, []).append((p, tgts))
-            mounted.update(tgts)
-        for caller, p, t in fwd_edges:
-            by_caller.setdefault(caller, []).append((p, [t]))
-            mounted.add(t)
-        roots = [c for c in by_caller if c not in mounted] or list(by_caller)
-        prefixes: dict[str, list[str]] = {}
-        queue = [(c, "", frozenset((c,))) for c in roots]
-        while queue:
-            caller, pfx, path = queue.pop()
-            for p, tgts in by_caller.get(caller, ()):
-                full = _join_route(pfx, p)
-                for x in tgts if not path.intersection(tgts) else ():
-                    if full not in prefixes.setdefault(x, []):
-                        prefixes[x].append(full)
-                        queue.append((x, full, path.union(tgts)))
-        return prefixes, local_mounts, ret_types
+        return graph, ret_types
 
     def _collect_route_helpers(
         self,
@@ -2777,8 +2945,7 @@ class GoPlugin(LanguagePlugin):
         *,
         include_tests: bool = False,
         pkg_consts: dict[tuple[str, str], str] | None = None,
-        fn_mounts: dict[str, list[str]] | None = None,
-        local_mounts: dict[tuple[str, str], list[str]] | None = None,
+        mount_graph: MountGraph[GoGuard] | None = None,
         ret_types: dict[str, str] | None = None,
         struct_embeds: dict[str, list[str]] | None = None,
         non_callable_fqnames: frozenset[str] = frozenset(),
@@ -2787,7 +2954,7 @@ class GoPlugin(LanguagePlugin):
         helper_handlers: dict[tuple[str, int, int], tuple[str, str]] | None = None,
         pending_handlers: list[tuple[dict[str, Any], tuple[str, int, int]]] | None = None,
     ) -> None:
-        fn_mounts, local_mounts = fn_mounts or {}, local_mounts or {}
+        mount_graph = mount_graph or MountGraph()
         ret_types = ret_types or {}
         struct_embeds = struct_embeds or {}
         route_helpers = route_helpers or {}
@@ -2802,7 +2969,6 @@ class GoPlugin(LanguagePlugin):
             for e in h.entries
             if e.handler_key is not None and e.handler_key[0] == rel_path
         }
-        mount_prefix = [""]  # chi Mount prefix of the function being visited
         fn_locals = [frozenset[str]()]  # names bound in the function being visited
         pkg_name = _extract_go_package(root, source_bytes)
         imported_pkgs = collect_imported_packages(root, "go", source_bytes)
@@ -2944,9 +3110,34 @@ class GoPlugin(LanguagePlugin):
                 node, source_bytes, module_name, file_imports, consts.get, fn_locals[0]
             )
 
-        def chi_prefixes(key: str, enclosing_fq: str | None) -> tuple[str, ...]:
-            local = local_mounts.get((enclosing_fq or "", key), [""])
-            return tuple(_join_route(mount_prefix[0], p) if p else mount_prefix[0] for p in local)
+        def compose_chain(
+            node_id: NodeId | None,
+            inline_pfx: str,
+            inline_known: bool,
+            route_path: str,
+            order_pos: int,
+        ) -> list[ComposedPath[GoGuard]]:
+            if not inline_known:
+                suffix = _join_route(inline_pfx, route_path) if inline_pfx else route_path
+                return [
+                    ComposedPath(
+                        full_path=suffix,
+                        prefix_unknown=True,
+                        guards=(),
+                        login_decidable=False,
+                    )
+                ]
+            joined = _join_route(inline_pfx, route_path) if inline_pfx else route_path
+            if node_id is None:
+                return [
+                    ComposedPath(
+                        full_path=joined,
+                        prefix_unknown=False,
+                        guards=(),
+                        login_decidable=True,
+                    )
+                ]
+            return mount_graph.compose_route(node_id, path=joined, order_pos=order_pos)
 
         folder = PurePosixPath(rel_path).parent.as_posix()
 
@@ -2973,14 +3164,15 @@ class GoPlugin(LanguagePlugin):
             node: Node | None,
             routers: dict[str, Router],
             auth: dict[str, tuple[list[str], list[str]]],
-        ) -> tuple[str, tuple[str, ...], list[str], list[str]] | None:
-            """Resolve a ``r.Group(p).Use(mw)`` chain to ``(fw, prefixes, auth, proven)``."""
+        ) -> tuple[str, NodeId | None, str, bool, list[str], list[str]] | None:
+            """Resolve a ``r.Group(p).Use(mw)`` chain to ``(fw, nid, pfx, known, auth, proven)``."""
             if node is None or node.type != "call_expression":
                 txt = re.sub(r"\s+", "", _get_node_text(node, source_bytes)) if node else ""
                 if txt not in routers:
                     return None
                 mws, pmws = auth.get(txt, ([], []))
-                return (*routers[txt], list(mws), list(pmws))
+                fw, nid = routers[txt]
+                return (fw, nid, "", True, list(mws), list(pmws))
             fn = node.child_by_field_name("function")
             if fn is None or fn.type != "selector_expression":
                 return None
@@ -2988,17 +3180,25 @@ class GoPlugin(LanguagePlugin):
             mname = _get_node_text(fn.child_by_field_name("field"), source_bytes)
             args = _arg_nodes(node.child_by_field_name("arguments"))
             if base is None or (
-                mname not in ("Group", "Use", "With")
+                mname not in ("Group", "Use", "With", "PathPrefix", "Subrouter", "Methods")
                 and not (base[0] == "pocketbase" and mname in ("BindFunc", "Bind"))
             ):
                 return None
-            fw, pfxs, mws, pmws = base
-            if mname == "Group":
-                sub = (eval_str(args[0]) if args else "") or ""
-                pfxs, args = tuple(_join_route(p, sub) for p in pfxs), args[1:]
+            fw, nid, pfx, known, mws, pmws = base
+            if mname in ("Group", "PathPrefix"):
+                sub = eval_str(args[0]) if args else ""
+                if sub is None:
+                    pfx, known = "", False
+                else:
+                    pfx = _join_route(pfx, sub) if pfx else sub
+                args = args[1:] if mname == "Group" else []
+            elif mname in ("Subrouter", "Methods"):
+                args = []
             return (
                 fw,
-                pfxs,
+                nid,
+                pfx,
+                known,
                 mws
                 + [
                     m
@@ -3312,6 +3512,7 @@ class GoPlugin(LanguagePlugin):
             routers: dict[str, Router],
             router_auth: dict[str, tuple[list[str], list[str]]] | None = None,
             cobra_cmd_runs: dict[str, str] | None = None,
+            enclosing_fq: str | None = None,
         ) -> None:
             if params_node is None:
                 return
@@ -3338,10 +3539,13 @@ class GoPlugin(LanguagePlugin):
                             if r_fw is not None:
                                 routers[pname] = (
                                     r_fw,
-                                    (mount_prefix[0],) if r_fw in ("chi", "pocketbase") else ("",),
+                                    (rel_path, enclosing_fq or "", sub.start_byte),
                                 )
                             if is_pb_serve_event:
-                                routers[f"{pname}.Router"] = ("pocketbase", ("",))
+                                routers[f"{pname}.Router"] = (
+                                    "pocketbase",
+                                    (rel_path, enclosing_fq or "", f"{pname}.Router"),
+                                )
                                 if router_auth is not None:
                                     router_auth[f"{pname}.Router"] = ([], [])
 
@@ -3360,7 +3564,7 @@ class GoPlugin(LanguagePlugin):
             chain = resolve_chain(args[helper.router_param], routers, router_auth)
             if chain is None:
                 return
-            _, base_prefixes, base_auth, base_proven = chain
+            _, base_nid, inline_pfx, inline_known, base_auth, base_proven = chain
             line, col = call_node.start_point[0] + 1, call_node.start_point[1]
             for e in helper.entries:
                 if e.cond is not None:
@@ -3400,22 +3604,41 @@ class GoPlugin(LanguagePlugin):
                 else:
                     h_fq = enclosing_fq
                     h_name = enclosing_fq.rsplit(".", 1)[-1] if enclosing_fq else "handler"
-                auth_syms = list(base_auth)
-                for m in (*base_proven, *e.auth_mw, *e.proven_mw):
-                    if m not in auth_syms:
-                        auth_syms.append(m)
-                proven_syms = list(base_proven)
-                for m in e.proven_mw:
-                    if m not in proven_syms:
-                        proven_syms.append(m)
-                ep_auth_status, ep_auth_reason = _go_auth_status_and_reason(auth_syms, proven_syms)
                 methods = e.method.split(",") if e.split_methods else [e.method]
                 for subs in subs_list:
-                    for base_pfx in base_prefixes:
-                        cur = base_pfx
-                        for pt in e.prefix_tmpls:
-                            cur = _join_route(cur, _render_tmpl(pt, subs))
-                        route = _join_route(cur, _render_tmpl(e.path_tmpl, subs))
+                    cur = ""
+                    for pt in e.prefix_tmpls:
+                        cur = _join_route(cur, _render_tmpl(pt, subs))
+                    sub_route = _join_route(cur, _render_tmpl(e.path_tmpl, subs))
+                    for cp in compose_chain(
+                        base_nid, inline_pfx, inline_known, sub_route, call_node.start_byte
+                    ):
+                        route = cp.full_path
+                        if cp.prefix_unknown or not cp.login_decidable:
+                            ep_auth_syms: list[str] = []
+                            ep_auth_status = AUTH_STATUS_NOT_DETERMINED
+                            ep_auth_reason: str | None = AUTH_REASON_UNRESOLVED_GUARD
+                            conf = "partial"
+                        else:
+                            ep_auth_syms = list(base_auth)
+                            ep_proven_syms = list(base_proven)
+                            for g_mw, g_pmw in cp.guards:
+                                for m in g_mw:
+                                    if m not in ep_auth_syms:
+                                        ep_auth_syms.append(m)
+                                for m in g_pmw:
+                                    if m not in ep_proven_syms:
+                                        ep_proven_syms.append(m)
+                            for m in (*ep_proven_syms, *e.auth_mw, *e.proven_mw):
+                                if m not in ep_auth_syms:
+                                    ep_auth_syms.append(m)
+                            for m in e.proven_mw:
+                                if m not in ep_proven_syms:
+                                    ep_proven_syms.append(m)
+                            ep_auth_status, ep_auth_reason = _go_auth_status_and_reason(
+                                ep_auth_syms, ep_proven_syms
+                            )
+                            conf = "exact"
                         for method in methods:
                             ep = {
                                 "kind": "http",
@@ -3426,10 +3649,10 @@ class GoPlugin(LanguagePlugin):
                                 "line": line,
                                 "col": col,
                                 "symbol_fqname": h_fq,
-                                "auth_symbols_json": json.dumps(auth_syms),
+                                "auth_symbols_json": json.dumps(ep_auth_syms),
                                 "auth_status": ep_auth_status,
                                 "auth_status_reason": ep_auth_reason,
-                                "confidence": "exact",
+                                "confidence": conf,
                             }
                             add_ep(ep)
                             if e.handler_param is None and e.handler_key is not None:
@@ -3486,12 +3709,15 @@ class GoPlugin(LanguagePlugin):
                         if rnode is None:
                             continue
                         if (chain := resolve_chain(rnode, routers, router_auth)) is not None:
-                            routers[lname], router_auth[lname] = chain[:2], (chain[2], chain[3])
+                            routers[lname] = (
+                                chain[0],
+                                (rel_path, enclosing_fq or "", lnode.start_byte),
+                            )
+                            router_auth[lname] = (chain[4], chain[5])
                         elif (r_fw := router_info_from_rhs(rnode)) is not None:
-                            key = f"{lname}@{lnode.start_byte}"
                             routers[lname] = (
                                 r_fw,
-                                chi_prefixes(key, enclosing_fq) if r_fw == "chi" else ("",),
+                                (rel_path, enclosing_fq or "", lnode.start_byte),
                             )
                             router_auth.pop(lname, None)
                         elif lname in router_auth:
@@ -3505,9 +3731,16 @@ class GoPlugin(LanguagePlugin):
                             fn = unwrapped.child_by_field_name("function")
                             if fn is not None:
                                 fq, _ = resolve_fn_node(fn, local_types, recv_struct_fq)
-                                local_types[lname] = (
-                                    ret_types.get(fq, fq) if idx < len(rhs_nodes) else fq
-                                )
+                                resolved_ret = ret_types.get(fq, fq) if idx < len(rhs_nodes) else fq
+                                local_types[lname] = resolved_ret
+                                if (
+                                    lname not in routers
+                                    and (ret_fw := router_info_from_type(resolved_ret)) is not None
+                                ):
+                                    routers[lname] = (
+                                        ret_fw,
+                                        (rel_path, enclosing_fq or "", lnode.start_byte),
+                                    )
                         elif unwrapped is not None and unwrapped.type == "composite_literal":
                             tnode = unwrapped.child_by_field_name("type")
                             ttext = _unwrap_type_name(tnode, source_bytes)
@@ -3530,9 +3763,7 @@ class GoPlugin(LanguagePlugin):
                                 if r_fw is not None:
                                     routers[vname] = (
                                         r_fw,
-                                        chi_prefixes(f"{vname}@{sub.start_byte}", enclosing_fq)
-                                        if r_fw == "chi"
-                                        else ("",),
+                                        (rel_path, enclosing_fq or "", sub.start_byte),
                                     )
 
             elif node.type == "composite_literal" and has_cobra:
@@ -3678,20 +3909,23 @@ class GoPlugin(LanguagePlugin):
                         and args[-1].type == "func_literal"
                     ):
                         fn_lit = args[-1]
-                        base_fw, base_prefixes, base_auth, base_proven = resolve_chain(
+                        base_chain = resolve_chain(
                             fn_node.child_by_field_name("operand"), routers, router_auth
-                        ) or ("chi", ("",), [], [])
-                        sub_prefix = (
-                            eval_str(args[0]) if method_name == "Route" and len(args) >= 2 else ""
                         )
-                        joined = tuple(_join_route(b, sub_prefix or "") for b in base_prefixes)
+                        base_fw = base_chain[0] if base_chain else "chi"
+                        base_auth = base_chain[4] if base_chain else []
+                        base_proven = base_chain[5] if base_chain else []
                         sub_routers = dict(routers)
                         sub_auth = {k: (list(m), list(p)) for k, (m, p) in router_auth.items()}
                         sub_types = dict(local_types)
                         sub_cobra = dict(cobra_cmd_runs)
                         sub_params = fn_lit.child_by_field_name("parameters")
                         seed_param_types(
-                            sub_params, sub_types, sub_routers, cobra_cmd_runs=sub_cobra
+                            sub_params,
+                            sub_types,
+                            sub_routers,
+                            cobra_cmd_runs=sub_cobra,
+                            enclosing_fq=enclosing_fq,
                         )
                         if sub_params is not None:
                             for pdecl in sub_params.named_children:
@@ -3699,7 +3933,10 @@ class GoPlugin(LanguagePlugin):
                                     if sub.type == "identifier":
                                         sub_name = _get_node_text(sub, source_bytes).strip()
                                         if sub_name:
-                                            sub_routers[sub_name] = (base_fw, joined)
+                                            sub_routers[sub_name] = (
+                                                base_fw,
+                                                (rel_path, enclosing_fq or "", sub.start_byte),
+                                            )
                                             sub_auth[sub_name] = (
                                                 list(base_auth),
                                                 list(base_proven),
@@ -3720,9 +3957,13 @@ class GoPlugin(LanguagePlugin):
                     chain = resolve_chain(
                         fn_node.child_by_field_name("operand"), routers, router_auth
                     )
-                    if fn_node.type == "selector_expression" and chain is not None:
+                    if (
+                        fn_node.type == "selector_expression"
+                        and chain is not None
+                        and recv in routers
+                    ):
                         routers = {**routers, recv: chain[:2]}
-                        router_auth = {**router_auth, recv: (chain[2], chain[3])}
+                        router_auth = {**router_auth, recv: (chain[4], chain[5])}
                     if (rel_path, node.start_byte, node.end_byte) in suppressed_calls:
                         for a in args:
                             hk = (rel_path, a.start_byte, a.end_byte)
@@ -3767,6 +4008,9 @@ class GoPlugin(LanguagePlugin):
                             proven_names=proven_names,
                             resolve_handler=resolve_handler,
                             eval_str=eval_str,
+                            compose_chain=compose_chain,
+                            resolve_chain=resolve_chain,
+                            struct_fields=struct_fields,
                             add_ep=add_ep,
                         )
 
@@ -3791,37 +4035,38 @@ class GoPlugin(LanguagePlugin):
                             else (fn_name or None)
                         )
                     fn_locals[0] = _go_local_names(child, source_bytes)
-                    for mount_prefix[0] in fn_mounts.get(child_fq or "", [""]):
-                        fn_types = dict(local_types)
-                        fn_routers = dict(routers)
-                        fn_auth = {k: (list(m), list(p)) for k, (m, p) in router_auth.items()}
-                        fn_cobra = dict(cobra_cmd_runs)
-                        seed_param_types(
-                            child.child_by_field_name("receiver"),
+                    fn_types = dict(local_types)
+                    fn_routers = dict(routers)
+                    fn_auth = {k: (list(m), list(p)) for k, (m, p) in router_auth.items()}
+                    fn_cobra = dict(cobra_cmd_runs)
+                    seed_param_types(
+                        child.child_by_field_name("receiver"),
+                        fn_types,
+                        fn_routers,
+                        fn_auth,
+                        fn_cobra,
+                        enclosing_fq=child_fq,
+                    )
+                    seed_param_types(
+                        child.child_by_field_name("parameters"),
+                        fn_types,
+                        fn_routers,
+                        fn_auth,
+                        fn_cobra,
+                        enclosing_fq=child_fq,
+                    )
+                    body = child.child_by_field_name("body")
+                    if body is not None:
+                        visit_block(
+                            body,
+                            child_fq,
+                            child_struct,
                             fn_types,
                             fn_routers,
                             fn_auth,
                             fn_cobra,
                         )
-                        seed_param_types(
-                            child.child_by_field_name("parameters"),
-                            fn_types,
-                            fn_routers,
-                            fn_auth,
-                            fn_cobra,
-                        )
-                        body = child.child_by_field_name("body")
-                        if body is not None:
-                            visit_block(
-                                body,
-                                child_fq,
-                                child_struct,
-                                fn_types,
-                                fn_routers,
-                                fn_auth,
-                                fn_cobra,
-                            )
-                    mount_prefix[0], fn_locals[0] = "", frozenset()
+                    fn_locals[0] = frozenset()
                 else:
                     visit_block(
                         child,
@@ -3873,16 +4118,44 @@ class GoPlugin(LanguagePlugin):
         proven_names: Callable[[list[Node]], list[str]],
         resolve_handler: Any,
         eval_str: Any,
+        compose_chain: Any,
+        resolve_chain: Any,
+        struct_fields: dict[tuple[str, str], str],
         add_ep: Any,
     ) -> None:
         if not args:
             return
         line = node.start_point[0] + 1
         col = node.start_point[1]
-        fw, prefixes = routers.get(recv, ("", ("",)))
-        base_mw, base_pmw = router_auth.get(recv, ([], []))
-        auth_syms = list(base_mw)
-        proven_syms = list(base_pmw)
+        fn_node = node.child_by_field_name("function")
+        operand = fn_node.child_by_field_name("operand") if fn_node is not None else None
+        struct_field_fw: str | None = None
+        force_partial = False
+        if recv in routers:
+            fw, node_id = routers[recv]
+            inline_pfx, inline_known = "", True
+            base_mw, base_pmw = router_auth.get(recv, ([], []))
+        elif (chain := resolve_chain(operand, routers, router_auth)) is not None:
+            fw, node_id, inline_pfx, inline_known, base_mw, base_pmw = chain
+        else:
+            node_id, inline_pfx, inline_known = None, "", True
+            base_mw, base_pmw = [], []
+            if "." in recv and struct_fields:
+                head, _, fld = recv.partition(".")
+                base_type = local_types.get(head) or recv_struct_fq
+                if base_type and (base_type, fld) in struct_fields:
+                    ftype = struct_fields[(base_type, fld)]
+                    struct_field_fw = _is_router_type(
+                        ftype,
+                        has_pocketbase=has_pocketbase,
+                        raw_imports=raw_imports_by_local,
+                    )
+                    if struct_field_fw is not None and not any(
+                        k in ftype.lower()
+                        for k in ("gin.engine", "echo.echo", "chi.mux", "http.servemux")
+                    ):
+                        force_partial = True
+            fw = struct_field_fw or ""
 
         if method_name in ("HandleFunc", "Handle") and (
             fw in ("net_http", "chi")
@@ -3930,34 +4203,55 @@ class GoPlugin(LanguagePlugin):
         extra_mw_nodes = rc.mw
 
         h_name, h_fq = resolve_handler(handler_node, enclosing_fq, local_types, recv_struct_fq)
-        for m_item in _middleware_names(extra_mw_nodes, source_bytes, raw_imports_by_local):
-            if m_item not in auth_syms:
-                auth_syms.append(m_item)
-        for p_item in proven_names(extra_mw_nodes):
-            if p_item not in proven_syms:
-                proven_syms.append(p_item)
-        auth_syms += [p for p in proven_syms if p not in auth_syms]
-        ep_auth_status, ep_auth_reason = _go_auth_status_and_reason(auth_syms, proven_syms)
+        extra_mw = _middleware_names(extra_mw_nodes, source_bytes, raw_imports_by_local)
+        extra_pmw = proven_names(extra_mw_nodes)
+        methods = http_method.split(",") if split_methods else [http_method]
 
-        for pfx, method in (
-            (p, m)
-            for p in prefixes
-            for m in (http_method.split(",") if split_methods else [http_method])
-        ):
-            route = _join_route(pfx, route_path)
-            add_ep(
-                {
-                    "kind": "http",
-                    "name": h_name or route,
-                    "method": method,
-                    "route_or_trigger": route,
-                    "file_path": rel_path,
-                    "line": line,
-                    "col": col,
-                    "symbol_fqname": h_fq,
-                    "auth_symbols_json": json.dumps(auth_syms),
-                    "auth_status": ep_auth_status,
-                    "auth_status_reason": ep_auth_reason,
-                    "confidence": "exact",
-                }
-            )
+        composed_paths = compose_chain(
+            node_id, inline_pfx, inline_known, route_path, node.start_byte
+        )
+        for cp in composed_paths:
+            route = cp.full_path
+            if len(route_path) > 1 and route_path.endswith("/") and not route.endswith("/"):
+                route += "/"
+            if force_partial or cp.prefix_unknown or not cp.login_decidable:
+                auth_syms: list[str] = []
+                ep_auth_status = AUTH_STATUS_NOT_DETERMINED
+                ep_auth_reason: str | None = AUTH_REASON_UNRESOLVED_GUARD
+                conf = "partial"
+            else:
+                auth_syms = list(base_mw)
+                proven_syms = list(base_pmw)
+                for g_mw, g_pmw in cp.guards:
+                    for m_item in g_mw:
+                        if m_item not in auth_syms:
+                            auth_syms.append(m_item)
+                    for p_item in g_pmw:
+                        if p_item not in proven_syms:
+                            proven_syms.append(p_item)
+                for m_item in extra_mw:
+                    if m_item not in auth_syms:
+                        auth_syms.append(m_item)
+                for p_item in extra_pmw:
+                    if p_item not in proven_syms:
+                        proven_syms.append(p_item)
+                auth_syms += [p for p in proven_syms if p not in auth_syms]
+                ep_auth_status, ep_auth_reason = _go_auth_status_and_reason(auth_syms, proven_syms)
+                conf = "exact"
+            for method in methods:
+                add_ep(
+                    {
+                        "kind": "http",
+                        "name": h_name or route,
+                        "method": method,
+                        "route_or_trigger": route,
+                        "file_path": rel_path,
+                        "line": line,
+                        "col": col,
+                        "symbol_fqname": h_fq,
+                        "auth_symbols_json": json.dumps(auth_syms),
+                        "auth_status": ep_auth_status,
+                        "auth_status_reason": ep_auth_reason,
+                        "confidence": conf,
+                    }
+                )
