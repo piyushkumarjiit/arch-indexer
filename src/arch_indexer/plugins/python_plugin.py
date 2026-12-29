@@ -5021,13 +5021,14 @@ class PythonPlugin(LanguagePlugin):
         found: list[tuple[str, str, str, Node]] = [
             (marker, text, module_name, node) for marker, text, node in raw_deps if text
         ]
+        shadowed_alias = False
         for name, name_node in _annotation_names(params, source_bytes):
+            alias_deps = resolver.alias_dependencies(module_name, name)
             if resolver.bound_locally(module_name, func_node, _head(name)):
+                if alias_deps:
+                    shadowed_alias = True
                 continue
-            found.extend(
-                (marker, text, where, name_node)
-                for marker, text, where in resolver.alias_dependencies(module_name, name)
-            )
+            found.extend((marker, text, where, name_node) for marker, text, where in alias_deps)
         for marker, text, where, anchor in found:
             if not text:
                 continue
@@ -5135,7 +5136,12 @@ class PythonPlugin(LanguagePlugin):
                     if h_fn is not None
                     else _node_reads_auth_signals(func_node, source_bytes)
                 )
-                unread = reads_signals or bool(guards) or (deps_cancelled and bool(router_deps))
+                unread = (
+                    reads_signals
+                    or bool(guards)
+                    or shadowed_alias
+                    or (deps_cancelled and bool(router_deps))
+                )
                 reason: str | None = AUTH_REASON_UNRESOLVED_GUARD if unread else None
                 if reason is None:
                     all_deps = (
@@ -5629,70 +5635,223 @@ class PythonPlugin(LanguagePlugin):
             class_node: Node, class_fq: str, scopes: tuple[str, ...]
         ) -> dict[str, str | None]:
             attrs: dict[str, str | None] = {}
+            init_assigned: set[str] = set()
+            poisoned: set[str] = set()
+            other_assigns: list[tuple[str, str | None]] = []
             body = class_node.child_by_field_name("body")
             if body is None:
                 return attrs
+
+            def _record_init_attr(
+                attr_name: str,
+                attr_cls: str | None,
+                *,
+                is_none_literal: bool = False,
+            ) -> None:
+                if attr_name in poisoned:
+                    return
+                if is_none_literal:
+                    attrs.setdefault(attr_name, None)
+                    return
+                if attr_cls is None:
+                    poisoned.add(attr_name)
+                    attrs[attr_name] = None
+                    return
+                if attr_name in init_assigned and attrs.get(attr_name) != attr_cls:
+                    poisoned.add(attr_name)
+                    attrs[attr_name] = None
+                    return
+                init_assigned.add(attr_name)
+                attrs[attr_name] = attr_cls
+
+            def _non_assign_targets(wn: Node) -> tuple[list[str], int] | None:
+                if wn.type == "for_statement":
+                    left_n = wn.child_by_field_name("left")
+                    eff = left_n.end_byte if left_n is not None else wn.end_byte
+                    return python_target_names(left_n, source_bytes), eff
+                if wn.type == "augmented_assignment":
+                    return (
+                        python_target_names(wn.child_by_field_name("left"), source_bytes),
+                        wn.end_byte,
+                    )
+                if wn.type == "as_pattern":
+                    return (
+                        python_target_names(wn.child_by_field_name("alias"), source_bytes),
+                        wn.end_byte,
+                    )
+                if wn.type == "delete_statement":
+                    tgts: list[str] = []
+                    for ch in wn.named_children:
+                        tgts.extend(python_target_names(ch, source_bytes))
+                    return tgts, wn.end_byte
+                if wn.type == "named_expression":
+                    return (
+                        python_target_names(wn.child_by_field_name("name"), source_bytes),
+                        wn.end_byte,
+                    )
+                return None
+
             for stmt in body.named_children:
-                inner = (
-                    stmt.named_children[0]
-                    if stmt.type == "expression_statement" and stmt.named_children
-                    else stmt
-                )
+                is_static = False
+                if stmt.type == "expression_statement" and stmt.named_children:
+                    inner = stmt.named_children[0]
+                elif stmt.type == "decorated_definition":
+                    is_static = any(
+                        _get_node_text(d, source_bytes).strip() == "@staticmethod"
+                        for d in stmt.named_children
+                        if d.type == "decorator"
+                    )
+                    inner = stmt.child_by_field_name("definition") or stmt
+                else:
+                    inner = stmt
                 if inner.type == "assignment":
                     targets = python_target_names(inner.child_by_field_name("left"), source_bytes)
                     if len(targets) == 1 and "." not in targets[0]:
                         cls_fq = resolve_type_class(inner.child_by_field_name("type"), scopes)
                         if cls_fq is not None:
                             attrs[targets[0]] = cls_fq
-                elif inner.type == "function_definition":
+                elif inner.type == "function_definition" and not is_static:
                     fn_name_n = inner.child_by_field_name("name")
-                    if (
-                        fn_name_n is not None
-                        and _get_node_text(fn_name_n, source_bytes).strip() == "__init__"
-                    ):
-                        init_scope = _VarScope()
-                        init_scopes = (f"{class_fq}.__init__", *scopes)
-                        bind_function_params(inner, init_scope, init_scopes, class_fq)
-                        init_body = inner.child_by_field_name("body")
-                        if init_body is not None:
-                            w_stack = [init_body]
-                            while w_stack:
-                                wn = w_stack.pop()
-                                if wn.type in ("function_definition", "class_definition"):
-                                    continue
-                                if wn.type == "assignment":
-                                    targets = python_target_names(
-                                        wn.child_by_field_name("left"), source_bytes
+                    fn_body = inner.child_by_field_name("body")
+                    if fn_name_n is None or fn_body is None:
+                        continue
+                    fn_name = _get_node_text(fn_name_n, source_bytes).strip()
+                    is_init = fn_name == "__init__"
+                    fn_scope = _VarScope()
+                    fn_scopes = (f"{class_fq}.{fn_name}", *scopes)
+                    bind_function_params(inner, fn_scope, fn_scopes, class_fq)
+
+                    def _clear_fn_targets(
+                        targets: list[str],
+                        eff_byte: int,
+                        scope: _VarScope = fn_scope,
+                    ) -> None:
+                        for tgt in targets:
+                            clean = tgt.lstrip("*")
+                            if clean.startswith("self.") and clean.count(".") == 1:
+                                attr_name = clean[5:]
+                                poisoned.add(attr_name)
+                                attrs[attr_name] = None
+                            elif "." not in clean:
+                                scope.bind(clean, None, eff_byte)
+
+                    def _assign_single(
+                        left_n: Node,
+                        type_n: Node | None,
+                        right_n: Node | None,
+                        start_byte: int,
+                        end_byte: int,
+                        scope: _VarScope = fn_scope,
+                        scopes_ctx: tuple[str, ...] = fn_scopes,
+                        in_init: bool = is_init,
+                    ) -> bool:
+                        targets = python_target_names(left_n, source_bytes)
+                        if len(targets) != 1 or left_n.type not in ("identifier", "attribute"):
+                            return False
+                        tgt = targets[0]
+                        is_factory, cls_fq = resolve_type_binding(type_n, scopes_ctx)
+                        if cls_fq is None:
+                            is_factory, cls_fq = resolve_rhs_binding(
+                                right_n,
+                                scopes_ctx,
+                                class_fq,
+                                scope,
+                                start_byte,
+                            )
+                        if tgt.startswith("self.") and tgt.count(".") == 1:
+                            attr_name = tgt[5:]
+                            attr_cls = None if is_factory else cls_fq
+                            is_none_lit = (
+                                attr_cls is None and right_n is not None and right_n.type == "none"
+                            )
+                            if in_init:
+                                _record_init_attr(
+                                    attr_name,
+                                    attr_cls,
+                                    is_none_literal=is_none_lit,
+                                )
+                            elif is_none_lit:
+                                attrs.setdefault(attr_name, None)
+                            else:
+                                other_assigns.append((attr_name, attr_cls))
+                        elif "." not in tgt:
+                            scope.bind(tgt, cls_fq, end_byte, is_factory=is_factory)
+                        return True
+
+                    def _handle_assignment(assign_node: Node) -> list[Node]:
+                        chain_lefts: list[tuple[Node | None, Node | None]] = []
+                        cur: Node | None = assign_node
+                        while cur is not None and cur.type == "assignment":
+                            chain_lefts.append(
+                                (
+                                    cur.child_by_field_name("left"),
+                                    cur.child_by_field_name("type"),
+                                )
+                            )
+                            cur = cur.child_by_field_name("right")
+                        last_right = cur
+                        for left_n, type_n in chain_lefts:
+                            if left_n is not None and _assign_single(
+                                left_n,
+                                type_n,
+                                last_right,
+                                assign_node.start_byte,
+                                assign_node.end_byte,
+                            ):
+                                continue
+                            if (
+                                left_n is not None
+                                and left_n.type in ("pattern_list", "tuple_pattern", "list_pattern")
+                                and last_right is not None
+                                and last_right.type in ("tuple", "list", "expression_list")
+                            ):
+                                l_items = left_n.named_children
+                                r_items = last_right.named_children
+                                if (
+                                    l_items
+                                    and len(l_items) == len(r_items)
+                                    and all(c.type in ("identifier", "attribute") for c in l_items)
+                                    and not any(
+                                        c.type in ("list_splat", "dictionary_splat")
+                                        for c in r_items
                                     )
-                                    if len(targets) == 1:
-                                        tgt = targets[0]
-                                        right = wn.child_by_field_name("right")
-                                        is_factory, cls_fq = resolve_type_binding(
-                                            wn.child_by_field_name("type"), init_scopes
+                                ):
+                                    for l_item, r_item in zip(l_items, r_items, strict=True):
+                                        _assign_single(
+                                            l_item,
+                                            None,
+                                            r_item,
+                                            assign_node.start_byte,
+                                            assign_node.end_byte,
                                         )
-                                        if cls_fq is None:
-                                            is_factory, cls_fq = resolve_rhs_binding(
-                                                right,
-                                                init_scopes,
-                                                class_fq,
-                                                init_scope,
-                                                wn.start_byte,
-                                            )
-                                        if tgt.startswith("self.") and tgt.count(".") == 1:
-                                            attr_name = tgt[5:]
-                                            attr_cls = None if is_factory else cls_fq
-                                            if not (
-                                                attr_cls is None
-                                                and right is not None
-                                                and right.type == "none"
-                                                and attrs.get(attr_name) is not None
-                                            ):
-                                                attrs[attr_name] = attr_cls
-                                        elif "." not in tgt:
-                                            init_scope.bind(
-                                                tgt, cls_fq, wn.end_byte, is_factory=is_factory
-                                            )
-                                w_stack.extend(reversed(wn.children))
+                                    continue
+                            _clear_fn_targets(
+                                python_target_names(left_n, source_bytes),
+                                assign_node.end_byte,
+                            )
+                        next_nodes = [left_n for left_n, _ in chain_lefts if left_n is not None]
+                        if last_right is not None:
+                            next_nodes.append(last_right)
+                        return next_nodes
+
+                    w_stack = [fn_body]
+                    while w_stack:
+                        wn = w_stack.pop()
+                        if wn.type in ("function_definition", "class_definition"):
+                            continue
+                        if wn.type == "assignment":
+                            w_stack.extend(reversed(_handle_assignment(wn)))
+                            continue
+                        mutated = _non_assign_targets(wn)
+                        if mutated is not None:
+                            _clear_fn_targets(*mutated)
+                        w_stack.extend(reversed(wn.children))
+            # A self.<attr> assignment outside __init__ keeps the link only when it
+            # rebinds the same known type; anything else makes the attr unknown.
+            for attr_name, attr_cls in other_assigns:
+                if attr_cls is None or attrs.get(attr_name) != attr_cls:
+                    poisoned.add(attr_name)
+                    attrs[attr_name] = None
             return attrs
 
         def resolve_call_target(
@@ -5962,7 +6121,11 @@ class PythonPlugin(LanguagePlugin):
                         if cls_fq is not None and not is_f:
                             app_key_types[sub_key] = cls_fq
                     targets = python_target_names(left_n, source_bytes)
-                    if len(targets) == 1:
+                    if (
+                        len(targets) == 1
+                        and left_n is not None
+                        and left_n.type in ("identifier", "attribute")
+                    ):
                         tgt = targets[0]
                         if "." not in tgt or (tgt.startswith("self.") and tgt.count(".") == 1):
                             is_factory, cls_fq = resolve_type_binding(
@@ -6053,8 +6216,11 @@ class PythonPlugin(LanguagePlugin):
                                 inner="tuple",
                             )
                         for idx, tgt in enumerate(targets):
-                            if "." not in tgt or (tgt.startswith("self.") and tgt.count(".") == 1):
-                                var_scope.bind(tgt, first_cls if idx == 0 else None, eff_byte)
+                            clean_tgt = tgt.lstrip("*")
+                            if clean_tgt.startswith("self.") and clean_tgt.count(".") == 1:
+                                var_scope.bind(clean_tgt, None, eff_byte)
+                            elif "." not in clean_tgt:
+                                var_scope.bind(clean_tgt, first_cls if idx == 0 else None, eff_byte)
                 if right is not None and right.type == "call":
                     fn_node = right.child_by_field_name("function")
                     if fn_node is not None and fn_node.type in ("identifier", "attribute"):
@@ -6078,7 +6244,31 @@ class PythonPlugin(LanguagePlugin):
                                             }
                                         )
 
-            elif node.type == "named_expression" and var_scope is not None:
+            elif (
+                node.type in ("augmented_assignment", "delete_statement")
+                and var_scope is not None
+                and (enclosing_func_fq is not None or enclosing_class_fq is None)
+            ):
+                eff_byte = 0 if enclosing_func_fq is None else node.end_byte
+                tgt_nodes = (
+                    [node.child_by_field_name("left")]
+                    if node.type == "augmented_assignment"
+                    else list(node.named_children)
+                )
+                for tgt_n in tgt_nodes:
+                    for tgt in python_target_names(tgt_n, source_bytes):
+                        clean_tgt = tgt.lstrip("*")
+                        if "." not in clean_tgt or (
+                            clean_tgt.startswith("self.") and clean_tgt.count(".") == 1
+                        ):
+                            var_scope.bind(clean_tgt, None, eff_byte)
+
+            elif (
+                node.type == "named_expression"
+                and var_scope is not None
+                and (enclosing_func_fq is not None or enclosing_class_fq is None)
+            ):
+                eff_byte = 0 if enclosing_func_fq is None else node.end_byte
                 nm_node = node.child_by_field_name("name")
                 val_node = node.child_by_field_name("value")
                 if nm_node is not None and val_node is not None:
@@ -6094,7 +6284,7 @@ class PythonPlugin(LanguagePlugin):
                             var_scope,
                             resolve_call_target_fn=resolve_call_target,
                         )
-                    var_scope.bind(nm_text, cls_fq, node.end_byte)
+                    var_scope.bind(nm_text, cls_fq, eff_byte)
 
             # 2. Calls
             elif node.type == "call":
@@ -6584,7 +6774,11 @@ class PythonPlugin(LanguagePlugin):
                         val_n = child.named_children[0]
                         alias_n = child.named_children[1]
                         targets = python_target_names(alias_n, source_bytes)
-                        if len(targets) == 1 and "." not in targets[0]:
+                        if (
+                            len(targets) == 1
+                            and "." not in targets[0]
+                            and not targets[0].startswith("*")
+                        ):
                             is_factory, cls_fq = resolve_rhs_binding(
                                 val_n,
                                 lookup_scopes,
@@ -6596,8 +6790,11 @@ class PythonPlugin(LanguagePlugin):
                             var_scope.bind(targets[0], cls_fq, node.end_byte, is_factory=is_factory)
                         else:
                             for tgt in targets:
-                                if "." not in tgt:
-                                    var_scope.bind(tgt, None, node.end_byte)
+                                clean_tgt = tgt.lstrip("*")
+                                if "." not in clean_tgt or (
+                                    clean_tgt.startswith("self.") and clean_tgt.count(".") == 1
+                                ):
+                                    var_scope.bind(clean_tgt, None, node.end_byte)
 
             elif (
                 node.type == "for_statement"
@@ -6608,7 +6805,11 @@ class PythonPlugin(LanguagePlugin):
                 if left_n is not None:
                     targets = python_target_names(left_n, source_bytes)
                     iter_cls: str | None = None
-                    if len(targets) == 1 and "." not in targets[0]:
+                    if (
+                        len(targets) == 1
+                        and "." not in targets[0]
+                        and not targets[0].startswith("*")
+                    ):
                         orm = resolve_orm_binding(
                             node.child_by_field_name("right"),
                             lookup_scopes,
@@ -6618,8 +6819,13 @@ class PythonPlugin(LanguagePlugin):
                         if orm is not None and orm.kind == "queryset":
                             iter_cls = orm.model_fq
                     for idx, tgt in enumerate(targets):
-                        if "." not in tgt:
-                            var_scope.bind(tgt, iter_cls if idx == 0 else None, left_n.end_byte)
+                        clean_tgt = tgt.lstrip("*")
+                        if clean_tgt.startswith("self.") and clean_tgt.count(".") == 1:
+                            var_scope.bind(clean_tgt, None, left_n.end_byte)
+                        elif "." not in clean_tgt:
+                            var_scope.bind(
+                                clean_tgt, iter_cls if idx == 0 else None, left_n.end_byte
+                            )
 
             elif (
                 node.type == "except_clause"
@@ -6630,8 +6836,11 @@ class PythonPlugin(LanguagePlugin):
                     if child.type == "as_pattern":
                         alias_n = child.child_by_field_name("alias")
                         for tgt in python_target_names(alias_n, source_bytes):
-                            if "." not in tgt:
-                                var_scope.bind(tgt, None, child.end_byte)
+                            clean_tgt = tgt.lstrip("*")
+                            if "." not in clean_tgt or (
+                                clean_tgt.startswith("self.") and clean_tgt.count(".") == 1
+                            ):
+                                var_scope.bind(clean_tgt, None, child.end_byte)
 
             elif node.type == "lambda":
                 child_var_scope = _VarScope(parent=var_scope)

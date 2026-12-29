@@ -752,3 +752,403 @@ def test_three_function_level_conflicting_imports_stay_unlinked(tmp_path: Path) 
     assert "a.fn" not in calls
     assert "b.fn" not in calls
     assert "c.fn" not in calls
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "        self.dep = dep\n        self.dep, _ = make_pair()\n",
+        "        self.dep = dep\n        for self.dep in items:\n            pass\n",
+        "        dep, _ = make_pair()\n        self.dep = dep\n",
+        "        self.dep = dep\n        with make_ctx() as self.dep:\n            pass\n",
+        "        self.dep = dep\n        self.dep, *rest = make_pair()\n",
+        "        self.dep = dep\n        *self.dep, rest = make_pair()\n",
+        "        dep, *rest = make_pair()\n        self.dep = dep\n",
+        "        self.dep = dep\n        self.dep += other\n",
+        "        dep += other\n        self.dep = dep\n",
+        "        self.dep = dep\n        del self.dep\n",
+        "        self.dep = dep\n        del self.dep, other\n",
+        "        self.dep = dep\n        del (self.dep, other)\n",
+        "        self.dep = dep\n        del [self.dep]\n",
+        "        self.dep = dep\n        del (self.dep)\n",
+        "        self.dep = dep\n        (self.dep) = B()\n",
+        "        del (dep)\n        self.dep = dep\n",
+        "        (dep) = B()\n        self.dep = dep\n",
+        "        if (dep := make_b()):\n            self.dep = dep\n",
+        "        for dep in items:\n            self.dep = dep\n",
+        (
+            "        if other:\n            self.dep, _ = make_pair()\n"
+            "        else:\n            self.dep = dep\n"
+        ),
+        (
+            "        if other:\n            self.dep = B()\n"
+            "        else:\n            self.dep = dep\n"
+        ),
+    ],
+    ids=[
+        "self_attr_tuple",
+        "self_attr_for",
+        "param_tuple",
+        "self_attr_with",
+        "self_attr_starred_head",
+        "self_attr_starred_splat",
+        "param_starred",
+        "self_attr_augassign",
+        "param_augassign",
+        "self_attr_del",
+        "self_attr_del_expr_list",
+        "self_attr_del_tuple",
+        "self_attr_del_list",
+        "self_attr_del_paren",
+        "self_attr_assign_paren",
+        "param_del_paren",
+        "param_assign_paren",
+        "param_walrus",
+        "param_for_loop",
+        "branch_clear_then_plain",
+        "branch_conflict_then_plain",
+    ],
+)
+def test_self_attr_rebound_forms_become_unknown(tmp_path: Path, body: str) -> None:
+    """Reassigning ``self.dep`` or its source param via non-plain forms clears its type."""
+    files = {
+        "app/__init__.py": "",
+        "app/types.py": _COMMON_TYPES,
+        "app/use.py": (
+            "from app.types import A, B\n"
+            "\n"
+            "def make_pair() -> tuple[B, int]:\n"
+            "    return B(), 1\n"
+            "\n"
+            "def make_b() -> B:\n"
+            "    return B()\n"
+            "\n"
+            "def make_ctx():\n"
+            "    return None\n"
+            "\n"
+            "class Box:\n"
+            "    def __init__(self, dep: A, items, other) -> None:\n"
+            f"{body}"
+            "\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "app/use.py")
+    assert "app.types.A.run" not in calls
+    assert "app.types.B.run" not in calls
+    assert "self.dep.run" in calls
+
+
+def test_self_attr_honest_plain_and_same_type_keep_link(tmp_path: Path) -> None:
+    """A single plain assignment or two assignments of the same type in __init__ keep the link."""
+    files = {
+        "app/__init__.py": "",
+        "app/types.py": _COMMON_TYPES,
+        "app/use.py": (
+            "from app.types import A\n"
+            "\n"
+            "class Single:\n"
+            "    def __init__(self, dep: A) -> None:\n"
+            "        self.dep = dep\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+            "\n"
+            "class TwiceSame:\n"
+            "    def __init__(self, dep: A, flag: bool) -> None:\n"
+            "        self.dep = dep\n"
+            "        if flag:\n"
+            "            self.dep = A()\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "app/use.py")
+    assert calls.count("app.types.A.run") == 2
+
+
+def test_self_attr_mutated_in_other_method_clears_link(tmp_path: Path) -> None:
+    """Mutating self.dep in another method invalidates its __init__ type."""
+    files = {
+        "app/__init__.py": "",
+        "app/types.py": _COMMON_TYPES,
+        "app/use.py": (
+            "from app.types import A, B\n"
+            "\n"
+            "class Box:\n"
+            "    def __init__(self, dep: A) -> None:\n"
+            "        self.dep = dep\n"
+            "    def swap(self) -> None:\n"
+            "        self.dep = B()\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "app/use.py")
+    assert "app.types.A.run" not in calls
+    assert "app.types.B.run" not in calls
+    assert "self.dep.run" in calls
+
+
+def test_self_attr_none_and_chained_none_in_close_keep_link(tmp_path: Path) -> None:
+    """None and chained None in close() act as placeholders and keep __init__ links."""
+    files = {
+        "app/__init__.py": "",
+        "app/types.py": _COMMON_TYPES,
+        "app/use.py": (
+            "from app.types import A, B\n"
+            "\n"
+            "class SingleClose:\n"
+            "    def __init__(self, dep: A) -> None:\n"
+            "        self.dep = dep\n"
+            "    def close(self) -> None:\n"
+            "        self.dep = None\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+            "\n"
+            "class ChainedClose:\n"
+            "    def __init__(self, dep: A, other: B) -> None:\n"
+            "        self.dep = dep\n"
+            "        self.other = other\n"
+            "    def close(self) -> None:\n"
+            "        self.dep = self.other = None\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+            "        self.other.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "app/use.py")
+    assert calls.count("app.types.A.run") == 2
+    assert calls.count("app.types.B.run") == 1
+
+
+def test_self_attr_flat_unpack_same_type_keeps_link(tmp_path: Path) -> None:
+    """Flat tuple/list unpacks with matching literal RHS keep same-type links."""
+    files = {
+        "app/__init__.py": "",
+        "app/types.py": _COMMON_TYPES,
+        "app/use.py": (
+            "from app.types import A, B\n"
+            "\n"
+            "class TupleSame:\n"
+            "    def __init__(self, a: A, k: B) -> None:\n"
+            "        self.dep, self.k = a, k\n"
+            "    def update(self, a: A, k: B) -> None:\n"
+            "        self.dep, self.k = a, k\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+            "        self.k.run()\n"
+            "\n"
+            "class ListSame:\n"
+            "    def __init__(self, a: A, k: B) -> None:\n"
+            "        [self.dep, self.k] = [a, k]\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+            "        self.k.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "app/use.py")
+    assert calls.count("app.types.A.run") == 2
+    assert calls.count("app.types.B.run") == 2
+
+
+@pytest.mark.parametrize(
+    "swap_body",
+    [
+        "        self.dep, self.k = b, k\n",
+        "        self.dep, self.k = pair()\n",
+        "        self.dep, *rest = a, k\n",
+        "        self.dep, self.k = a, *items\n",
+        "        self.dep = B()\n",
+        "        self.dep = unknown()\n",
+        "        del self.dep\n",
+        "        self.dep += other\n",
+        "        for self.dep in items:\n            pass\n",
+    ],
+    ids=[
+        "tuple_diff_type",
+        "tuple_call_unpack",
+        "tuple_starred_lhs",
+        "tuple_starred_rhs",
+        "swap_b",
+        "swap_unknown",
+        "swap_del",
+        "swap_augassign",
+        "swap_for",
+    ],
+)
+def test_self_attr_swap_and_unsafe_unpack_clear_link(tmp_path: Path, swap_body: str) -> None:
+    """Unsafe unpacks and rebinding/mutating forms in swap() clear self.dep's link."""
+    files = {
+        "app/__init__.py": "",
+        "app/types.py": _COMMON_TYPES,
+        "app/use.py": (
+            "from app.types import A, B\n"
+            "\n"
+            "def pair():\n"
+            "    return B(), B()\n"
+            "\n"
+            "def unknown():\n"
+            "    return None\n"
+            "\n"
+            "class Box:\n"
+            "    def __init__(self, a: A, k: B) -> None:\n"
+            "        self.dep, self.k = a, k\n"
+            "    def swap(self, a: A, b: B, k: B, items, other) -> None:\n"
+            f"{swap_body}"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "app/use.py")
+    assert "app.types.A.run" not in calls
+    assert "app.types.B.run" not in calls
+    assert "self.dep.run" in calls
+
+
+def test_class_body_augassign_and_module_rebind_scoping(tmp_path: Path) -> None:
+    """Class-body x += 1 does not leak to module x; module-level del x invalidates earlier fns."""
+    files = {
+        "app/__init__.py": "",
+        "app/types.py": _COMMON_TYPES,
+        "app/use.py": (
+            "from app.types import A\n"
+            "\n"
+            "x: A = A()\n"
+            "y: A = A()\n"
+            "\n"
+            "class C:\n"
+            "    x = 0\n"
+            "    x += 1\n"
+            "\n"
+            "def keep_x() -> None:\n"
+            "    x.run()\n"
+            "\n"
+            "del y\n"
+            "\n"
+            "def drop_y() -> None:\n"
+            "    y.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "app/use.py")
+    assert calls.count("app.types.A.run") == 1
+    assert "y.run" in calls
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_cls"),
+    [
+        ("        self.dep = None\n        self.dep = A()\n", "app.types.A.run"),
+        ("        self.dep = A()\n        self.dep = None\n", "app.types.A.run"),
+        (
+            (
+                "        if flag:\n            self.dep = None\n"
+                "        else:\n            self.dep = A()\n"
+            ),
+            "app.types.A.run",
+        ),
+        (
+            (
+                "        if flag:\n            self.dep = A()\n"
+                "        else:\n            self.dep = None\n"
+            ),
+            "app.types.A.run",
+        ),
+        ("        self.dep = None\n        self.dep = A()\n        self.dep = B()\n", None),
+        (
+            "        self.dep = None\n        self.dep, _ = make_pair()\n        self.dep = A()\n",
+            None,
+        ),
+    ],
+    ids=[
+        "none_then_typed",
+        "typed_then_none",
+        "if_none_else_typed",
+        "if_typed_else_none",
+        "none_then_typed_then_different",
+        "none_then_unpack_then_typed",
+    ],
+)
+def test_init_none_literal_placeholder_symmetry(
+    tmp_path: Path, body: str, expected_cls: str | None
+) -> None:
+    """None literal in __init__ is a placeholder, while conflicts and unpacks poison."""
+    files = {
+        "app/__init__.py": "",
+        "app/types.py": _COMMON_TYPES,
+        "app/use.py": (
+            "from app.types import A, B\n"
+            "\n"
+            "def make_pair() -> tuple[B, int]:\n"
+            "    return B(), 1\n"
+            "\n"
+            "class Box:\n"
+            "    def __init__(self, flag: bool) -> None:\n"
+            f"{body}"
+            "\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "app/use.py")
+    if expected_cls is None:
+        assert "app.types.A.run" not in calls
+        assert "app.types.B.run" not in calls
+        assert "self.dep.run" in calls
+    else:
+        assert expected_cls in calls
+
+
+def test_class_annotation_replaced_by_init_subclass_or_kept_on_none(tmp_path: Path) -> None:
+    """Class annotation is replaced by __init__ subclass value and preserved on None."""
+    files = {
+        "app/__init__.py": "",
+        "app/types.py": (
+            "class Base:\n"
+            "    def run(self) -> None:\n"
+            "        pass\n"
+            "\n"
+            "class Impl(Base):\n"
+            "    def run(self) -> None:\n"
+            "        pass\n"
+        ),
+        "app/use.py": (
+            "from typing import Optional\n"
+            "from app.types import Base, Impl\n"
+            "\n"
+            "class SubOverride:\n"
+            "    dep: Base\n"
+            "    def __init__(self) -> None:\n"
+            "        self.dep = Impl()\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+            "\n"
+            "class KeepOnNone:\n"
+            "    dep: Optional[Base] = None\n"
+            "    def __init__(self) -> None:\n"
+            "        self.dep = None\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "app/use.py")
+    assert "app.types.Impl.run" in calls
+    assert "app.types.Base.run" in calls

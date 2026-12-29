@@ -483,6 +483,8 @@ class Outer:
         s = self.store
         s.upsert("e")
 
+
+class UnpackOuter:
     def unpack_invalidates_self_attr(self) -> None:
         self.store = EntityStore()
         self.store, other = pair()
@@ -499,4 +501,4 @@ class Outer:
     assert ("mod.Outer.outer_alias_shadow.inner_with", "mod.EntityStore.upsert") not in edges
     assert ("mod.Outer.outer_alias_shadow", "mod.EntityStore.upsert") not in edges
     assert ("mod.Outer.rebind_self_in_scope", "mod.EntityStore.upsert") not in edges
-    assert ("mod.Outer.unpack_invalidates_self_attr", "mod.EntityStore.upsert") not in edges
+    assert ("mod.UnpackOuter.unpack_invalidates_self_attr", "mod.EntityStore.upsert") not in edges

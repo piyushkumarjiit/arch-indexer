@@ -1031,3 +1031,23 @@ def test_name_replaced_inside_a_factory_proves_nothing(
     files = {"app.py": FA_HD + "b = HTTPBearer()\n" + _WRAPS + code + "app = make()\n"}
     st, _ = _index_route(tmp_path / "repo", files)
     assert st == (AUTH_STATUS_NOT_DETERMINED if shadowed else AUTH_STATUS_PROTECTED)
+
+
+@pytest.mark.parametrize("shadowed", [True, False])
+def test_annotated_alias_rebound_in_enclosing_function_is_not_determined(
+    tmp_path: Path, shadowed: bool
+) -> None:
+    local = "    Cur = object\n" if shadowed else ""
+    code = (
+        "Cur = Annotated[object, Depends(b)]\n"
+        "def make():\n"
+        "    app = FastAPI()\n"
+        f"{local}"
+        "    @app.get('/p')\n"
+        "    def p(u: Cur): return 'x'\n"
+        "    return app\n"
+        "app = make()\n"
+    )
+    files = {"app.py": FA_HD + "b = HTTPBearer()\n" + code}
+    st, _ = _index_route(tmp_path / "repo", files)
+    assert st == (AUTH_STATUS_NOT_DETERMINED if shadowed else AUTH_STATUS_PROTECTED)

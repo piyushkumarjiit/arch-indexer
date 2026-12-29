@@ -141,6 +141,10 @@ _PY_TARGET_TYPES = (
     "list_splat_pattern",
     "dictionary_splat_pattern",
     "as_pattern_target",
+    "expression_list",
+    "tuple",
+    "list",
+    "parenthesized_expression",
 )
 
 
