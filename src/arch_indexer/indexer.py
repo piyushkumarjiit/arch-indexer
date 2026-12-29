@@ -827,6 +827,73 @@ def _load_entrypoint_sources(store: IndexStore) -> dict[str, list[str]]:
     }
 
 
+def _collect_api_changed_files(
+    plans: list[_UnitPlan],
+    prev_files: dict[str, dict[str, Any]],
+    indexed_paths: set[str],
+) -> set[str]:
+    """Return Python/TypeScript files whose api_hash changed, was missing, or left the index."""
+    changed: set[str] = set()
+    for rel in sorted(set(prev_files) - indexed_paths):
+        if prev_files[rel].get("language") in ("python", "typescript"):
+            changed.add(rel)
+    for plan in plans:
+        if plan.action == "skip" or plan.plugin.name not in ("python", "typescript"):
+            continue
+        file_rec_by_path = {f["path"]: f for f in plan.file_records}
+        for rel in plan.changed_rel_paths:
+            old_hash = prev_files.get(rel, {}).get("api_hash")
+            new_hash = file_rec_by_path.get(rel, {}).get("api_hash")
+            if old_hash is None or new_hash is None or new_hash != old_hash:
+                changed.add(rel)
+    return changed
+
+
+def _query_import_dependents(
+    store: IndexStore,
+    target_files: set[str],
+    prev_files: dict[str, dict[str, Any]],
+    prev_symbols: dict[str, list[dict[str, Any]]],
+    cur_files: dict[str, dict[str, Any]],
+    cur_symbols: dict[str, list[dict[str, Any]]],
+    unres_imports: list[tuple[str, str]],
+) -> set[str]:
+    """Return indexed files that import any file in ``target_files`` via stored import rows."""
+    target_fqs: set[str] = set()
+    target_mods: set[str] = set()
+    for rel in target_files:
+        for sym in prev_symbols.get(rel, ()):
+            target_fqs.add(sym["fqname"])
+        for sym in cur_symbols.get(rel, ()):
+            target_fqs.add(sym["fqname"])
+        for rec in (prev_files.get(rel), cur_files.get(rel)):
+            if rec and rec.get("module"):
+                target_mods.add(str(rec["module"]))
+
+    exact_targets = sorted(target_fqs | target_mods)
+    if not exact_targets:
+        return set()
+
+    importers: set[str] = set()
+    for chunk_start in range(0, len(exact_targets), 500):
+        batch = exact_targets[chunk_start : chunk_start + 500]
+        placeholders = ", ".join("?" for _ in batch)
+        rows = store.conn.execute(
+            f'SELECT DISTINCT file_path FROM "references" '
+            f"WHERE ref_kind = 'import' AND symbol_fqname IN ({placeholders})",
+            batch,
+        ).fetchall()
+        importers.update(row[0] for row in rows)
+
+    if unres_imports:
+        exact_set = set(exact_targets)
+        mod_prefixes = tuple(f"{m}." for m in target_mods)
+        for file_path, raw_symbol in unres_imports:
+            if raw_symbol in exact_set or (mod_prefixes and raw_symbol.startswith(mod_prefixes)):
+                importers.add(file_path)
+    return importers
+
+
 def _promote_impacted_dependents(
     db_path: Path,
     plans: list[_UnitPlan],
@@ -895,62 +962,118 @@ def _promote_impacted_dependents(
             if rel in reindexed_paths
         ],
     )
+    api_changed_files = _collect_api_changed_files(plans, prev_files, indexed_paths)
+    cur_files: dict[str, dict[str, Any]] = {}
+    cur_symbols: dict[str, list[dict[str, Any]]] = {}
+    if api_changed_files:
+        for plan in plans:
+            for f_rec in plan.file_records:
+                cur_files[f_rec["path"]] = f_rec
+            for sym in plan.symbol_records:
+                cur_symbols.setdefault(sym["file_path"], []).append(sym)
+
     with IndexStore(db_path, read_only=True) as store:
         ep_sources = _load_entrypoint_sources(store)
-    reverse_ep_sources: dict[str, set[str]] = {}
-    for src, targets in ep_sources.items():
-        for tgt in targets:
-            reverse_ep_sources.setdefault(tgt, set()).add(src)
+        unres_imports = (
+            [
+                (str(row[0]), str(row[1]))
+                for row in store.conn.execute(
+                    "SELECT DISTINCT file_path, raw_symbol FROM unresolved_refs "
+                    "WHERE ref_kind = 'import'"
+                ).fetchall()
+            ]
+            if api_changed_files
+            else []
+        )
+        reverse_ep_sources: dict[str, set[str]] = {}
+        for src, targets in ep_sources.items():
+            for tgt in targets:
+                reverse_ep_sources.setdefault(tgt, set()).add(src)
 
-    all_reindexed = reindexed_paths | impacted
-    prev_matching_by_plan: dict[int, list[str]] = {}
-    while True:
-        changed = False
-        for f in list(all_reindexed):
-            for dep in reverse_ep_sources.get(f, ()):
-                if dep not in all_reindexed:
-                    impacted.add(dep)
-                    all_reindexed.add(dep)
-                    changed = True
-            for tgt in ep_sources.get(f, ()):
-                if tgt not in all_reindexed:
-                    impacted.add(tgt)
-                    all_reindexed.add(tgt)
-                    changed = True
-        for plan in plans:
-            if plan.action == "full_unit":
-                continue
-            matching = sorted(rel for rel in plan.path_by_rel if rel in all_reindexed)
-            if not matching or matching == prev_matching_by_plan.get(id(plan)):
-                continue
-            prev_matching_by_plan[id(plan)] = matching
-            prev_u = prev_units.get(plan.unit.unit_id)
-            if (
-                plan.action == "skip"
-                and prev_u is not None
-                and prev_u.get("tier") == IndexingTier.TIER1.value
-                and plan.plugin.has_tier1_indexer
-            ):
-                expanded = set(plan.path_by_rel)
-            else:
-                api_changed = _compute_api_changed_rels(
-                    plan.plugin, plan.path_by_rel, matching, prev_files
-                )
-                if api_changed is not None:
-                    expanded = set(
-                        plan.plugin.partial_reindex_paths(
-                            plan.path_by_rel, matching, api_changed_rels=api_changed
-                        )
+        all_reindexed = reindexed_paths | impacted
+        api_seen = set(api_changed_files)
+        api_todo = set(api_changed_files)
+        prev_matching_by_plan: dict[int, list[str]] = {}
+        while True:
+            changed = False
+            if api_todo:
+                importers = (
+                    _query_import_dependents(
+                        store,
+                        api_todo,
+                        prev_files,
+                        prev_symbols,
+                        cur_files,
+                        cur_symbols,
+                        unres_imports,
                     )
+                    & indexed_paths
+                )
+                next_todo = importers - api_seen
+                api_seen |= next_todo
+                api_todo = next_todo
+                new_importers = importers - all_reindexed
+                if new_importers:
+                    impacted.update(new_importers)
+                    all_reindexed.update(new_importers)
+                    changed = True
+                if next_todo:
+                    changed = True
+            for f in list(all_reindexed):
+                for dep in reverse_ep_sources.get(f, ()):
+                    if dep not in all_reindexed:
+                        impacted.add(dep)
+                        all_reindexed.add(dep)
+                        changed = True
+                for tgt in ep_sources.get(f, ()):
+                    if tgt not in all_reindexed:
+                        impacted.add(tgt)
+                        all_reindexed.add(tgt)
+                        changed = True
+            for plan in plans:
+                if plan.action == "full_unit":
+                    continue
+                matching = sorted(rel for rel in plan.path_by_rel if rel in all_reindexed)
+                if not matching or matching == prev_matching_by_plan.get(id(plan)):
+                    continue
+                prev_matching_by_plan[id(plan)] = matching
+                prev_u = prev_units.get(plan.unit.unit_id)
+                api_changed: list[str] | None = None
+                if (
+                    plan.action == "skip"
+                    and prev_u is not None
+                    and prev_u.get("tier") == IndexingTier.TIER1.value
+                    and plan.plugin.has_tier1_indexer
+                ):
+                    expanded = set(plan.path_by_rel)
                 else:
-                    expanded = set(plan.plugin.partial_reindex_paths(plan.path_by_rel, matching))
-            new_files = expanded - all_reindexed
-            if new_files:
-                impacted.update(new_files)
-                all_reindexed.update(new_files)
-                changed = True
-        if not changed:
-            break
+                    api_changed = _compute_api_changed_rels(
+                        plan.plugin, plan.path_by_rel, matching, prev_files
+                    )
+                    if api_changed is not None:
+                        if api_seen:
+                            api_changed = sorted(set(api_changed) | (set(matching) & api_seen))
+                        expanded = set(
+                            plan.plugin.partial_reindex_paths(
+                                plan.path_by_rel, matching, api_changed_rels=api_changed
+                            )
+                        )
+                    else:
+                        expanded = set(
+                            plan.plugin.partial_reindex_paths(plan.path_by_rel, matching)
+                        )
+                new_files = expanded - all_reindexed
+                if new_files:
+                    impacted.update(new_files)
+                    all_reindexed.update(new_files)
+                    if api_seen and api_changed:
+                        fresh_api = new_files - api_seen
+                        if fresh_api:
+                            api_seen |= fresh_api
+                            api_todo |= fresh_api
+                    changed = True
+            if not changed:
+                break
 
     impacted -= reindexed_paths
     if not impacted:
