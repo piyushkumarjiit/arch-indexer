@@ -53,7 +53,7 @@ runs:
       env:
         ACTION_PATH: ${{ github.action_path }}
       run: |
-        python -m venv "$RUNNER_TEMP/arch-indexer-venv"
+        python -I -m venv "$RUNNER_TEMP/arch-indexer-venv"
         "$RUNNER_TEMP/arch-indexer-venv/bin/pip" install --no-cache-dir "$ACTION_PATH"
 
     - name: Run arch-indexer pr-check
@@ -63,7 +63,6 @@ runs:
       env:
         ACTION_REF: ${{ github.action_ref }}
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         DOCS_DIR: ${{ inputs.docs_dir }}
         OFFLINE: ${{ inputs.offline }}
         FAIL_ON: ${{ inputs.fail_on }}
@@ -73,7 +72,6 @@ runs:
         REPO_SLUG: ${{ github.repository }}
       run: |
         BASE_REF="${PR_BASE_SHA:-HEAD^1}"
-        TOOL_VER="${ACTION_REF:-$PR_HEAD_SHA}"
         args=(
           .
           --base "$BASE_REF"
@@ -81,12 +79,14 @@ runs:
           --docs-dir "$DOCS_DIR"
           --fail-on "$FAIL_ON"
           --max-depth "$MAX_DEPTH"
-          --tool-version "$TOOL_VER"
           --repo-slug "$REPO_SLUG"
           --json-out "$RUNNER_TEMP/pr-check-report.v1.json"
           --md-out "$RUNNER_TEMP/pr-check-comment.md"
           --sarif-out "$RUNNER_TEMP/pr-check.sarif"
         )
+        if [ -n "$ACTION_REF" ]; then
+          args+=(--tool-version "$ACTION_REF")
+        fi
         if [ -n "$PR_NUMBER" ]; then
           args+=(--pr-number "$PR_NUMBER")
         fi
@@ -145,7 +145,14 @@ runs:
               issue_number: context.issue.number,
               per_page: 100,
             });
-            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            const existing = comments.find(
+              (c) =>
+                c.user &&
+                c.user.type === 'Bot' &&
+                c.user.login === 'github-actions[bot]' &&
+                c.body &&
+                c.body.includes(marker)
+            );
             if (existing) {
               await github.rest.issues.updateComment({
                 owner: context.repo.owner,

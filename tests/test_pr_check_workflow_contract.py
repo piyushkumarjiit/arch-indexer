@@ -344,6 +344,7 @@ def test_pr_check_action_installs_from_action_path_into_runner_temp_venv(tmp_pat
     fake_bin = tmp_path / "fake_bin"
     fake_bin.mkdir()
     pip_log = tmp_path / "pip_args.json"
+    py_log = tmp_path / "python_args.json"
     fake_python = fake_bin / "python"
     pip_script = (
         f"#!{sys.executable}\n"
@@ -352,9 +353,10 @@ def test_pr_check_action_installs_from_action_path_into_runner_temp_venv(tmp_pat
     )
     fake_python.write_text(
         f"#!{sys.executable}\n"
-        "import pathlib, sys\n"
-        "if sys.argv[1:3] == ['-m', 'venv']:\n"
-        "    venv_bin = pathlib.Path(sys.argv[3]) / 'bin'\n"
+        "import json, pathlib, sys\n"
+        f"pathlib.Path({str(py_log)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+        "if sys.argv[1:4] == ['-I', '-m', 'venv']:\n"
+        "    venv_bin = pathlib.Path(sys.argv[4]) / 'bin'\n"
         "    venv_bin.mkdir(parents=True, exist_ok=True)\n"
         "    pip_p = venv_bin / 'pip'\n"
         f"    pip_p.write_text({pip_script!r}, encoding='utf-8')\n"
@@ -375,6 +377,8 @@ def test_pr_check_action_installs_from_action_path_into_runner_temp_venv(tmp_pat
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
+    python_args = json.loads(py_log.read_text(encoding="utf-8"))
+    assert python_args == ["-I", "-m", "venv", str(tmp_path / "runner_temp" / "arch-indexer-venv")]
     pip_args = json.loads(pip_log.read_text(encoding="utf-8"))
     assert pip_args == ["install", "--no-cache-dir", "/opt/actions/arch-indexer"]
 
@@ -428,9 +432,7 @@ def test_pr_check_action_missing_base_commit_fails_with_fetch_depth_0_and_no_fet
         assert "fetch-depth: 0" in proc.stderr
 
     git_calls = [
-        json.loads(line)
-        for line in git_log.read_text(encoding="utf-8").splitlines()
-        if line
+        json.loads(line) for line in git_log.read_text(encoding="utf-8").splitlines() if line
     ]
     assert any("rev-parse" in args for args in git_calls)
     assert all("fetch" not in args for args in git_calls)
@@ -565,3 +567,136 @@ def test_pr_check_action_comment_step_falls_back_to_job_summary_on_fork_403(
     )
     assert proc.returncode == 0, proc.stderr
     assert "All good." in summary_path.read_text(encoding="utf-8")
+
+
+def _run_check_step(tmp_path: Path, action_ref: str) -> list[str]:
+    action = _load_action()
+    check_step = next(s for s in action["runs"]["steps"] if s.get("id") == "check")
+    env_map = check_step.get("env") or {}
+    assert "PR_HEAD_SHA" not in env_map
+
+    runner_temp = tmp_path / "runner_temp"
+    stub_bin = runner_temp / "arch-indexer-venv" / "bin"
+    stub_bin.mkdir(parents=True)
+    argv_out = tmp_path / "argv.json"
+    stub_cli = stub_bin / "arch-indexer"
+    stub_cli.write_text(
+        f"#!{sys.executable}\n"
+        "import json, pathlib, sys\n"
+        f"pathlib.Path({str(argv_out)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    stub_cli.chmod(0o755)
+
+    proc = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", str(check_step["run"])],
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "RUNNER_TEMP": str(runner_temp),
+            "GITHUB_OUTPUT": str(tmp_path / "github_output.txt"),
+            "ACTION_REF": action_ref,
+            "PR_BASE_SHA": "b" * 40,
+            "PR_HEAD_SHA": "a" * 40,
+            "DOCS_DIR": "docs",
+            "OFFLINE": "true",
+            "FAIL_ON": "none",
+            "MAX_DEPTH": "4",
+            "EXTRA_FORBID": "",
+            "PR_NUMBER": "42",
+            "REPO_SLUG": "owner/repo",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(argv_out.read_text(encoding="utf-8"))
+
+
+def test_pr_check_action_passes_action_ref_as_tool_version(tmp_path: Path) -> None:
+    argv = _run_check_step(tmp_path, "v1.2.3")
+    assert _flag_value(argv, "--tool-version") == "v1.2.3"
+
+
+def test_pr_check_action_omits_tool_version_when_action_ref_empty(tmp_path: Path) -> None:
+    argv = _run_check_step(tmp_path, "")
+    assert "--tool-version" not in argv
+    assert "a" * 40 not in argv
+
+
+def _run_comment_step(tmp_path: Path, comments: list[dict]) -> dict:
+    action = _load_action()
+    steps = action["runs"]["steps"]
+    comment_step = next(s for s in steps if s.get("name") == "Upsert sticky PR comment")
+    script = str(comment_step["with"]["script"])
+
+    runner_temp = tmp_path / "runner_temp"
+    runner_temp.mkdir()
+    (runner_temp / "pr-check-comment.md").write_text(
+        "<!-- arch-indexer:pr-check:v1 -->\nreport\n", encoding="utf-8"
+    )
+    calls_out = tmp_path / "calls.json"
+
+    harness = tmp_path / "run_comment.js"
+    harness.write_text(
+        "const fs = require('fs');\n"
+        "const calls = { update: [], create: [] };\n"
+        "const core = { info: () => {}, warning: () => {} };\n"
+        "const context = { repo: { owner: 'o', repo: 'r' }, issue: { number: 7 } };\n"
+        "const github = {\n"
+        f"  paginate: async () => {json.dumps(comments)},\n"
+        "  rest: {\n"
+        "    issues: {\n"
+        "      listComments: () => {},\n"
+        "      updateComment: async (args) => { calls.update.push(args.comment_id); },\n"
+        "      createComment: async (args) => { calls.create.push(args.issue_number); },\n"
+        "    },\n"
+        "  },\n"
+        "};\n"
+        "(async () => {\n"
+        f"{script}\n"
+        f"}})().then(() => fs.writeFileSync({json.dumps(str(calls_out))}, JSON.stringify(calls)))\n"
+        "  .catch((e) => { console.error(e); process.exit(1); });\n",
+        encoding="utf-8",
+    )
+
+    proc = subprocess.run(
+        ["node", str(harness)],
+        env={"PATH": os.environ.get("PATH", ""), "RUNNER_TEMP": str(runner_temp)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(calls_out.read_text(encoding="utf-8"))
+
+
+_MARKER_BODY = "<!-- arch-indexer:pr-check:v1 -->\nold report"
+
+
+def test_pr_check_action_comment_step_updates_workflow_bot_marker_comment(
+    tmp_path: Path,
+) -> None:
+    calls = _run_comment_step(
+        tmp_path,
+        [{"id": 11, "body": _MARKER_BODY, "user": {"type": "Bot", "login": "github-actions[bot]"}}],
+    )
+    assert calls == {"update": [11], "create": []}
+
+
+def test_pr_check_action_comment_step_ignores_marker_comments_from_others(
+    tmp_path: Path,
+) -> None:
+    calls = _run_comment_step(
+        tmp_path,
+        [
+            {"id": 21, "body": _MARKER_BODY, "user": {"type": "User", "login": "outsider"}},
+            {"id": 22, "body": _MARKER_BODY, "user": {"type": "Bot", "login": "other-bot[bot]"}},
+            {
+                "id": 23,
+                "body": _MARKER_BODY,
+                "user": {"type": "User", "login": "github-actions[bot]"},
+            },
+        ],
+    )
+    assert calls == {"update": [], "create": [7]}
