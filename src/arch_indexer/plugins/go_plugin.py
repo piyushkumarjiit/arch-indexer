@@ -658,7 +658,12 @@ def _proven_middleware_names(
 _GO_REFUSED = ("http.StatusUnauthorized", "http.StatusForbidden", "401", "403")
 # Code that gives an incoming request a login header of its own.
 _GO_LOGIN_SET = re.compile(
-    rb"\b(?:Request|r)(?:\(\))?\.Header(?:\.(?:Set|Add)\(\s*|\[\s*)[\"`]authorization[\"`]", re.I
+    rb"\b(?:Request|r)(?:\(\))?\.(?:"
+    rb"Header(?:\.(?:Set|Add)\(\s*|\[\s*)[\"`](?![^\"`]*?(?:csrf|xsrf))"
+    rb"[^\"`]*?(?:auth|token|jwt|session|api[-_]?key)[^\"`]*?[\"`]"
+    rb"|AddCookie\("
+    rb")",
+    re.I,
 )
 
 # Every way to start a server, by name alone: ``cmd.Run`` also counts, which only loses proof.
@@ -2074,7 +2079,7 @@ class GoPlugin(LanguagePlugin):
         pkg_consts = self._collect_pkg_consts(
             context_parsed_files, internal_import_map, include_tests
         )
-        own_guards = self._collect_own_guards(context_parsed_files)
+        own_guards = self._collect_own_guards(context_parsed_files, internal_import_map)
         mount_graph, ret_types = self._collect_chi_mounts(
             context_parsed_files,
             internal_import_map,
@@ -2177,11 +2182,18 @@ class GoPlugin(LanguagePlugin):
         )
 
     def _collect_own_guards(
-        self, parsed_files: list[tuple[str, bytes, Node, str]]
+        self,
+        parsed_files: list[tuple[str, bytes, Node, str]],
+        internal_import_map: Mapping[str, str] | None = None,
     ) -> frozenset[str]:
         """Resolved fqnames of middleware functions/methods that surely refuse strangers."""
+        from arch_indexer.plugins.go_login_guard import find_gin_guards
+
         seen: Counter[str] = Counter()
         found: set[str] = set()
+        eval_files: list[
+            tuple[bytes, str, dict[str, str], dict[str, str], list[tuple[str, str, Node]]]
+        ] = []
         has_login_set = False
         for rel, src, root, mod in parsed_files:
             if rel.endswith("_test.go"):
@@ -2189,9 +2201,13 @@ class GoPlugin(LanguagePlugin):
             if _GO_LOGIN_SET.search(src):
                 has_login_set = True
             imports: dict[str, str] = {}
+            internal_imps: dict[str, str] = {}
+            decls: list[tuple[str, str, Node]] = []
             for top in root.named_children:
                 if top.type == "import_declaration":
-                    for _spec, path, alias in self._collect_import_bindings(top, src, {}, {}):
+                    for _spec, path, alias in self._collect_import_bindings(
+                        top, src, internal_import_map or {}, internal_imps
+                    ):
                         imports[alias or _default_pkg_ident(path)] = path
                 elif top.type == "var_declaration":
                     seen.update(
@@ -2203,11 +2219,14 @@ class GoPlugin(LanguagePlugin):
                     rtype = _receiver_type_name(top, src)
                     fq = ".".join(p for p in (mod, rtype, name) if p)
                     seen[fq] += 1
+                    decls.append((fq, name, top))
                     if _go_refuses_strangers(top, src, imports):
                         found.add(fq)
+            eval_files.append((src, mod, internal_imps, imports, decls))
         if has_login_set:
             return frozenset()
-        return frozenset(fq for fq in found if seen[fq] == 1)
+        ok, fwd = find_gin_guards(eval_files, max_depth=2)
+        return frozenset(fq for fq in (found | ok | fwd) if seen[fq] == 1)
 
     def _collect_context_parsed_files(
         self,
