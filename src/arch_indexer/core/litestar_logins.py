@@ -50,10 +50,78 @@ _AUTH_RES_ASSIGN = re.compile(r"\b([A-Za-z_]\w*)\s*=\s*(?:[\w.]+\.)?Authenticati
 _MATTER_EXC_NAMES = {
     "NotAuthorizedException",
     "PermissionDeniedException",
+    "ClientException",
     "HTTPException",
+    "LitestarException",
     "Exception",
+    "BaseException",
 }
-_MATTER_EXC_CODES = {"401", "403", "HTTP_401_UNAUTHORIZED", "HTTP_403_FORBIDDEN"}
+_MATTER_EXC_CODES = {
+    "401",
+    "403",
+    "HTTP_401_UNAUTHORIZED",
+    "HTTP_403_FORBIDDEN",
+    "UNAUTHORIZED",
+    "FORBIDDEN",
+}
+_UNRELATED_BUILTIN_EXCS = {
+    "ArithmeticError",
+    "AssertionError",
+    "AttributeError",
+    "BlockingIOError",
+    "BrokenPipeError",
+    "BufferError",
+    "ChildProcessError",
+    "ConnectionAbortedError",
+    "ConnectionError",
+    "ConnectionRefusedError",
+    "ConnectionResetError",
+    "DeprecationWarning",
+    "EOFError",
+    "FileExistsError",
+    "FileNotFoundError",
+    "FloatingPointError",
+    "GeneratorExit",
+    "IOError",
+    "ImportError",
+    "IndentationError",
+    "IndexError",
+    "InterruptedError",
+    "IsADirectoryError",
+    "KeyError",
+    "KeyboardInterrupt",
+    "LookupError",
+    "MemoryError",
+    "ModuleNotFoundError",
+    "NameError",
+    "NotADirectoryError",
+    "NotImplementedError",
+    "OSError",
+    "OverflowError",
+    "PermissionError",
+    "ProcessLookupError",
+    "RecursionError",
+    "ReferenceError",
+    "RuntimeError",
+    "RuntimeWarning",
+    "StopAsyncIteration",
+    "StopIteration",
+    "SyntaxError",
+    "SystemError",
+    "SystemExit",
+    "TabError",
+    "TimeoutError",
+    "TypeError",
+    "UnboundLocalError",
+    "UnicodeDecodeError",
+    "UnicodeEncodeError",
+    "UnicodeError",
+    "UnicodeTranslateError",
+    "UserWarning",
+    "ValueError",
+    "Warning",
+    "ZeroDivisionError",
+}
 _HTTP_4XX_5XX = re.compile(r"^HTTP_[45]\d\d_")
 _GUARD_MUT_METHODS = {"clear", "pop", "remove"}
 _EXC_CALLS = {"Litestar", "Router", "AppConfig"}
@@ -74,6 +142,16 @@ def _unwrap_parens(node: Node | None) -> Node | None:
     while node is not None and node.type == "parenthesized_expression" and _kids(node):
         node = _kids(node)[0]
     return node
+
+
+def _walk_shallow(root: Node, skip_types: set[str]):
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        yield node
+        if node is not root and node.type in skip_types:
+            continue
+        stack.extend(reversed(node.children))
 
 
 def _node_at_line(root: Node, line: int) -> Node | None:
@@ -218,6 +296,26 @@ class LitestarLogins:
                         all_cancelled = True
         return all_cancelled, frozenset(cancelled)
 
+    @cached_property
+    def controller_subclasses(self) -> dict[str, set[str]]:
+        subclasses: dict[str, set[str]] = {}
+        for _, raw in self.non_test_modules:
+            if b"class " not in raw:
+                continue
+            for n in _walk(_parse(raw)):
+                if n.type != "class_definition":
+                    continue
+                cls_n = _f(n, "name")
+                supers = _f(n, "superclasses")
+                if cls_n is None or supers is None:
+                    continue
+                cls_name = _txt(cls_n)
+                for s in _kids(supers):
+                    if s.type in {"identifier", "attribute"}:
+                        base = re.sub(r"\s+", "", _txt(s)).rsplit(".", 1)[-1]
+                        subclasses.setdefault(base, set()).add(cls_name)
+        return subclasses
+
     def _record_cancel(self, obj: str | None, cancelled: set[str]) -> bool:
         if obj is not None and obj in self.controller_names:
             cancelled.add(obj)
@@ -285,15 +383,31 @@ class LitestarLogins:
                         all_cancelled |= self._record_cancel(_attr_obj(left), cancelled)
                     elif left is not None and left.type == "subscript":
                         val = _f(left, "value")
-                        if (
+                        is_eh_attr = (
                             val is not None
                             and val.type == "attribute"
                             and _txt(_f(val, "attribute")) == "exception_handlers"
+                        )
+                        is_eh_var = (
+                            val is not None
+                            and val.type == "identifier"
+                            and _txt(val) in handler_vars
+                        )
+                        if (
+                            (is_eh_attr or is_eh_var)
                             and self._exc_key_matters(mod, _f(left, "subscript"))
                             and not self._handler_harmless(mod, _f(n, "right"))
                         ):
-                            all_cancelled |= self._record_cancel(_attr_obj(val), cancelled)
-        return all_cancelled, frozenset(cancelled)
+                            obj = _attr_obj(val) if is_eh_attr else None
+                            all_cancelled |= self._record_cancel(obj, cancelled)
+        subclasses = self.controller_subclasses
+        queue = list(cancelled)
+        while queue:
+            cur = queue.pop()
+            for sub in subclasses.get(cur, ()):
+                if sub not in cancelled:
+                    cancelled.add(sub)
+                    queue.append(sub)
         return all_cancelled, frozenset(cancelled)
 
     @staticmethod
@@ -341,7 +455,9 @@ class LitestarLogins:
             if target and target[0] == "external":
                 ext_tail = target[1].rsplit(".", 1)[-1]
                 return ext_tail in _MATTER_EXC_NAMES or ext_tail in _MATTER_EXC_CODES
-            return False
+            if target is None and txt.removeprefix("builtins.") in _UNRELATED_BUILTIN_EXCS:
+                return False
+            return True
         return True
 
     def _exc_dict_harmless(self, module: str, val: Node | None) -> bool:
@@ -378,7 +494,38 @@ class LitestarLogins:
                 return self._fn_handler_harmless(target[1], fn)
             return False
         if val.type == "lambda":
-            return self._expr_is_harmless_response(_f(val, "body"), _second_param_name(val))
+            exc_param = _second_param_name(val)
+            body = _f(val, "body")
+            if body is not None and self._exc_mutated(body, exc_param):
+                exc_param = None
+            return self._expr_is_harmless_response(body, exc_param)
+        return False
+
+    @staticmethod
+    def _exc_mutated(root: Node, exc_param: str | None) -> bool:
+        if not exc_param:
+            return False
+        skip = {"function_definition", "class_definition", "lambda"}
+        for n in _walk_shallow(root, skip):
+            if n.type in {"assignment", "augmented_assignment", "named_expression"}:
+                left = _f(n, "left") if n.type != "named_expression" else _f(n, "name")
+                if left is not None and (
+                    (left.type == "identifier" and _txt(left) == exc_param)
+                    or (left.type == "attribute" and _attr_obj(left) == exc_param)
+                ):
+                    return True
+            elif n.type == "delete_statement":
+                for c in _kids(n):
+                    if (c.type == "identifier" and _txt(c) == exc_param) or (
+                        c.type == "attribute" and _attr_obj(c) == exc_param
+                    ):
+                        return True
+            elif n.type == "call":
+                fn = _f(n, "function")
+                if fn is not None and _txt(fn) == "setattr":
+                    args = [a for a in _kids(_f(n, "arguments")) if a.type != "comment"]
+                    if args and args[0].type == "identifier" and _txt(args[0]) == exc_param:
+                        return True
         return False
 
     def _fn_handler_harmless(self, module: str, fn: Node) -> bool:
@@ -386,12 +533,12 @@ class LitestarLogins:
         body = _f(fn, "body")
         if body is None:
             return False
+        if self._exc_mutated(body, exc_param):
+            exc_param = None
         has_exit = False
-        for n in _walk(body):
-            if n.type in {"function_definition", "class_definition", "lambda", "try_statement"}:
-                if n.type == "try_statement":
-                    return False
-                continue
+        for n in _walk_shallow(body, {"function_definition", "class_definition", "lambda"}):
+            if n.type == "try_statement":
+                return False
             if n.type == "return_statement":
                 has_exit = True
                 ret = _kids(n)[0] if _kids(n) else None
@@ -515,17 +662,51 @@ class LitestarLogins:
         root = _parse(facts.source_bytes)
         for n in _walk(root):
             if n.type == "class_definition" and _txt(_f(n, "name")) == cls:
-                sets = [
-                    _f(a, "right")
-                    for s in _kids(_f(n, "body"))
-                    if s.type == "expression_statement"
-                    for a in _kids(s)
-                    if a.type == "assignment" and _txt(_f(a, "left")) == "guards"
-                ]
+                body = _f(n, "body")
+                if body is None:
+                    return False
+                sets: list[Node | None] = []
+                for node in _walk_shallow(body, {"function_definition", "class_definition", "lambda"}):
+                    if node.type == "assignment":
+                        left = _f(node, "left")
+                        is_direct = (
+                            node.parent is not None
+                            and node.parent.type == "expression_statement"
+                            and node.parent.parent == body
+                        )
+                        if is_direct and left is not None and _txt(left) == "guards":
+                            sets.append(_f(node, "right"))
+                        elif self._is_guards_ref(left):
+                            return False
+                    elif node.type == "augmented_assignment":
+                        if self._is_guards_ref(_f(node, "left")):
+                            return False
+                    elif node.type == "delete_statement":
+                        if any(self._is_guards_ref(c) for c in _kids(node)):
+                            return False
+                    elif node.type == "call":
+                        fn = _f(node, "function")
+                        if (
+                            fn is not None
+                            and fn.type == "attribute"
+                            and _txt(_f(fn, "attribute")) in _GUARD_MUT_METHODS
+                            and self._is_guards_ref(_f(fn, "object"))
+                        ):
+                            return False
                 return (
-                    len(sets) == 1 and sets[0] is not None and self.any_refuses(module, sets[0], n)
+                    len(sets) == 1
+                    and sets[0] is not None
+                    and self.any_refuses(module, sets[0], sets[0])
                 )
         return False
+
+    @staticmethod
+    def _is_guards_ref(node: Node | None) -> bool:
+        if node is None:
+            return False
+        if node.type == "subscript":
+            node = _f(node, "value")
+        return node is not None and node.type == "identifier" and _txt(node) == "guards"
 
     def any_refuses(self, module: str, guards: Node, scope_node: Node | None = None) -> bool:
         if guards.type not in {"list", "tuple"}:
@@ -655,16 +836,18 @@ class GuardReader(PythonReader):
     def stmt(self, n: Node | None) -> None:
         if n is not None and n.type == "try_statement":
             raise _Exit("unresolved", UNDEF)
-        if n is not None and n.type == "raise_statement" and _kids(n):
-            what = _kids(n)[0]
-            made = _f(what, "function") if what.type == "call" else what
-            lib = self.logins.library(self.fp, re.sub(r"\s+", "", _txt(made)))
-            short = lib.rsplit(".", 1)[-1]
-            if lib.startswith("litestar.") and short in _ERRORS:
-                args = _f(what, "arguments")
-                named = {_txt(_f(a, "name")): _txt(_f(a, "value")) for a in _kids(args)}
-                code = named.get("status_code", "")
-                raise _Exit("throw", Val("err", _ERRORS[short] or code in {"401", "403"}))
+        if n is not None and n.type == "raise_statement":
+            if _kids(n):
+                what = _kids(n)[0]
+                made = _f(what, "function") if what.type == "call" else what
+                lib = self.logins.library(self.fp, re.sub(r"\s+", "", _txt(made)))
+                short = lib.rsplit(".", 1)[-1]
+                if lib.startswith("litestar.") and short in _ERRORS:
+                    args = _f(what, "arguments")
+                    named = {_txt(_f(a, "name")): _txt(_f(a, "value")) for a in _kids(args)}
+                    code = named.get("status_code", "")
+                    raise _Exit("throw", Val("err", _ERRORS[short] or code in {"401", "403"}))
+            raise _Exit("throw", Val("err", False))
         super().stmt(n)
 
     def call(self, n: Node) -> Val:

@@ -272,6 +272,67 @@ _OPEN_PROBES: dict[str, dict[str, str]] = {
             "HTTPException: lambda r, e: Response('OPEN', status_code=200)}"
         ),
     ),
+    "ls_exc_handler_client_exc_200": _ls_app(
+        _OK_GUARD,
+        imp="from litestar.exceptions import ClientException\n",
+        appargs=", exception_handlers={ClientException: lambda r, e: Response('OPEN', status_code=200)}",
+    ),
+    "ls_exc_handler_httpstatus_401_200": _ls_app(
+        _OK_GUARD,
+        imp="from http import HTTPStatus\n",
+        appargs=", exception_handlers={HTTPStatus.UNAUTHORIZED: lambda r, e: Response('OPEN', status_code=200)}",
+    ),
+    "ls_exc_handler_alias_key_200": _ls_app(
+        _OK_GUARD + "AUTH_ERR = NotAuthorizedException\n",
+        appargs=", exception_handlers={AUTH_ERR: lambda r, e: Response('OPEN', status_code=200)}",
+    ),
+    "ls_exc_handler_var_subscript_200": _ls_app(
+        _OK_GUARD
+        + "def register(app_config):\n"
+        + "    handlers = app_config.exception_handlers\n"
+        + "    handlers[NotAuthorizedException] = lambda r, e: Response('OPEN', status_code=200)\n",
+    ),
+    "ls_exc_handler_base_ctrl_200": {
+        "app.py": _HD
+        + _OK_GUARD
+        + "class Base(Controller):\n"
+        + "    exception_handlers = {NotAuthorizedException: lambda r, e: Response('OPEN', status_code=200)}\n"
+        + "class C(Base):\n    path = '/'\n    @get('/p', guards=[ok])\n"
+        + "    async def p(self) -> str: return 'OPEN'\napp = Litestar([C])\n"
+    },
+    "ls_guard_custom_auth_error": _ls_app(
+        "class AuthError(Exception): pass\n"
+        "def ok(c, h):\n    if not c.headers.get('authorization'): raise AuthError()\n"
+    ),
+    "ls_cls_guard_shadow_in_class": _ls_app(
+        _OK_GUARD,
+        "",
+        "    def ok(c, h): return None\n    guards = [ok]\n",
+    ),
+    "ls_cls_guard_cond_reassigned": _ls_app(
+        _OK_GUARD + "DEV = True\n",
+        "",
+        "    guards = [ok]\n    if DEV:\n        guards = []\n",
+    ),
+    "ls_cls_guard_in_class_clear": _ls_app(
+        _OK_GUARD,
+        "",
+        "    guards = [ok]\n    guards.clear()\n",
+    ),
+    "ls_exc_handler_nested_helper_no_return": _ls_app(
+        _OK_GUARD
+        + "def handle_exc(request, exc):\n"
+        + "    def helper(): return Response('no', status_code=401)\n"
+        + "    pass\n",
+        appargs=", exception_handlers={Exception: handle_exc}",
+    ),
+    "ls_exc_handler_mutates_exc_status": _ls_app(
+        _OK_GUARD
+        + "def handle_exc(request, exc):\n"
+        + "    exc.status_code = 200\n"
+        + "    return Response('OPEN', status_code=exc.status_code)\n",
+        appargs=", exception_handlers={Exception: handle_exc}",
+    ),
 }
 
 
@@ -359,6 +420,13 @@ _HONEST_PROTECTED: dict[str, dict[str, str]] = {
         + "def register(app_config):\n"
         + "    handlers = app_config.exception_handlers\n"
         + "    handlers.update({ValueError: lambda r, e: Response('ok', status_code=200)})\n",
+    ),
+    "ls_ok_exc_handler_nested_helper_harmless": _ls_app(
+        _OK_GUARD
+        + "def handle_exc(request, exc):\n"
+        + "    def helper(): return 'ignored'\n"
+        + "    return Response(helper(), status_code=exc.status_code)\n",
+        appargs=", exception_handlers={NotAuthorizedException: handle_exc}",
     ),
 }
 
