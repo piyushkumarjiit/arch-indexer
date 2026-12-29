@@ -418,7 +418,7 @@ class TypeScriptReader:
             self.stack = [("", "")] * depth
             self.pos = self.in_try = 0
             self.code = self.sent = None
-            self.at = ""
+            self.at = self.here = ""
             self.seen: set[str] = set()
             self.cmp_prefixes: list[tuple[bool, ...]] = []
             if (out := self.one_path(target, guard)) == "unresolved":
@@ -574,43 +574,55 @@ class TypeScriptReader:
             return v.kind == "lit" and v.data is False
         return v.kind == "resp" and v.data is True
 
+    def _set_sent(self, status: str) -> None:
+        if not self.sent:
+            self.sent = status
+            if status == "refused_auth" and not self.at and self.here:
+                self.at = self.here
+
     def stmt(self, n: Node | None) -> None:
         t = n.type if n else "comment"
-        if t in {"statement_block", "else_clause"}:
-            self._block(_kids(n))
-        elif t == "expression_statement":
-            was_sent = self.sent
-            prev_at = self.at
-            if not was_sent and self.fp and n is not None:
-                self.at = f"{self.fp}:{n.start_point[0] + 1}"
-            self.ev(_kids(n)[0])
-            if was_sent or not self.sent:
-                self.at = prev_at
-        elif t in {"return_statement", "throw_statement"}:
-            was_sent = self.sent
-            prev_at = self.at
-            val = self.ev(_kids(n)[0]) if _kids(n) else UNDEF
-            is_refusal = t == "throw_statement" or bool(self.sent) or self._is_refusal(val)
-            if is_refusal and not was_sent and self.fp and n is not None and self.at == prev_at:
-                self.at = f"{self.fp}:{n.start_point[0] + 1}"
-            raise _Exit(t.split("_")[0], val)
-        elif t == "if_statement":
-            taken = self.test(self.ev(_f(n, "condition")))
-            self.stmt(_f(n, "consequence" if taken else "alternative"))
-        elif t in {"lexical_declaration", "variable_declaration"}:
-            dest = self.env.maps[0] if t == "lexical_declaration" else self.fn_scope
-            for d in _kids(n):
-                self.bind(_f(d, "name"), self.ev(_f(d, "value")), dest)
-        elif t in _FN:
-            self.env[_txt(_f(n, "name"))] = Val("fn", (n, self.env, self.fp))
-        elif t == "try_statement":
-            if final := _f(n, "finalizer"):
-                return self.with_finally(n, _f(final, "body"))
-            self.try_catch(n)
-        elif t in {"for_in_statement", "for_statement"}:
-            self.loop(n)
-        elif t not in {"comment", "empty_statement", "type_alias_declaration"}:
-            raise _Exit("unresolved", UNDEF)
+        prev_here = self.here
+        if (
+            self.fp
+            and n is not None
+            and t not in {"statement_block", "else_clause", "comment", "empty_statement"}
+        ):
+            self.here = f"{self.fp}:{n.start_point[0] + 1}"
+        try:
+            if t in {"statement_block", "else_clause"}:
+                self._block(_kids(n))
+            elif t == "expression_statement":
+                self.ev(_kids(n)[0])
+            elif t in {"return_statement", "throw_statement"}:
+                val = self.ev(_kids(n)[0]) if _kids(n) else UNDEF
+                if (
+                    not self.sent
+                    and not self.at
+                    and self.here
+                    and (t == "throw_statement" or self._is_refusal(val))
+                ):
+                    self.at = self.here
+                raise _Exit(t.split("_")[0], val)
+            elif t == "if_statement":
+                taken = self.test(self.ev(_f(n, "condition")))
+                self.stmt(_f(n, "consequence" if taken else "alternative"))
+            elif t in {"lexical_declaration", "variable_declaration"}:
+                dest = self.env.maps[0] if t == "lexical_declaration" else self.fn_scope
+                for d in _kids(n):
+                    self.bind(_f(d, "name"), self.ev(_f(d, "value")), dest)
+            elif t in _FN:
+                self.env[_txt(_f(n, "name"))] = Val("fn", (n, self.env, self.fp))
+            elif t == "try_statement":
+                if final := _f(n, "finalizer"):
+                    return self.with_finally(n, _f(final, "body"))
+                self.try_catch(n)
+            elif t in {"for_in_statement", "for_statement"}:
+                self.loop(n)
+            elif t not in {"comment", "empty_statement", "type_alias_declaration"}:
+                raise _Exit("unresolved", UNDEF)
+        finally:
+            self.here = prev_here
 
     def with_finally(self, n: Node, final: Node | None) -> None:
         if not self.quiet(Val("fn", (final, self.env, self.fp)), _LOUD | {"return_statement"}):
@@ -631,11 +643,14 @@ class TypeScriptReader:
     def try_catch(self, n: Node) -> None:
         handler = _f(n, "handler")
         self.in_try += 1
+        saved_at = self.at
         try:
             return self.stmt(_f(n, "body"))
         except _Exit as left:
             if left.args[0] != "throw":
                 raise
+            if not self.sent:
+                self.at = saved_at
             caught = left.args[1]
         finally:
             self.in_try -= 1
@@ -1023,7 +1038,7 @@ class TypeScriptReader:
                 self.code = arg.data if args else None
             if prop in _SENDS:
                 login = prop in {"unauthorized", "forbidden"} or self.code in (401, 403)
-                self.sent = self.answer(self.goes_to(args) if prop == "redirect" else login)
+                self._set_sent(self.answer(self.goes_to(args) if prop == "redirect" else login))
             elif prop not in _SETTERS:
                 raise _Exit("unresolved", UNDEF)
             return Val("res", "")
@@ -1226,7 +1241,7 @@ class TypeScriptReader:
             last = i == len(found) - 1
             if last or (self._choose_kind("cmp") if "cmp" in seen else self.choose()):
                 self.seen |= seen
-                if at and not self.sent and (how == "throw" or self._is_refusal(val)):
+                if at and not self.sent and not self.at and (how == "throw" or self._is_refusal(val)):
                     self.at = at
                 if how == "return":
                     return val
@@ -1240,13 +1255,13 @@ class TypeScriptReader:
         shared = self.env.maps[-1]
         before, sent, was_written = (
             dict(shared),
-            (self.code, self.sent, self.at),
+            (self.code, self.sent, self.at, self.here),
             self.session_written,
         )
         self.plan = []
         try:
             for _ in range(MAX_PATHS):
-                self.pos, self.seen, self.cmp_prefixes, self.at = 0, set(), [], ""
+                self.pos, self.seen, self.cmp_prefixes, self.at, self.here = 0, set(), [], "", ""
                 try:
                     how, val = "return", self.invoke(fn, args)
                 except _Exit as left:
@@ -1272,7 +1287,7 @@ class TypeScriptReader:
         finally:
             shared.clear()
             shared.update(before)
-            self.code, self.sent, self.at = sent
+            self.code, self.sent, self.at, self.here = sent
             self.plan, self.pos, self.seen, self.cmp_prefixes = outer
 
     def library(self, lib: str, args: list[Val]) -> Val:
@@ -1342,12 +1357,12 @@ class TypeScriptReader:
                 return self.invoke(fn.data, [Val("lit", None), ID, UNKNOWN])
             if fn.data == "continue":
                 return self.invoke(args[-1], [])
-            self.sent = self.refuse(True)
+            self._set_sent(self.refuse(True))
             return UNDEF
         if fn.kind == "next":
             if not self.test(args[0] if args else UNDEF):
                 raise _Exit("handler", UNDEF)
-            self.sent = self.refuse(args[0].kind == "err" and args[0].data)
+            self._set_sent(self.refuse(args[0].kind == "err" and args[0].data))
             return UNDEF
         if fn.kind == "fn":
             is_async = any(c.type == "async" for c in fn.data[0].children)
@@ -1427,18 +1442,15 @@ class TypeScriptReader:
                     val = Val(_NAMES[_txt(pat)], "") if _txt(pat) in _NAMES else val
                 self.bind(pat, val, self.fn_scope)
             if (body := _f(fn, "body")) is None or body.type != "statement_block":
-                was_sent = self.sent
-                prev_at = self.at
-                got = self.ev(body)
-                is_refusal = bool(self.sent) or self._is_refusal(got)
-                if (
-                    is_refusal
-                    and not was_sent
-                    and self.fp
-                    and body is not None
-                    and self.at == prev_at
-                ):
-                    self.at = f"{self.fp}:{body.start_point[0] + 1}"
+                prev_here = self.here
+                if self.fp and body is not None:
+                    self.here = f"{self.fp}:{body.start_point[0] + 1}"
+                try:
+                    got = self.ev(body)
+                    if not self.sent and not self.at and self.here and self._is_refusal(got):
+                        self.at = self.here
+                finally:
+                    self.here = prev_here
                 return got
             self.stmt(body)
             return UNDEF

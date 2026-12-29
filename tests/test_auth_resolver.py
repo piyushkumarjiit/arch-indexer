@@ -3575,3 +3575,63 @@ def test_non_refusal_helper_inside_refusal_does_not_overwrite_line():
     )
     assert res_exp.status == AUTH_STATUS_PROTECTED
     assert res_exp.auth_evidence == ["src/auth.ts:3"]
+
+
+def test_send_inside_declaration_or_condition_and_caught_throw_in_helper():
+    from arch_indexer.core.auth_resolver import NEXT_APP_SEMANTICS
+
+    decl_guard = (
+        "export function guard(req, res, next) {\n"
+        "  if (!req.user) {\n"
+        "    const r = res.status(401).json({ error: 'unauthorized' });\n"
+        "    return r;\n"
+        "  }\n"
+        "  next();\n"
+        "}\n"
+    )
+    res_decl = resolve_guards(
+        [GuardRef("guard", "src/auth.ts")],
+        _make_resolver({"src/auth.ts": decl_guard}),
+        EXPRESS_SEMANTICS,
+    )
+    assert res_decl.status == AUTH_STATUS_PROTECTED
+    assert res_decl.auth_evidence == ["src/auth.ts:3"]
+
+    cond_guard = (
+        "export function guard(req, res, next) {\n"
+        "  if (!req.user) {\n"
+        "    if (res.status(401).json({ error: 'unauthorized' })) { return; }\n"
+        "  }\n"
+        "  next();\n"
+        "}\n"
+    )
+    res_cond = resolve_guards(
+        [GuardRef("guard", "src/auth.ts")],
+        _make_resolver({"src/auth.ts": cond_guard}),
+        EXPRESS_SEMANTICS,
+    )
+    assert res_cond.status == AUTH_STATUS_PROTECTED
+    assert res_cond.auth_evidence == ["src/auth.ts:3"]
+
+    caught_helper = (
+        "export function formatError(res) {\n"
+        "  try {\n"
+        "    throw new Error('x');\n"
+        "  } catch (e) {\n"
+        "    return { error: 'unauthorized' };\n"
+        "  }\n"
+        "}\n"
+        "export function GET(req, res) {\n"
+        "  if (!req.user) {\n"
+        "    return NextResponse.json(formatError(res), { status: 401 });\n"
+        "  }\n"
+        "  return Response.json({ ok: true });\n"
+        "}\n"
+    )
+    res_caught = resolve_guards(
+        [GuardRef("GET", "src/route.ts")],
+        _make_resolver({"src/route.ts": caught_helper}),
+        NEXT_APP_SEMANTICS,
+    )
+    assert res_caught.status == AUTH_STATUS_PROTECTED
+    assert res_caught.auth_evidence == ["src/route.ts:10"]

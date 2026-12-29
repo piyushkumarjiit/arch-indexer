@@ -2367,12 +2367,14 @@ def _extract_fluent_builder_pack(
                 item["auth_status"] = entry["auth_status"]
                 item["auth_status_reason"] = entry["auth_status_reason"]
                 item["auth_symbols_json"] = entry["auth_symbols_json"]
+                item["auth_evidence"] = entry.get("auth_evidence")
                 stubs = entry.get("_stubs") or []
                 named = [s for s in json.loads(r["auth_symbols_json"]) if s in stubs]
                 if named and item["auth_status"] != AUTH_STATUS_PROTECTED:
                     item["auth_status"] = AUTH_STATUS_PROTECTED
                     item["auth_status_reason"] = None
                     item["auth_symbols_json"] = json.dumps(named)
+                    item["auth_evidence"] = json.dumps([""] * len(named))
                 expanded.append(item)
         for (fp, _at), entries in logins.items():
             if (fp, _at) in matched_keys:
@@ -2400,6 +2402,7 @@ def _extract_fluent_builder_pack(
                         "block_end_line": entry.get("block_end_line", entry["line"]),
                         "symbol_fqname": handler_fq,
                         "auth_symbols_json": entry["auth_symbols_json"],
+                        "auth_evidence": entry.get("auth_evidence"),
                         "auth_status": entry["auth_status"],
                         "auth_status_reason": entry["auth_status_reason"],
                         "confidence": entry["confidence"],

@@ -745,3 +745,36 @@ def test_query_impacted_files_handles_pre_auth_evidence_db(tmp_path: Path) -> No
         reindexed_paths={"lib/auth.ts"},
     )
     assert impacted == set()
+
+
+def test_hono_route_persists_auth_evidence_and_proof_through_index(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "package.json").write_text('{"name": "hono-app", "dependencies": {"hono": "4.0.0"}}\n')
+    (repo / "src" / "mw.ts").write_text(
+        "export async function authMw(c: any, next: any) {\n"
+        "  if (!c.get('user')) {\n"
+        "    return c.json({ error: 'unauthorized' }, 401);\n"
+        "  }\n"
+        "  await next();\n"
+        "}\n"
+    )
+    (repo / "src" / "app.ts").write_text(
+        "import { Hono } from 'hono';\n"
+        "import { authMw } from './mw';\n"
+        "const app = new Hono();\n"
+        "app.use('/api/*', authMw);\n"
+        "app.get('/api/secret', (c) => c.json({ ok: true }));\n"
+        "export default app;\n"
+    )
+
+    cache_dir = tmp_path / "cache"
+    run_index(repo, cache_dir=cache_dir, tier2_only=True)
+    db_path = next(cache_dir.rglob("*.db"))
+    with IndexStore(db_path, read_only=True) as store:
+        eps = [
+            ep for ep in store.get_entrypoint_records() if ep["route_or_trigger"] == "/api/secret"
+        ]
+        assert len(eps) == 1
+        assert json.loads(eps[0]["auth_evidence"]) == ["src/mw.ts:3"]
+        assert login_proof(eps[0], lang="typescript") == "rule:typescript.login src/mw.ts:3"

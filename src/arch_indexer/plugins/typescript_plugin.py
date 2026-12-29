@@ -6515,6 +6515,7 @@ class _HonoApps:
                     "auth_status": r.get("auth_status", AUTH_STATUS_NOT_DETERMINED),
                     "auth_status_reason": r.get("auth_status_reason"),
                     "auth_symbols_json": r.get("auth_symbols_json", "[]"),
+                    "auth_evidence": r.get("auth_evidence"),
                     "_stubs": r.get("_stubs", []),
                     "method": r.get("method"),
                     "verified": bool(r.get("_hono_verified", False)),
