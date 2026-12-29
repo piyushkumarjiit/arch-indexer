@@ -365,3 +365,35 @@ def test_bare_decorator_no_link_when_uncertain_or_builtin_or_external(tmp_path: 
         if e["file_path"] in disallowed_files and e["callee_fqname"] in project_symbols
     ]
     assert bad == []
+
+
+def test_bare_decorator_sibling_class_method_does_not_shadow(tmp_path: Path) -> None:
+    """A method inside a sibling nested class does not shadow the outer imported decorator."""
+    repo, cache_paths = _index_repo(
+        tmp_path,
+        {
+            "app/__init__.py": "",
+            "app/auth.py": "def admins_only(fn):\n    return fn\n",
+            "app/views.py": (
+                "from app.auth import admins_only\n\n"
+                "def make_handler():\n"
+                "    class Other:\n"
+                "        def admins_only(self):\n"
+                "            return None\n\n"
+                "    class Handler:\n"
+                "        @admins_only\n"
+                "        def handle(self):\n"
+                "            return 1\n"
+                "    return Handler\n"
+            ),
+        },
+    )
+    edges = _call_edges(cache_paths)
+    assert any(
+        e["caller_fqname"] == "app.views.make_handler"
+        and e["callee_fqname"] == "app.auth.admins_only"
+        and e["file_path"] == "app/views.py"
+        and e["line"] == 9
+        and e["edge_kind"] == "call"
+        for e in edges
+    )

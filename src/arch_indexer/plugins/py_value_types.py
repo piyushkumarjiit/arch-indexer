@@ -268,10 +268,14 @@ def _build_scope_info(scope_node: Node) -> dict[str, Any]:
     assigned_counts: dict[str, int] = {}
     params = _param_names(scope_node) if scope_node.type == "function_definition" else set()
 
-    stack: list[Node] = [scope_node]
+    stack: list[tuple[Node, bool]] = [(scope_node, False)]
     while stack:
-        node = stack.pop()
-        if node is not scope_node and node.type in ("function_definition", "class_definition"):
+        node, in_nested = stack.pop()
+        is_nested_def = node is not scope_node and node.type in (
+            "function_definition",
+            "class_definition",
+        )
+        if is_nested_def and not in_nested:
             name_node = node.child_by_field_name("name")
             if name_node is not None:
                 nm = _strip_ws(_text(name_node))
@@ -306,7 +310,8 @@ def _build_scope_info(scope_node: Node) -> dict[str, Any]:
             else:
                 assigned_counts[name] = assigned_counts.get(name, 0) + 1
 
-        stack.extend(node.named_children)
+        child_nested = in_nested or is_nested_def
+        stack.extend((c, child_nested) for c in node.named_children)
 
     return {
         "narrowed": narrowed,
