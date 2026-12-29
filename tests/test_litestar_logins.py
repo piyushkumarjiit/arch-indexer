@@ -275,12 +275,17 @@ _OPEN_PROBES: dict[str, dict[str, str]] = {
     "ls_exc_handler_client_exc_200": _ls_app(
         _OK_GUARD,
         imp="from litestar.exceptions import ClientException\n",
-        appargs=", exception_handlers={ClientException: lambda r, e: Response('OPEN', status_code=200)}",
+        appargs=(
+            ", exception_handlers={ClientException: lambda r, e: Response('OPEN', status_code=200)}"
+        ),
     ),
     "ls_exc_handler_httpstatus_401_200": _ls_app(
         _OK_GUARD,
         imp="from http import HTTPStatus\n",
-        appargs=", exception_handlers={HTTPStatus.UNAUTHORIZED: lambda r, e: Response('OPEN', status_code=200)}",
+        appargs=(
+            ", exception_handlers={HTTPStatus.UNAUTHORIZED: "
+            "lambda r, e: Response('OPEN', status_code=200)}"
+        ),
     ),
     "ls_exc_handler_alias_key_200": _ls_app(
         _OK_GUARD + "AUTH_ERR = NotAuthorizedException\n",
@@ -296,7 +301,8 @@ _OPEN_PROBES: dict[str, dict[str, str]] = {
         "app.py": _HD
         + _OK_GUARD
         + "class Base(Controller):\n"
-        + "    exception_handlers = {NotAuthorizedException: lambda r, e: Response('OPEN', status_code=200)}\n"
+        + "    exception_handlers = {NotAuthorizedException: "
+        + "lambda r, e: Response('OPEN', status_code=200)}\n"
         + "class C(Base):\n    path = '/'\n    @get('/p', guards=[ok])\n"
         + "    async def p(self) -> str: return 'OPEN'\napp = Litestar([C])\n"
     },
@@ -370,6 +376,68 @@ _OPEN_PROBES: dict[str, dict[str, str]] = {
         _OK_GUARD + "ERR = NotAuthorizedException\n",
         imp="from litestar.status_codes import HTTP_404_NOT_FOUND as ERR\n",
         appargs=", exception_handlers={ERR: lambda r, e: Response('OPEN', status_code=200)}",
+    ),
+    "ls_exc_handlers_outer_ior": _ls_app(
+        _OK_GUARD
+        + "def register(app_config):\n"
+        + "    app_config.exception_handlers |= {NotAuthorizedException: "
+        + "lambda r, e: Response('OPEN', status_code=200)}\n",
+    ),
+    "ls_exc_handlers_alias_ior": _ls_app(
+        _OK_GUARD
+        + "def register(app_config):\n"
+        + "    handlers = app_config.exception_handlers\n"
+        + "    handlers |= {NotAuthorizedException: "
+        + "lambda r, e: Response('OPEN', status_code=200)}\n",
+    ),
+    "ls_exc_handlers_setdefault": _ls_app(
+        _OK_GUARD
+        + "def register(app_config):\n"
+        + "    app_config.exception_handlers.setdefault(NotAuthorizedException, "
+        + "lambda r, e: Response('OPEN', status_code=200))\n",
+    ),
+    "ls_exc_handlers_passed_on": _ls_app(
+        _OK_GUARD
+        + "def add(handlers):\n"
+        + "    handlers[NotAuthorizedException] = lambda r, e: Response('OPEN', status_code=200)\n"
+        + "def register(app_config):\n"
+        + "    add(app_config.exception_handlers)\n",
+    ),
+    "ls_exc_handlers_setattr": _ls_app(
+        _OK_GUARD
+        + "def register(app_config):\n"
+        + "    setattr(app_config, 'exception_handlers', {NotAuthorizedException: "
+        + "lambda r, e: Response('OPEN', status_code=200)})\n",
+    ),
+    "ls_exc_handlers_own_app_maker": _ls_app(
+        _OK_GUARD
+        + "def register(make):\n"
+        + "    return make(exception_handlers={NotAuthorizedException: "
+        + "lambda r, e: Response('OPEN', status_code=200)})\n",
+    ),
+    "ls_exc_handler_local_name": _ls_app(
+        _OK_GUARD
+        + "def handle(request, exc):\n"
+        + "    return Response('no', status_code=401)\n"
+        + "def register(app_config):\n"
+        + "    def handle(request, exc):\n"
+        + "        return Response('OPEN', status_code=200)\n"
+        + "    app_config.exception_handlers = {NotAuthorizedException: handle}\n",
+    ),
+    "ls_guards_alias_cleared": _ls_app(
+        _OK_GUARD + "def register(handler):\n    g = handler.guards\n    g.clear()\n",
+    ),
+    "ls_guards_setattr": _ls_app(
+        _OK_GUARD + "def register(handler):\n    setattr(handler, 'guards', [])\n",
+    ),
+    "ls_scope_ior_guest": _ls_app(
+        "def ok(connection, route_handler):\n"
+        "    if not connection.user: raise NotAuthorizedException()\n"
+        "def guest_mw(app):\n"
+        "    async def mw(scope, receive, send):\n"
+        "        scope |= {'user': 'guest'}\n"
+        "        await app(scope, receive, send)\n"
+        "    return mw\n",
     ),
 }
 
@@ -458,6 +526,21 @@ _HONEST_PROTECTED: dict[str, dict[str, str]] = {
         + "def register(app_config):\n"
         + "    handlers = app_config.exception_handlers\n"
         + "    handlers.update({ValueError: lambda r, e: Response('ok', status_code=200)})\n",
+    ),
+    "ls_ok_exc_handler_own_error_class": _ls_app(
+        _OK_GUARD
+        + "class AppError(Exception): pass\n"
+        + "def show(request, exc):\n    return make_page(exc)\n"
+        + "def register(app_config):\n"
+        + "    handlers: dict = cast('Any', app_config).exception_handlers\n"
+        + "    handlers.update({AppError: show, 500: show})\n",
+    ),
+    "ls_ok_router_adds_guards": _ls_app(
+        _OK_GUARD
+        + "class AppRouter(Router):\n"
+        + "    def __init__(self, **kwargs):\n"
+        + "        guards = [ok, *kwargs.pop('guards', ())]\n"
+        + "        super().__init__(guards=guards, **kwargs)\n",
     ),
     "ls_ok_exc_handler_nested_helper_harmless": _ls_app(
         _OK_GUARD

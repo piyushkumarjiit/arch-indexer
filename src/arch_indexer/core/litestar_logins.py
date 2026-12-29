@@ -42,7 +42,8 @@ _ERRORS |= {"HTTPException": False, "ClientException": False, "NotFoundException
 # Code that may give a caller without a login a user of its own.
 _SCOPE_WRITE = re.compile(
     r"scope\.(?:update|setdefault)\("
-    r"|scope\[[^\]\n]+\]\s*=(?!=)"
+    r"|scope\[[^\]\n]+\]\s*(?:\|\s*)?=(?!=)"
+    r"|scope\s*\|="
     r"|\{[^}]*\*\*scope\b"
 )
 _AUTH_RES_ALIAS = re.compile(r"\bAuthenticationResult\s+as\s+([A-Za-z_]\w*)")
@@ -123,8 +124,7 @@ _UNRELATED_BUILTIN_EXCS = {
     "ZeroDivisionError",
 }
 _HTTP_4XX_5XX = re.compile(r"^HTTP_[45]\d\d_")
-_GUARD_MUT_METHODS = {"clear", "pop", "remove"}
-_EXC_CALLS = {"Litestar", "Router", "AppConfig"}
+_NESTED = {"function_definition", "class_definition", "lambda"}
 
 
 def _parse(src: bytes) -> Node:
@@ -189,15 +189,27 @@ def _attr_obj(attr: Node) -> str | None:
     return _txt(obj) if obj is not None and obj.type == "identifier" else None
 
 
-def _guards_target_obj(node: Node | None) -> tuple[bool, str | None]:
-    """If ``node`` is ``<x>.guards`` or ``<x>.guards[...]``, return ``(True, x_ident_or_None)``."""
-    if node is None:
-        return False, None
-    if node.type == "subscript":
-        node = _f(node, "value")
-    if node is not None and node.type == "attribute" and _txt(_f(node, "attribute")) == "guards":
-        return True, _attr_obj(node)
-    return False, None
+def _mentions(root: Node, name: str):
+    """Yield every place code names ``name``: a variable, an attribute, a keyword or a string."""
+    for n in _walk(root):
+        if n.type == "identifier" and _txt(n) == name:
+            holder = n.parent
+            is_attr = (
+                holder is not None and holder.type == "attribute" and _f(holder, "attribute") == n
+            )
+            yield holder if is_attr else n
+        elif n.type == "string" and _txt(n).strip("rbuRBU").strip("\"'") == name:
+            yield n
+
+
+def _class_of(node: Node) -> str:
+    """Name of the class whose body runs ``node``, or an empty string."""
+    up = node.parent
+    while up is not None and up.type not in {"function_definition", "lambda"}:
+        if up.type == "class_definition":
+            return _txt(_f(up, "name"))
+        up = up.parent
+    return ""
 
 
 class LitestarLogins:
@@ -263,38 +275,47 @@ class LitestarLogins:
         """Whether the project turns ``opt={"auth": ...}`` policies on."""
         return any("SecurityPlugin(" in t and "litestar_security" in t for t in self.texts)
 
+    def _owner(self, node: Node) -> str:
+        """The class a mention of a setting belongs to, or an empty string for any class."""
+        if node.type == "attribute":
+            obj = _attr_obj(node)
+            return obj if obj is not None and obj in self.controller_names else ""
+        return _class_of(node) if node.type == "identifier" else ""
+
+    def _with_subclasses(self, names: set[str]) -> frozenset[str]:
+        queue = list(names)
+        while queue:
+            for sub in self.controller_subclasses.get(queue.pop(), ()):
+                if sub not in names:
+                    names.add(sub)
+                    queue.append(sub)
+        return frozenset(names)
+
     @cached_property
     def guard_mutations(self) -> tuple[bool, frozenset[str]]:
-        """Return ``(all_cancelled, cancelled_controller_names)`` for ``.guards`` mutations."""
-        all_cancelled = False
-        cancelled: set[str] = set()
-        ctrls = self.controller_names
+        """Return ``(all_cancelled, cancelled_controller_names)`` for ``guards``.
+
+        Only ``guards=[...]`` and a plain ``guards = ...`` keep a guard list as written. Code that
+        reaches the list in any other way may empty it.
+        """
+        owners: set[str] = set()
         for _, raw in self.non_test_modules:
-            if b".guards" not in raw:
+            if b"guards" not in raw:
                 continue
-            for n in _walk(_parse(raw)):
-                hit, obj = False, None
-                if n.type in {"assignment", "augmented_assignment"}:
-                    hit, obj = _guards_target_obj(_f(n, "left"))
-                elif n.type == "delete_statement":
-                    for c in _kids(n):
-                        hit, obj = _guards_target_obj(c)
-                        if hit:
-                            break
-                elif n.type == "call":
-                    fn = _f(n, "function")
-                    if (
-                        fn is not None
-                        and fn.type == "attribute"
-                        and _txt(_f(fn, "attribute")) in _GUARD_MUT_METHODS
-                    ):
-                        hit, obj = _guards_target_obj(_f(fn, "object"))
-                if hit:
-                    if obj is not None and obj in ctrls:
-                        cancelled.add(obj)
-                    else:
-                        all_cancelled = True
-        return all_cancelled, frozenset(cancelled)
+            for n in _mentions(_parse(raw), "guards"):
+                holder = n.parent
+                if n.type == "identifier" and (
+                    not _class_of(n)
+                    or (holder is not None and holder.type in {"keyword_argument", "assignment"})
+                ):
+                    continue
+                call = holder.parent if holder is not None else None
+                if n.type == "string" and (
+                    call is None or _txt(_f(call, "function")) not in {"setattr", "delattr"}
+                ):
+                    continue
+                owners.add(self._owner(n))
+        return "" in owners, self._with_subclasses(owners - {""})
 
     @cached_property
     def controller_subclasses(self) -> dict[str, set[str]]:
@@ -316,168 +337,68 @@ class LitestarLogins:
                         subclasses.setdefault(base, set()).add(cls_name)
         return subclasses
 
-    def _record_cancel(self, obj: str | None, cancelled: set[str]) -> bool:
-        if obj is not None and obj in self.controller_names:
-            cancelled.add(obj)
-            return False
-        return True
-
     @cached_property
     def exc_cancellations(self) -> tuple[bool, frozenset[str]]:
-        """Return ``(all_cancelled, cancelled_controller_names)`` for ``exception_handlers``."""
-        all_cancelled = False
-        cancelled: set[str] = set()
+        """Return ``(all_cancelled, cancelled_controller_names)`` for ``exception_handlers``.
+
+        Every mention must be a form this class can read and prove harmless; any other one may
+        answer a refused caller with a success.
+        """
+        owners: set[str] = set()
         for mod, raw in self.non_test_modules:
             if b"exception_handlers" not in raw:
                 continue
-            root = _parse(raw)
-            handler_vars = self._collect_exc_handler_vars(root)
-            for n in _walk(root):
-                if n.type == "call":
-                    fn = _f(n, "function")
-                    tail = re.sub(r"\s+", "", _txt(fn)).rsplit(".", 1)[-1]
-                    if tail in _EXC_CALLS:
-                        for arg in _kids(_f(n, "arguments")):
-                            if (
-                                arg.type == "keyword_argument"
-                                and _txt(_f(arg, "name")) == "exception_handlers"
-                                and not self._exc_dict_harmless(mod, _f(arg, "value"))
-                            ):
-                                all_cancelled = True
-                    elif fn and fn.type == "attribute" and _txt(_f(fn, "attribute")) == "update":
-                        recv = _f(fn, "object")
-                        is_eh_attr = (
-                            recv is not None
-                            and recv.type == "attribute"
-                            and _txt(_f(recv, "attribute")) == "exception_handlers"
-                        )
-                        is_eh_var = (
-                            recv is not None
-                            and recv.type == "identifier"
-                            and _txt(recv) in handler_vars
-                        )
-                        if is_eh_attr or is_eh_var:
-                            args = [a for a in _kids(_f(n, "arguments")) if a.type != "comment"]
-                            if len(args) != 1 or not self._exc_dict_harmless(mod, args[0]):
-                                obj = _attr_obj(recv) if is_eh_attr else None
-                                all_cancelled |= self._record_cancel(obj, cancelled)
-                elif n.type == "class_definition":
-                    cls_name = _txt(_f(n, "name"))
-                    body = _f(n, "body")
-                    if body is None:
-                        continue
-                    for node in _walk_shallow(
-                        body, {"function_definition", "class_definition", "lambda"}
-                    ):
-                        if node.type == "assignment":
-                            left = _f(node, "left")
-                            if left is not None and _txt(left) == "exception_handlers":
-                                if not self._exc_dict_harmless(mod, _f(node, "right")):
-                                    cancelled.add(cls_name)
-                            elif left is not None and left.type == "subscript":
-                                val = _f(left, "value")
-                                if (
-                                    val is not None
-                                    and val.type == "identifier"
-                                    and _txt(val) == "exception_handlers"
-                                    and self._exc_key_matters(mod, _f(left, "subscript"))
-                                    and not self._handler_harmless(mod, _f(node, "right"))
-                                ):
-                                    cancelled.add(cls_name)
-                        elif node.type == "augmented_assignment":
-                            left = _f(node, "left")
-                            if (
-                                left is not None
-                                and left.type == "identifier"
-                                and _txt(left) == "exception_handlers"
-                            ):
-                                cancelled.add(cls_name)
-                        elif node.type == "call":
-                            fn = _f(node, "function")
-                            if (
-                                fn is not None
-                                and fn.type == "attribute"
-                                and _txt(_f(fn, "attribute")) == "update"
-                            ):
-                                recv = _f(fn, "object")
-                                if (
-                                    recv is not None
-                                    and recv.type == "identifier"
-                                    and _txt(recv) == "exception_handlers"
-                                ):
-                                    args = [
-                                        a
-                                        for a in _kids(_f(node, "arguments"))
-                                        if a.type != "comment"
-                                    ]
-                                    if len(args) != 1 or not self._exc_dict_harmless(mod, args[0]):
-                                        cancelled.add(cls_name)
-                elif n.type == "assignment":
-                    left = _f(n, "left")
-                    if (
-                        left is not None
-                        and left.type == "attribute"
-                        and _txt(_f(left, "attribute")) == "exception_handlers"
-                        and not self._inside_class_body(n)
-                        and not self._exc_dict_harmless(mod, _f(n, "right"))
-                    ):
-                        all_cancelled |= self._record_cancel(_attr_obj(left), cancelled)
-                    elif left is not None and left.type == "subscript":
-                        val = _f(left, "value")
-                        is_eh_attr = (
-                            val is not None
-                            and val.type == "attribute"
-                            and _txt(_f(val, "attribute")) == "exception_handlers"
-                        )
-                        is_eh_var = (
-                            val is not None
-                            and val.type == "identifier"
-                            and _txt(val) in handler_vars
-                        )
-                        if (
-                            (is_eh_attr or is_eh_var)
-                            and self._exc_key_matters(mod, _f(left, "subscript"))
-                            and not self._handler_harmless(mod, _f(n, "right"))
-                        ):
-                            obj = _attr_obj(val) if is_eh_attr else None
-                            all_cancelled |= self._record_cancel(obj, cancelled)
-        subclasses = self.controller_subclasses
-        queue = list(cancelled)
-        while queue:
-            cur = queue.pop()
-            for sub in subclasses.get(cur, ()):
-                if sub not in cancelled:
-                    cancelled.add(sub)
-                    queue.append(sub)
-        return all_cancelled, frozenset(cancelled)
+            for n in _mentions(_parse(raw), "exception_handlers"):
+                if not self._exc_mention_harmless(mod, n):
+                    owners.add(self._owner(n))
+        return "" in owners, self._with_subclasses(owners - {""})
 
-    @staticmethod
-    def _inside_class_body(node: Node) -> bool:
-        p = node.parent
-        return (
-            p is not None
-            and p.type == "expression_statement"
-            and p.parent is not None
-            and p.parent.type == "block"
-            and p.parent.parent is not None
-            and p.parent.parent.type == "class_definition"
+    def _exc_mention_harmless(self, mod: str, n: Node, seen: frozenset[str] = frozenset()) -> bool:
+        holder = n.parent
+        if holder is None or n.type == "string":
+            return False
+        if holder.type == "keyword_argument" and _f(holder, "name") == n:
+            call = holder.parent.parent if holder.parent is not None else None
+            if call is not None and call.parent is not None and call.parent.type == "decorator":
+                return True  # one route only: ``route`` reads it
+            return self._exc_dict_harmless(mod, _f(holder, "value"))
+        if holder.type == "assignment" and _f(holder, "left") == n:
+            value = _f(holder, "right")
+            return value is None or value.type == "none" or self._exc_dict_harmless(mod, value)
+        if holder.type == "assignment":  # a second name: every use of it must be harmless too
+            alias = _f(holder, "left")
+            if alias is None or alias.type != "identifier" or _txt(alias) in seen:
+                return False
+            root = n
+            while root.parent is not None:
+                root = root.parent
+            seen |= {_txt(alias)}
+            uses = [u for u in _mentions(root, _txt(alias)) if u != alias]
+            return all(self._exc_mention_harmless(mod, u, seen) for u in uses)
+        if holder.type == "subscript" and _f(holder, "value") == n:
+            put = holder.parent
+            return (
+                put is not None
+                and put.type == "assignment"
+                and _f(put, "left") == holder
+                and (
+                    not self._exc_key_matters(mod, _f(holder, "subscript"))
+                    or self._handler_harmless(mod, _f(put, "right"))
+                )
+            )
+        if holder.type == "attribute" and _txt(_f(holder, "attribute")) == "update":
+            call = holder.parent
+            if call is None or call.type != "call" or _f(call, "function") != holder:
+                return False
+            args = [a for a in _kids(_f(call, "arguments")) if a.type != "comment"]
+            return len(args) == 1 and self._exc_dict_harmless(mod, args[0])
+        return False
+
+    def _local(self, module: str, node: Node, name: str) -> bool:
+        """Whether a function or class around ``node`` gives ``name`` its own meaning."""
+        return node.parent is not None and self.project.bound_locally(
+            module, node, name.split(".", 1)[0]
         )
-
-    @staticmethod
-    def _collect_exc_handler_vars(root: Node) -> set[str]:
-        out: set[str] = set()
-        for n in _walk(root):
-            if n.type == "assignment":
-                left, right = _f(n, "left"), _f(n, "right")
-                if (
-                    left is not None
-                    and left.type == "identifier"
-                    and right is not None
-                    and right.type == "attribute"
-                    and _txt(_f(right, "attribute")) == "exception_handlers"
-                ):
-                    out.add(_txt(left))
-        return out
 
     def _exc_key_matters(self, module: str, key: Node | None) -> bool:
         key = _unwrap_parens(key)
@@ -492,15 +413,20 @@ class LitestarLogins:
             tail = txt.rsplit(".", 1)[-1]
             if tail in _MATTER_EXC_NAMES or tail in _MATTER_EXC_CODES:
                 return True
-            if self.project.replaced(module, txt):
+            if self.project.replaced(module, txt) or self._local(module, key, txt):
                 return True
             target = self.project.resolve(module, txt)
             if target and target[0] == "external":
                 ext_tail = target[1].rsplit(".", 1)[-1]
                 return ext_tail in _MATTER_EXC_NAMES or ext_tail in _MATTER_EXC_CODES
-            if target is None and txt.removeprefix("builtins.") in _UNRELATED_BUILTIN_EXCS:
-                return False
-            return True
+            if target and target[0] == "internal":
+                # Litestar looks a handler up by the class of the error and its parents, so a class
+                # of this project never answers for one of Litestar's own errors.
+                facts = self.project.facts(target[1])
+                found = facts and _find_py_decl(_parse(facts.source_bytes), target[2] or "")
+                return not (found and found.type == "class_definition")
+            builtin = target is None and txt.removeprefix("builtins.") in _UNRELATED_BUILTIN_EXCS
+            return not builtin
         return True
 
     def _exc_dict_harmless(self, module: str, val: Node | None) -> bool:
@@ -524,6 +450,8 @@ class LitestarLogins:
             return False
         if val.type in {"identifier", "attribute"}:
             name = re.sub(r"\s+", "", _txt(val))
+            if self._local(module, val, name):
+                return False
             if self.library(module, name).startswith("litestar."):
                 return True
             if self.project.replaced(module, name):
@@ -550,7 +478,7 @@ class LitestarLogins:
     def _exc_mutated(root: Node, exc_param: str | None) -> bool:
         if not exc_param:
             return False
-        skip = {"function_definition", "class_definition", "lambda"}
+        skip = _NESTED
         for n in _walk_shallow(root, skip):
             if n.type in {"assignment", "augmented_assignment", "named_expression"}:
                 left = _f(n, "left") if n.type != "named_expression" else _f(n, "name")
@@ -581,7 +509,7 @@ class LitestarLogins:
         if self._exc_mutated(body, exc_param):
             exc_param = None
         has_exit = False
-        for n in _walk_shallow(body, {"function_definition", "class_definition", "lambda"}):
+        for n in _walk_shallow(body, _NESTED):
             if n.type == "try_statement":
                 return False
             if n.type == "return_statement":
@@ -710,48 +638,27 @@ class LitestarLogins:
                 body = _f(n, "body")
                 if body is None:
                     return False
-                sets: list[Node | None] = []
-                for node in _walk_shallow(body, {"function_definition", "class_definition", "lambda"}):
-                    if node.type == "assignment":
-                        left = _f(node, "left")
-                        is_direct = (
-                            node.parent is not None
-                            and node.parent.type == "expression_statement"
-                            and node.parent.parent == body
-                        )
-                        if is_direct and left is not None and _txt(left) == "guards":
-                            sets.append(_f(node, "right"))
-                        elif self._is_guards_ref(left):
-                            return False
-                    elif node.type == "augmented_assignment":
-                        if self._is_guards_ref(_f(node, "left")):
-                            return False
-                    elif node.type == "delete_statement":
-                        if any(self._is_guards_ref(c) for c in _kids(node)):
-                            return False
-                    elif node.type == "call":
-                        fn = _f(node, "function")
-                        if (
-                            fn is not None
-                            and fn.type == "attribute"
-                            and _txt(_f(fn, "attribute")) in _GUARD_MUT_METHODS
-                            and self._is_guards_ref(_f(fn, "object"))
-                        ):
-                            return False
+                sets = [
+                    _f(kid.children[0], "right")
+                    for kid in _kids(body)
+                    if kid.type == "expression_statement"
+                    and kid.children[0].type == "assignment"
+                    and _txt(_f(kid.children[0], "left")) == "guards"
+                ]
+                named = [
+                    m
+                    for m in _walk_shallow(body, _NESTED)
+                    if m.type == "identifier"
+                    and _txt(m) == "guards"
+                    and m.parent is not None
+                    and m.parent.type not in {"keyword_argument", "attribute"}
+                ]
                 return (
-                    len(sets) == 1
+                    len(sets) == len(named) == 1
                     and sets[0] is not None
                     and self.any_refuses(module, sets[0], sets[0])
                 )
         return False
-
-    @staticmethod
-    def _is_guards_ref(node: Node | None) -> bool:
-        if node is None:
-            return False
-        if node.type == "subscript":
-            node = _f(node, "value")
-        return node is not None and node.type == "identifier" and _txt(node) == "guards"
 
     def any_refuses(self, module: str, guards: Node, scope_node: Node | None = None) -> bool:
         if guards.type not in {"list", "tuple"}:
