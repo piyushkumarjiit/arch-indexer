@@ -987,3 +987,123 @@ def test_new_data_store_and_external_call_repo_level(tmp_path: Path) -> None:
     assert any(f["details"]["boundary_id"] == "ext:stripe" for f in new_ext)
     assert all(f["severity"] == "low" and f["in_diff"] is True for f in new_ds + new_ext)
     assert report["summary"]["passed"] is True
+
+
+def test_ambiguous_pairing_emits_unproven_for_not_determined_head() -> None:
+    from arch_indexer.checks.pr_check import _compare_route_auth
+
+    base_routes = [
+        {
+            "file_path": "app_a/routes.py",
+            "method": "GET",
+            "route_or_trigger": "/items",
+            "symbol_fqname": "app_a.routes.get_items",
+            "name": "get_items",
+            "line": 10,
+            "auth_status": "protected",
+        },
+        {
+            "file_path": "app_b/routes.py",
+            "method": "GET",
+            "route_or_trigger": "/items",
+            "symbol_fqname": "app_b.routes.get_items",
+            "name": "get_items",
+            "line": 10,
+            "auth_status": "protected",
+        },
+    ]
+    head_routes = [
+        {
+            "file_path": "app_c/views.py",
+            "method": "GET",
+            "route_or_trigger": "/items",
+            "symbol_fqname": "app_c.views.list_items",
+            "name": "list_items",
+            "line": 5,
+            "auth_status": "not_determined",
+        },
+    ]
+    findings = _compare_route_auth(
+        base_routes,
+        head_routes,
+        base_allow_anon=set(),
+        head_allow_anon=set(),
+        rename_map={},
+        changed_files={"app_c/views.py"},
+        changed_lines={"app_c/views.py": {5}},
+        changed_symbols={"app_c.views.list_items"},
+    )
+    assert [f["category"] for f in findings] == ["ROUTE_AUTH_UNPROVEN"]
+    assert findings[0]["details"]["head_status"] == "not_determined"
+
+
+def test_ambiguous_tier1_does_not_block_tier2_pairing() -> None:
+    from arch_indexer.checks.pr_check import _compare_route_auth
+
+    base_routes = [
+        {
+            "file_path": "app_a/routes.py",
+            "method": "GET",
+            "route_or_trigger": "/items",
+            "symbol_fqname": "app_a.routes.list_a",
+            "name": "list_a",
+            "line": 10,
+            "auth_status": "protected",
+        },
+        {
+            "file_path": "app_b/routes.py",
+            "method": "GET",
+            "route_or_trigger": "/items",
+            "symbol_fqname": "app_b.routes.list_b",
+            "name": "list_b",
+            "line": 10,
+            "auth_status": "protected",
+        },
+    ]
+    head_routes = [
+        {
+            "file_path": "app_a/routes.py",
+            "method": "GET",
+            "route_or_trigger": "/v2/items",
+            "symbol_fqname": "app_a.routes.list_a",
+            "name": "list_a",
+            "line": 10,
+            "auth_status": "public",
+        },
+        {
+            "file_path": "app_c/routes.py",
+            "method": "GET",
+            "route_or_trigger": "/items",
+            "symbol_fqname": "app_c.routes.list_c",
+            "name": "list_c",
+            "line": 10,
+            "auth_status": "protected",
+        },
+    ]
+    findings = _compare_route_auth(
+        base_routes,
+        head_routes,
+        base_allow_anon=set(),
+        head_allow_anon=set(),
+        rename_map={},
+        changed_files={"app_a/routes.py", "app_c/routes.py"},
+        changed_lines={"app_a/routes.py": {10}, "app_c/routes.py": {10}},
+        changed_symbols={"app_a.routes.list_a", "app_c.routes.list_c"},
+    )
+    assert [f["category"] for f in findings] == ["ROUTE_LOST_AUTH"]
+    assert findings[0]["file"] == "app_a/routes.py"
+    assert findings[0]["details"]["route"] == "/v2/items"
+
+    # Also verify no false NEW_OPEN_ROUTE when app_a was already public in base.
+    base_routes_public = [{**base_routes[0], "auth_status": "public"}, base_routes[1]]
+    findings_public = _compare_route_auth(
+        base_routes_public,
+        head_routes,
+        base_allow_anon=set(),
+        head_allow_anon=set(),
+        rename_map={},
+        changed_files={"app_a/routes.py", "app_c/routes.py"},
+        changed_lines={"app_a/routes.py": {10}, "app_c/routes.py": {10}},
+        changed_symbols={"app_a.routes.list_a", "app_c.routes.list_c"},
+    )
+    assert findings_public == []

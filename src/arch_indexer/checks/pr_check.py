@@ -632,6 +632,8 @@ def _compare_route_auth(
         if not r.is_partial:
             h_by_addr.setdefault((r.method, r.route), []).append(idx)
 
+    ambiguous_buckets: list[tuple[list[int], list[int]]] = []
+
     for addr, b_idxs in b_by_addr.items():
         h_idxs = h_by_addr.get(addr)
         if not h_idxs:
@@ -677,6 +679,31 @@ def _compare_route_auth(
         rem_b = [bi for bi in b_idxs if bi not in matched_b]
         rem_h = [hi for hi in h_idxs if hi not in matched_h]
         if rem_b and rem_h:
+            ambiguous_buckets.append((rem_b, rem_h))
+
+    # Tier 2: fallback (file, handler, method) for unmatched routes (including partial).
+    rem_b_all = [i for i in range(len(b_routes)) if i not in matched_b]
+    rem_h_all = [i for i in range(len(h_routes)) if i not in matched_h]
+    _pair_unique_by_key(
+        rem_b_all,
+        rem_h_all,
+        b_routes,
+        h_routes,
+        lambda r: (r.file, r.handler, r.method) if r.file and r.handler else None,
+        matched_b,
+        matched_h,
+        pairs,
+    )
+
+    for bucket_b, bucket_h in ambiguous_buckets:
+        rem_b = [bi for bi in bucket_b if bi not in matched_b]
+        rem_h = [hi for hi in bucket_h if hi not in matched_h]
+        if len(rem_b) == 1 and len(rem_h) == 1:
+            bi, hi = rem_b[0], rem_h[0]
+            matched_b.add(bi)
+            matched_h.add(hi)
+            pairs.append((bi, hi))
+        elif rem_b and rem_h:
             for bi in rem_b:
                 matched_b.add(bi)
             for hi in rem_h:
@@ -684,7 +711,11 @@ def _compare_route_auth(
             if any(b_routes[bi].status == AUTH_STATUS_PROTECTED for bi in rem_b):
                 for hi in rem_h:
                     hr = h_routes[hi]
-                    if hr.status in (AUTH_STATUS_PUBLIC, AUTH_STATUS_OPTIONAL):
+                    if hr.status in (
+                        AUTH_STATUS_PUBLIC,
+                        AUTH_STATUS_OPTIONAL,
+                        AUTH_STATUS_NOT_DETERMINED,
+                    ):
                         skey = f"{hr.file}|{hr.method}|{hr.route}|{hr.handler}"
                         findings.append(
                             _make_finding(
@@ -705,22 +736,6 @@ def _compare_route_auth(
                                 in_diff=True,
                             )
                         )
-
-    # Tier 2: fallback (file, handler, method) for unmatched routes (including partial).
-    rem_b_all = [i for i in range(len(b_routes)) if i not in matched_b]
-    rem_h_all = [
-        i for i in range(len(h_routes)) if i not in matched_h and i not in handled_ambiguous_h
-    ]
-    _pair_unique_by_key(
-        rem_b_all,
-        rem_h_all,
-        b_routes,
-        h_routes,
-        lambda r: (r.file, r.handler, r.method) if r.file and r.handler else None,
-        matched_b,
-        matched_h,
-        pairs,
-    )
 
     for bi, hi in pairs:
         br, hr = b_routes[bi], h_routes[hi]
