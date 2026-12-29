@@ -72,7 +72,11 @@ from arch_indexer.plugins.base import (
     module_with_parents,
     relations_from_inherits_facts,
 )
-from arch_indexer.plugins.py_value_types import PyValueTypes, py_api_signature_hash
+from arch_indexer.plugins.py_value_types import (
+    PyValueTypes,
+    _collect_import_bindings,
+    py_api_signature_hash,
+)
 
 
 def _get_node_text(node: Node, source_bytes: bytes) -> str:
@@ -5289,6 +5293,7 @@ class PythonPlugin(LanguagePlugin):
         enclosing_func_by_id = tree_index.enclosing_func_by_id
         columns = LineColumns(source_bytes)
         imported_pkgs = collect_imported_packages(root, "python", source_bytes)
+        mod_import_counts = _collect_import_bindings(root)
         file_imports: dict[str, str] = {}  # local_alias -> target_fqname
         bound_names: set[str] = set()
         argparse_modules: set[str] = set()  # local names bound to the argparse module
@@ -5706,7 +5711,11 @@ class PythonPlugin(LanguagePlugin):
                         "ref_role": RefRole.IMPORT.value,
                     }
                 )
-                file_imports[local_name] = resolved_target
+                if mod_import_counts.get(local_name, 0) <= 1:
+                    if local_name in file_imports and file_imports[local_name] != resolved_target:
+                        file_imports.pop(local_name, None)
+                    else:
+                        file_imports[local_name] = resolved_target
             else:
                 unresolved_refs.append(
                     {
@@ -5984,16 +5993,15 @@ class PythonPlugin(LanguagePlugin):
                                             }
                                         )
 
-            elif (
-                node.type == "named_expression"
-                and value_types is not None
-                and var_scope is not None
-            ):
+            elif node.type == "named_expression" and var_scope is not None:
                 nm_node = node.child_by_field_name("name")
                 val_node = node.child_by_field_name("value")
                 if nm_node is not None and val_node is not None:
                     nm_text = _get_node_text(nm_node, source_bytes).strip()
-                    if not value_types.is_changed(rel_path, root, nm_text, node.start_byte):
+                    cls_fq: str | None = None
+                    if value_types is not None and not value_types.is_changed(
+                        rel_path, root, nm_text, node.start_byte
+                    ):
                         cls_fq = value_types.resolve_call_return(
                             val_node,
                             lookup_scopes,
@@ -6001,8 +6009,7 @@ class PythonPlugin(LanguagePlugin):
                             var_scope,
                             resolve_call_target_fn=resolve_call_target,
                         )
-                        if cls_fq is not None:
-                            var_scope.bind(nm_text, cls_fq, node.end_byte)
+                    var_scope.bind(nm_text, cls_fq, node.end_byte)
 
             # 2. Calls
             elif node.type == "call":

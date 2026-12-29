@@ -334,11 +334,12 @@ def test_review_8_python_cases_p02_to_p11(tmp_path: Path) -> None:
     assert res.success is True
     calls = _calls_for(res, "app/cases.py")
     assert "app.mod_a.A.run" not in calls
+    assert "app.mod_b.B.run" not in calls
     assert "sub.dep.run" in calls
     assert "h.dep.run" in calls
     assert "A().run" in calls
     assert "mod_h.dep.run" in calls
-    assert "x.run" in calls
+    assert calls.count("x.run") == 2
 
 
 def test_fastapi_login_safety_routes_stay_public(tmp_path: Path) -> None:
@@ -510,3 +511,43 @@ def test_py_api_signature_hash_surface_categories() -> None:
     ]
     for edited in surface_edits:
         assert plugin.api_signature_hash("app/m.py", edited.encode()) != h_base
+
+
+def test_walrus_rebind_and_pattern_target_reassignment(tmp_path: Path) -> None:
+    files = {
+        "app/__init__.py": "",
+        "app/mod_a.py": _COMMON_TYPES,
+        "app/cases.py": (
+            "from app.mod_a import A\n"
+            "\n"
+            "class Holder:\n"
+            "    dep: A\n"
+            "\n"
+            "def unknown_fn():\n"
+            "    return None\n"
+            "\n"
+            "def check_walrus_param(w: A) -> None:\n"
+            "    if w := unknown_fn():\n"
+            "        w.run()\n"
+            "\n"
+            "def check_walrus_local() -> None:\n"
+            "    w = A()\n"
+            "    if w := unknown_fn():\n"
+            "        w.run()\n"
+            "\n"
+            "def check_with_and_splat(h: Holder, s: Holder, ctx, items) -> None:\n"
+            "    for _ in items:\n"
+            "        h.dep.run()\n"
+            "        s.dep.run()\n"
+            "    with ctx() as h:\n"
+            "        pass\n"
+            "    _, *s = items\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "app/cases.py")
+    assert "app.mod_a.A.run" not in calls
+    assert calls.count("w.run") == 2
+    assert "h.dep.run" in calls
+    assert "s.dep.run" in calls

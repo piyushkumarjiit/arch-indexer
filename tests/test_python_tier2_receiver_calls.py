@@ -224,8 +224,8 @@ def exercise() -> None:
     assert "models.make_alpha.ping" not in refs
     assert "models.Alpha.nonexistent" not in refs
 
-    # Exactly 2 Alpha.ping calls (line 26 and line 33) and 1 Beta.ping (line 30);
-    # line 36 after `x = unknown_fn()` must stay unresolved ("x.ping").
+    # Exactly 3 Alpha.ping calls (including y = make_alpha(); y.ping() via declared
+    # return type) and 1 Beta.ping; `x.ping()` after `x = unknown_fn()` stays unresolved.
     with IndexStore(paths.index_db) as store:
         alpha_lines = [
             r[0]
@@ -241,7 +241,7 @@ def exercise() -> None:
                 ("x.ping",),
             ).fetchall()
         ]
-    assert len(alpha_lines) == 2
+    assert len(alpha_lines) == 3
     assert len(unresolved_ping_lines) == 1
 
 

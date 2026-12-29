@@ -199,7 +199,14 @@ def _record_target_names(node: Node | None, counts: dict[str, int]) -> None:
         if nm:
             counts[nm] = counts.get(nm, 0) + 1
         return
-    if node.type in ("tuple_pattern", "list_pattern", "pattern_list"):
+    if node.type in (
+        "tuple_pattern",
+        "list_pattern",
+        "pattern_list",
+        "as_pattern_target",
+        "list_splat_pattern",
+        "dictionary_splat_pattern",
+    ):
         for child in node.named_children:
             _record_target_names(child, counts)
 
