@@ -462,7 +462,11 @@ def test_inherited_this_return_preserves_receiver(tmp_path: Path) -> None:
     files = {
         "src/chain.ts": (
             "export class Base {\n"
+            "  readonly self = this;\n"
+            "  readonly fluent = this.inferredChain();\n"
             "  chain(): this { return this; }\n"
+            "  inferredChain() { return this; }\n"
+            "  aliasedChain() { const self = this; return self; }\n"
             "  run(): void {}\n"
             "}\n"
             "export class Sub extends Base {\n"
@@ -470,6 +474,10 @@ def test_inherited_this_return_preserves_receiver(tmp_path: Path) -> None:
             "}\n"
             "export function useSub(s: Sub): void {\n"
             "  s.chain().run();\n"
+            "  new Sub().inferredChain().run();\n"
+            "  s.aliasedChain().run();\n"
+            "  new Sub().self.run();\n"
+            "  s.fluent.run();\n"
             "}\n"
         ),
     }
@@ -477,8 +485,38 @@ def test_inherited_this_return_preserves_receiver(tmp_path: Path) -> None:
     assert res.success is True
     calls = _calls_for(res, "src/chain.ts")
     assert "src.chain.Base.chain" in calls
-    assert "src.chain.Sub.run" in calls
+    assert "src.chain.Base.inferredChain" in calls
+    assert "src.chain.Base.aliasedChain" in calls
+    assert calls.count("src.chain.Sub.run") == 5
     assert "src.chain.Base.run" not in calls
+
+
+def test_inherited_static_field_keeps_the_declaring_class(tmp_path: Path) -> None:
+    files = {
+        "src/stat.ts": (
+            "export class Base {\n"
+            "  static readonly inst = this;\n"
+            "  static readonly made = this.fluent();\n"
+            "  static fluent() { return this; }\n"
+            "  static make(): void {}\n"
+            "}\n"
+            "export class Sub extends Base {\n"
+            "  static make(): void {}\n"
+            "}\n"
+            "export function useField(): void {\n"
+            "  Sub.inst.make();\n"
+            "  Sub.made.make();\n"
+            "}\n"
+            "export function useCall(): void {\n"
+            "  Sub.fluent().make();\n"
+            "}\n"
+        ),
+    }
+    res = _index_ts_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "src/stat.ts")
+    assert calls.count("src.stat.Base.make") == 2
+    assert calls.count("src.stat.Sub.make") == 1
 
 
 def test_multiple_bases_order_and_agreement(tmp_path: Path) -> None:
@@ -584,3 +622,273 @@ def test_api_hash_invalidates_on_export_let_reassignment(tmp_path: Path) -> None
         ]
     assert "src.types.A.run" not in updated_calls
     assert "src.provider.shared.run" in updated_calls
+
+
+def test_pr2_context_types_positive(tmp_path: Path) -> None:
+    files = {
+        "src/types.ts": _COMMON_CLASSES + "export class Other { other(): void {} }\n",
+        "src/ctx.ts": (
+            "import { A, B } from './types';\n"
+            "function withTx(cb: (tx: A) => void): void {}\n"
+            "class Runner {\n"
+            "  withB(cb: (tx: B) => void): void {}\n"
+            "}\n"
+            "function makeA() { return new A(); }\n"
+            "const makeArrow = () => new A();\n"
+            "function makeCall() { return makeA(); }\n"
+            "function makeNullable(flag: boolean) {\n"
+            "  if (flag) return null;\n"
+            "  return new A();\n"
+            "}\n"
+            "async function makeAsync() { return new A(); }\n"
+            "class ReadonlyHolder {\n"
+            "  readonly dep = new A();\n"
+            "  go(): void { this.dep.run(); }\n"
+            "}\n"
+            "interface SinglePick extends Pick<A, 'run' | 'other'> {}\n"
+            "export async function runAll(\n"
+            "  runner: Runner,\n"
+            "  ro: Readonly<A>,\n"
+            "  pa: Partial<A>,\n"
+            "  rq: Required<A>,\n"
+            "  nn: NonNullable<A | null>,\n"
+            "  pk: Pick<A, 'run'>,\n"
+            "  sp: SinglePick,\n"
+            "  flag: boolean,\n"
+            "): Promise<void> {\n"
+            "  withTx((tx) => tx.run());\n"
+            "  withTx(tx => tx.run());\n"
+            "  runner.withB((tx) => tx.run());\n"
+            "  makeA().run();\n"
+            "  makeArrow().run();\n"
+            "  makeCall().run();\n"
+            "  makeNullable(flag).run();\n"
+            "  (await makeAsync()).run();\n"
+            "  ro.run();\n"
+            "  pa.run();\n"
+            "  rq.run();\n"
+            "  nn.run();\n"
+            "  pk.run();\n"
+            "  sp.run();\n"
+            "  const condNull = flag ? new A() : null;\n"
+            "  condNull.run();\n"
+            "  const condUndef = flag ? undefined : makeA();\n"
+            "  condUndef.run();\n"
+            "}\n"
+        ),
+    }
+    res = _index_ts_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "src/ctx.ts")
+    assert calls.count("src.types.A.run") == 16
+    assert calls.count("src.types.B.run") == 1
+
+
+def test_pr2_lookalikes_and_review_cases_stay_unresolved(tmp_path: Path) -> None:
+    files = {
+        "src/types.ts": _COMMON_CLASSES,
+        "src/file1.ts": (
+            "import { A } from './types';\nexport function withTx(cb: (tx: A) => void): void {}\n"
+        ),
+        "src/file2.ts": (
+            "import { B } from './types';\nexport function withTx(cb: (tx: B) => void): void {}\n"
+        ),
+        "src/review_pr2.ts": (
+            "import { A, B } from './types';\n"
+            "import { withTx } from './file2';\n"
+            "import { extWithTx } from 'external-pkg';\n"
+            "interface OmitSub extends Omit<A, 'run'>, B {}\n"
+            "interface PickSubOther extends Pick<A, 'other'>, B {}\n"
+            "interface PickSubMulti extends Pick<A, 'run'>, B {}\n"
+            "class MutField {\n"
+            "  dep = new A();\n"
+            "  swap(): void { this.dep = new B() as any; }\n"
+            "  go(): void { this.dep.run(); }\n"
+            "}\n"
+            "function diffReturns(flag: boolean) {\n"
+            "  if (flag) return new A();\n"
+            "  return new B();\n"
+            "}\n"
+            "function bareReturn(flag: boolean) {\n"
+            "  if (flag) return;\n"
+            "  return new A();\n"
+            "}\n"
+            "function recursiveFn(n: number) {\n"
+            "  if (n > 0) return recursiveFn(n - 1);\n"
+            "  return new A();\n"
+            "}\n"
+            "function retReassigned(flag: boolean) {\n"
+            "  let v = new A();\n"
+            "  if (flag) v = new B();\n"
+            "  return v;\n"
+            "}\n"
+            "async function asyncNoAwait() { return new A(); }\n"
+            "export function check(\n"
+            "  c12: OmitSub,\n"
+            "  c13a: PickSubOther,\n"
+            "  c13b: PickSubMulti,\n"
+            "  pkOther: Pick<A, 'other'>,\n"
+            "  omitVal: Omit<A, 'other'>,\n"
+            "  aOrNull: A | null,\n"
+            "  aVal: A,\n"
+            "): void {\n"
+            "  c12.run();\n"
+            "  c13a.run();\n"
+            "  c13b.run();\n"
+            "  pkOther.run();\n"
+            "  omitVal.run();\n"
+            "  (aOrNull ?? aVal).run();\n"
+            "  (aOrNull || aVal).run();\n"
+            "  diffReturns(true).run();\n"
+            "  bareReturn(true).run();\n"
+            "  recursiveFn(1).run();\n"
+            "  retReassigned(true).run();\n"
+            "  asyncNoAwait().run();\n"
+            "  extWithTx((tx) => tx.run());\n"
+            "  withTx((tx) => tx.run());\n"
+            "}\n"
+        ),
+    }
+    res = _index_ts_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "src/review_pr2.ts")
+    assert "src.types.A.run" not in calls
+    # Only withTx((tx) => tx.run()) imported from ./file2 resolves to B.run.
+    assert calls.count("src.types.B.run") == 1
+
+
+def test_api_hash_invalidates_on_inferred_return_statement_change(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "types.ts").write_text(_COMMON_CLASSES, encoding="utf-8")
+    (repo / "src" / "provider.ts").write_text(
+        "import { A, B } from './types';\n"
+        "export function make() {\n"
+        "  return new A();\n"
+        "}\n"
+        "export const makeArrow = () => new A();\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "consumer.ts").write_text(
+        "import { make, makeArrow } from './provider';\n"
+        "export function runIt(): void {\n"
+        "  make().run();\n"
+        "  makeArrow().run();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cache_dir = tmp_path / "cache"
+    run_index(repo, offline=True, tier2_only=True, cache_dir=cache_dir)
+    db_path = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir).index_db
+    with IndexStore(db_path, read_only=True) as store:
+        initial_calls = [
+            r["symbol_fqname"]
+            for r in store.query_dicts(
+                'SELECT symbol_fqname FROM "references" WHERE file_path = ?',
+                ("src/consumer.ts",),
+            )
+        ]
+    assert initial_calls.count("src.types.A.run") == 2
+
+    (repo / "src" / "provider.ts").write_text(
+        "import { A, B } from './types';\n"
+        "export function make() {\n"
+        "  return new B();\n"
+        "}\n"
+        "export const makeArrow = () => new B();\n",
+        encoding="utf-8",
+    )
+    run_index(repo, offline=True, tier2_only=True, cache_dir=cache_dir)
+    with IndexStore(db_path, read_only=True) as store:
+        incr_calls = [
+            r["symbol_fqname"]
+            for r in store.query_dicts(
+                'SELECT symbol_fqname FROM "references" WHERE file_path = ?',
+                ("src/consumer.ts",),
+            )
+        ]
+
+    full_cache = tmp_path / "full_cache"
+    run_index(repo, offline=True, tier2_only=True, force_full=True, cache_dir=full_cache)
+    full_db = RepoCachePaths.from_repo(repo, cache_dir_override=full_cache).index_db
+    with IndexStore(full_db, read_only=True) as store:
+        full_calls = [
+            r["symbol_fqname"]
+            for r in store.query_dicts(
+                'SELECT symbol_fqname FROM "references" WHERE file_path = ?',
+                ("src/consumer.ts",),
+            )
+        ]
+
+    assert incr_calls.count("src.types.B.run") == 2
+    assert "src.types.A.run" not in incr_calls
+    assert incr_calls == full_calls
+
+
+def test_api_hash_invalidates_on_inferred_body_local_change(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "types.ts").write_text(_COMMON_CLASSES, encoding="utf-8")
+    (repo / "src" / "provider.ts").write_text(
+        "import { A, B } from './types';\n"
+        "export function make() {\n"
+        "  const x = new A();\n"
+        "  return x;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "consumer.ts").write_text(
+        "import { make } from './provider';\nexport function runIt(): void {\n  make().run();\n}\n",
+        encoding="utf-8",
+    )
+    cache_dir = tmp_path / "cache"
+    run_index(repo, offline=True, tier2_only=True, cache_dir=cache_dir)
+    db_path = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir).index_db
+
+    (repo / "src" / "provider.ts").write_text(
+        "import { A, B } from './types';\n"
+        "export function make() {\n"
+        "  const x = new B();\n"
+        "  return x;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    run_index(repo, offline=True, tier2_only=True, cache_dir=cache_dir)
+    with IndexStore(db_path, read_only=True) as store:
+        incr_calls = [
+            r["symbol_fqname"]
+            for r in store.query_dicts(
+                'SELECT symbol_fqname FROM "references" WHERE file_path = ?',
+                ("src/consumer.ts",),
+            )
+        ]
+
+    full_cache = tmp_path / "full_cache"
+    run_index(repo, offline=True, tier2_only=True, force_full=True, cache_dir=full_cache)
+    full_db = RepoCachePaths.from_repo(repo, cache_dir_override=full_cache).index_db
+    with IndexStore(full_db, read_only=True) as store:
+        full_calls = [
+            r["symbol_fqname"]
+            for r in store.query_dicts(
+                'SELECT symbol_fqname FROM "references" WHERE file_path = ?',
+                ("src/consumer.ts",),
+            )
+        ]
+
+    assert "src.types.B.run" in incr_calls
+    assert "src.types.A.run" not in incr_calls
+    assert incr_calls == full_calls
+
+
+def test_api_hash_stable_for_unannotated_void_body_edit() -> None:
+    import tree_sitter_typescript as tsts
+    from tree_sitter import Language, Parser
+
+    from arch_indexer.plugins.ts_value_types import ts_api_signature_hash
+
+    parser = Parser(Language(tsts.language_typescript()))
+    src1 = b"export function main() {\n  const x = 1;\n  return;\n}\n"
+    src2 = b"export function main() {\n  const x = 2;\n  return;\n}\n"
+    h1 = ts_api_signature_hash(parser.parse(src1).root_node)
+    h2 = ts_api_signature_hash(parser.parse(src2).root_node)
+    assert h1 == h2
