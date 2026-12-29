@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -149,7 +150,7 @@ def _bfs_single_direction(
     return depths, edges_out
 
 
-def _bfs_call_edges(
+def _bfs_call_edges_with_truncated(
     conn: sqlite3.Connection,
     seeds: Sequence[str],
     direction: str,
@@ -158,10 +159,10 @@ def _bfs_call_edges(
     limit: int,
     *,
     include_external: bool = True,
-) -> tuple[dict[str, int], list[dict[str, Any]]]:
+) -> tuple[dict[str, int], list[dict[str, Any]], bool]:
     base_depths = {seed: 0 for seed in sorted(set(seeds))}
     if not base_depths or not _has_table(conn, "call_edges"):
-        return base_depths, []
+        return base_depths, [], False
     dirs = ("forward", "backward") if direction == "both" else (direction,)
     depths: dict[str, int] = {}
     edges_out: list[dict[str, Any]] = []
@@ -192,7 +193,29 @@ def _bfs_call_edges(
             e["line"],
         )
     )
-    return depths, edges_out[:limit]
+    return depths, edges_out[:limit], len(edges_out) > limit
+
+
+def _bfs_call_edges(
+    conn: sqlite3.Connection,
+    seeds: Sequence[str],
+    direction: str,
+    max_depth: int,
+    include_tests: bool,
+    limit: int,
+    *,
+    include_external: bool = True,
+) -> tuple[dict[str, int], list[dict[str, Any]]]:
+    depths, edges, _ = _bfs_call_edges_with_truncated(
+        conn,
+        seeds,
+        direction,
+        max_depth,
+        include_tests,
+        limit,
+        include_external=include_external,
+    )
+    return depths, edges
 
 
 @dataclass(slots=True)
@@ -356,8 +379,12 @@ def _run_blast_radius_query(
     list[dict[str, Any]],
     list[str],
     list[dict[str, Any]],
+    list[dict[str, Any]],
+    bool,
 ]:
-    depths, _ = _bfs_call_edges(conn, seeds, "backward", max_depth, include_tests, max_nodes)
+    depths, edges, edges_truncated = _bfs_call_edges_with_truncated(
+        conn, seeds, "backward", max_depth, include_tests, max_nodes
+    )
     fqs = sorted(depths)
     sym_files: dict[str, str] = {}
     if fqs:
@@ -408,7 +435,7 @@ def _run_blast_radius_query(
         }
         for fq in sorted(depths, key=lambda n: (depths[n], n))
     ]
-    return depths, impacted_symbols, eps, mods, bounds
+    return depths, impacted_symbols, eps, mods, bounds, edges, edges_truncated
 
 
 def compute_blast_radius(
@@ -435,7 +462,7 @@ def compute_blast_radius(
         else (seed_file_set if not capped_seeds else set())
     )
 
-    depths, impacted_symbols, eps, mods, bounds = _run_blast_radius_query(
+    depths, impacted_symbols, eps, mods, bounds, _, _ = _run_blast_radius_query(
         conn,
         graph,
         capped_seeds,
@@ -495,7 +522,7 @@ def compute_single_target_blast_radius(
         seeds = list(res.fqnames)
         seed_files = {d["file_path"] for d in res.definitions if d.get("file_path")}
 
-    _, impacted_symbols, eps, mods, bounds = _run_blast_radius_query(
+    _, impacted_symbols, eps, mods, bounds, edges, edges_truncated = _run_blast_radius_query(
         conn,
         graph,
         seeds,
@@ -516,20 +543,56 @@ def compute_single_target_blast_radius(
         "impacted_modules": mods,
         "impacted_boundaries": bounds,
     }
-    _annotate_blast_radius_proofs(conn, result)
+    _annotate_blast_radius_proofs(conn, result, edges=edges, edges_truncated=edges_truncated)
     return result
 
 
-def _annotate_blast_radius_proofs(conn: sqlite3.Connection, result: dict[str, Any]) -> None:
+def _annotate_blast_radius_proofs(
+    conn: sqlite3.Connection,
+    result: dict[str, Any],
+    *,
+    edges: Sequence[Mapping[str, Any]] = (),
+    edges_truncated: bool = False,
+) -> None:
     impacted_symbols = result["impacted_symbols"]
     eps = result["impacted_entrypoints"]
     bounds = result["impacted_boundaries"]
     file_paths = [
         *(s.get("file_path") or "" for s in impacted_symbols),
         *(ep.get("file_path") or "" for ep in eps),
+        *(e.get("file_path") or "" for e in edges),
     ]
     tiers = fetch_file_tiers(conn, file_paths)
-    known = fetch_known_symbols(conn, (s.get("fqname") or "" for s in impacted_symbols))
+    known = fetch_known_symbols(
+        conn,
+        [
+            *(s.get("fqname") or "" for s in impacted_symbols),
+            *(e.get("callee") or "" for e in edges),
+        ],
+    )
+
+    compiler_parents: dict[str, list[str]] = {}
+    first_edge_proof: dict[str, str] = {}
+    for e in edges:
+        caller = str(e.get("caller") or "")
+        callee = str(e.get("callee") or "")
+        tier, lang = tiers.get(e.get("file_path") or "", ("", ""))
+        ek = str(e.get("edge_kind") or "call")
+        ep_label = edge_proof(ek, tier, callee in known, lang)
+        if caller and caller not in first_edge_proof:
+            first_edge_proof[caller] = ep_label
+        if ep_label.startswith("compiler:") and callee and caller:
+            compiler_parents.setdefault(callee, []).append(caller)
+
+    seed_set = {str(s) for s in result.get("seeds") or () if s}
+    compiler_reached: set[str] = set(seed_set)
+    queue = deque(sorted(seed_set))
+    while queue:
+        cur = queue.popleft()
+        for caller in compiler_parents.get(cur, ()):
+            if caller not in compiler_reached:
+                compiler_reached.add(caller)
+                queue.append(caller)
 
     ep_rule_ids: dict[str, str | None] = {}
     ep_ids = [str(ep["id"]) for ep in eps if ep.get("id") is not None]
@@ -548,10 +611,20 @@ def _annotate_blast_radius_proofs(conn: sqlite3.Connection, result: dict[str, An
     rows: list[dict[str, Any]] = []
     proofs: list[str] = []
     for sym in impacted_symbols:
-        tier, lang = tiers.get(sym.get("file_path") or "", ("", ""))
-        sym_kind = known.get(sym.get("fqname") or "", "")
+        fq = str(sym.get("fqname") or "")
         rows.append(sym)
-        proofs.append(def_proof(tier, sym_kind, lang))
+        if fq in compiler_reached:
+            tier, lang = tiers.get(sym.get("file_path") or "", ("", ""))
+            sym_kind = known.get(fq, "")
+            proofs.append(def_proof(tier, sym_kind, lang))
+        elif fq in first_edge_proof:
+            proofs.append(first_edge_proof[fq])
+        elif edges_truncated:
+            proofs.append(label("unknown", "path_not_shown"))
+        else:
+            tier, lang = tiers.get(sym.get("file_path") or "", ("", ""))
+            sym_kind = known.get(fq, "")
+            proofs.append(def_proof(tier, sym_kind, lang))
     for ep in eps:
         _, lang = tiers.get(ep.get("file_path") or "", ("", ""))
         rid = ep_rule_ids.get(str(ep.get("id") or ""))

@@ -588,3 +588,141 @@ def test_blast_radius_does_not_mutate_cached_graph_index_bounds(tmp_path: Path) 
         assert "proof" not in handlers.get_graph_index().bounds["ds:pg"]
     finally:
         handlers.close()
+
+
+def _run_blast_radius_with_edges(
+    tmp_path: Path,
+    sym_names: list[str],
+    edges: list[tuple[str, str, str, int, str]],
+    *,
+    seed: str = "app.seed",
+    max_nodes: int = 1000,
+) -> dict:
+    db_path = tmp_path / "index.db"
+    files = [
+        {
+            "path": "src/a.py",
+            "language": "python",
+            "sha256": "1",
+            "line_count": 50,
+            "module": "mod:a",
+            "tier": "scip",
+            "ecosystem": "pypi",
+        }
+    ]
+    symbols = [
+        {
+            "fqname": fq,
+            "name": fq.rsplit(".", 1)[-1],
+            "kind": "function",
+            "file_path": "src/a.py",
+            "start_line": i + 1,
+            "end_line": i + 1,
+            "body_sha256": f"s{i}",
+        }
+        for i, fq in enumerate(sym_names)
+    ]
+    with IndexStore(db_path) as store:
+        store.insert_unit_data(files=files, symbols=symbols)
+        store.conn.executemany(
+            "INSERT INTO call_edges (caller_fqname, callee_fqname, file_path, line, edge_kind) "
+            "VALUES (?, ?, ?, ?, ?)",
+            edges,
+        )
+        store.conn.commit()
+        return compute_single_target_blast_radius(
+            store.conn,
+            {"nodes": [], "edges": [], "files": []},
+            seed,
+            max_nodes=max_nodes,
+        )
+
+
+def _sym_proof_map(res: dict) -> dict[str, str]:
+    top = res["proof_tier"]
+    return {s["fqname"]: s.get("proof", top) for s in res["impacted_symbols"]}
+
+
+def test_blast_radius_direct_compiler_call(tmp_path: Path) -> None:
+    res = _run_blast_radius_with_edges(
+        tmp_path,
+        ["app.seed", "app.direct"],
+        [("app.direct", "app.seed", "src/a.py", 10, "call")],
+    )
+    assert res["proof_tier"] == "compiler:scip"
+    assert _sym_proof_map(res) == {
+        "app.seed": "compiler:scip",
+        "app.direct": "compiler:scip",
+    }
+
+
+def test_blast_radius_dispatch_registers_boots_edges_only(tmp_path: Path) -> None:
+    res = _run_blast_radius_with_edges(
+        tmp_path,
+        ["app.seed", "app.disp", "app.reg", "app.boot"],
+        [
+            ("app.disp", "app.seed", "src/a.py", 10, "dispatch"),
+            ("app.reg", "app.seed", "src/a.py", 11, "registers"),
+            ("app.boot", "app.seed", "src/a.py", 12, "boots"),
+        ],
+    )
+    assert _sym_proof_map(res) == {
+        "app.seed": "compiler:scip",
+        "app.disp": "rule:python.dispatch",
+        "app.reg": "rule:python.registers",
+        "app.boot": "rule:python.boots",
+    }
+
+
+def test_blast_radius_compiler_edge_followed_by_dispatch_edge(tmp_path: Path) -> None:
+    res = _run_blast_radius_with_edges(
+        tmp_path,
+        ["app.seed", "app.direct", "app.hop_disp"],
+        [
+            ("app.direct", "app.seed", "src/a.py", 10, "call"),
+            ("app.hop_disp", "app.direct", "src/a.py", 20, "dispatch"),
+        ],
+    )
+    assert res["proof_tier"] == "compiler:scip"
+    assert _sym_proof_map(res) == {
+        "app.seed": "compiler:scip",
+        "app.direct": "compiler:scip",
+        "app.hop_disp": "rule:python.dispatch",
+    }
+
+
+def test_blast_radius_reached_both_ways_compiler_wins(tmp_path: Path) -> None:
+    res = _run_blast_radius_with_edges(
+        tmp_path,
+        ["app.seed", "app.direct", "app.both"],
+        [
+            ("app.direct", "app.seed", "src/a.py", 5, "call"),
+            ("app.both", "app.seed", "src/a.py", 10, "dispatch"),
+            ("app.both", "app.direct", "src/a.py", 11, "call"),
+        ],
+    )
+    assert res["proof_tier"] == "compiler:scip"
+    assert _sym_proof_map(res) == {
+        "app.seed": "compiler:scip",
+        "app.direct": "compiler:scip",
+        "app.both": "compiler:scip",
+    }
+
+
+def test_blast_radius_edge_cutoff_uses_unknown_path_not_shown(tmp_path: Path) -> None:
+    res = _run_blast_radius_with_edges(
+        tmp_path,
+        ["app.seed", "app.a", "app.b"],
+        [
+            ("app.a", "app.seed", "src/a.py", 10, "call"),
+            ("app.a", "app.seed", "src/a.py", 11, "call"),
+            ("app.a", "app.seed", "src/a.py", 12, "call"),
+            ("app.b", "app.seed", "src/a.py", 13, "call"),
+        ],
+        max_nodes=3,
+    )
+    assert _sym_proof_map(res) == {
+        "app.seed": "compiler:scip",
+        "app.a": "compiler:scip",
+        "app.b": "unknown:path_not_shown",
+    }
