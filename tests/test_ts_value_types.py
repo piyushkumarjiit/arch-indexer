@@ -392,3 +392,109 @@ def test_old_db_without_api_hash_opens_and_migrates(tmp_path: Path) -> None:
     with IndexStore(db_path) as rw_store:
         cols_after = {r[1] for r in rw_store.conn.execute('PRAGMA table_info("files")').fetchall()}
         assert "api_hash" in cols_after
+
+
+def test_reassignment_scope_for_export_var_switch_and_param(tmp_path: Path) -> None:
+    files = {
+        "src/types.ts": _COMMON_CLASSES,
+        "src/reassigned.ts": (
+            "import { A, Child } from './types';\n"
+            "function getA(): A { return new A(); }\n"
+            "export let expLet: A = getA();\n"
+            "expLet = new Child();\n"
+            "export function useExpLet() { expLet.run(); }\n"
+            "export let cleanExpLet: A = getA();\n"
+            "export function useCleanExpLet() { cleanExpLet.run(); }\n"
+            "export var expVar: A = getA();\n"
+            "expVar = new Child();\n"
+            "export function useExpVar() { expVar.run(); }\n"
+            "export function nestedVar(flag: boolean) {\n"
+            "  if (flag) { var v: A = new A(); }\n"
+            "  v = new Child();\n"
+            "  v!.run();\n"
+            "}\n"
+            "export function switchLet(k: number) {\n"
+            "  switch (k) {\n"
+            "    case 1:\n"
+            "      let s: A = new A();\n"
+            "      s.run();\n"
+            "      break;\n"
+            "    case 2:\n"
+            "      s = new Child();\n"
+            "      break;\n"
+            "  }\n"
+            "}\n"
+            "export function reassignedParam(p: A) {\n"
+            "  p = new Child();\n"
+            "  p.run();\n"
+            "}\n"
+        ),
+    }
+    res = _index_ts_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "src/reassigned.ts")
+    assert calls.count("src.types.A.run") == 1
+    assert "src.types.Child.run" not in calls
+    assert "expLet.run" in calls
+    assert "expVar.run" in calls
+    assert "s.run" in calls
+    assert "p.run" in calls
+
+
+def test_inherited_this_return_preserves_receiver(tmp_path: Path) -> None:
+    files = {
+        "src/chain.ts": (
+            "export class Base {\n"
+            "  chain(): this { return this; }\n"
+            "  run(): void {}\n"
+            "}\n"
+            "export class Sub extends Base {\n"
+            "  run(): void {}\n"
+            "}\n"
+            "export function useSub(s: Sub): void {\n"
+            "  s.chain().run();\n"
+            "}\n"
+        ),
+    }
+    res = _index_ts_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "src/chain.ts")
+    assert "src.chain.Base.chain" in calls
+    assert "src.chain.Sub.run" in calls
+    assert "src.chain.Base.run" not in calls
+
+
+def test_multiple_bases_order_and_agreement(tmp_path: Path) -> None:
+    files = {
+        "src/ifaces.ts": (
+            "import { Ext } from 'external-pkg';\n"
+            "export interface Root { run(): void; }\n"
+            "export interface Left extends Root {}\n"
+            "export interface Right extends Root {}\n"
+            "export interface Diamond extends Left, Right {}\n"
+            "export interface A { run(): void; }\n"
+            "export interface B { run(): void; }\n"
+            "export interface WithExtAfter extends A, Ext {}\n"
+            "export interface WithExtBefore extends Ext, A {}\n"
+            "export interface Conflict extends A, B {}\n"
+            "export function useIfaces(\n"
+            "  d: Diamond,\n"
+            "  ea: WithExtAfter,\n"
+            "  eb: WithExtBefore,\n"
+            "  c: Conflict,\n"
+            "): void {\n"
+            "  d.run();\n"
+            "  ea.run();\n"
+            "  eb.run();\n"
+            "  c.run();\n"
+            "}\n"
+        ),
+    }
+    res = _index_ts_unit(tmp_path, files)
+    assert res.success is True
+    assert _calls_for(res, "src/ifaces.ts") == [
+        "src.ifaces.Root.run",
+        "ea.run",
+        "eb.run",
+        "c.run",
+    ]

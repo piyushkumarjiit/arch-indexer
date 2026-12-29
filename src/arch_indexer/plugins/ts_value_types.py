@@ -286,15 +286,20 @@ class TsValueTypes:
                 return None
             ty = first.child_by_field_name("type")
             return ("type", rel, ty) if ty is not None else None
-        for base_rel, base_decl in self._bases(rel, decl):
-            if base_rel is None or base_decl is None:
-                return None
+        bases = self._bases(rel, decl)
+        if any(base_rel is None or base_decl is None for base_rel, base_decl in bases):
+            return None
+        matches: list[tuple[Any, ...]] = []
+        for base_rel, base_decl in bases:
             got = self._member(
                 ("static" if static else "decl", base_rel, base_decl), name, depth + 1
             )
             if got is not None:
-                return got
-        return None
+                matches.append((*got[:4], val) if got[0] == "method" else got)
+        if not matches:
+            return None
+        first_match = matches[0]
+        return first_match if all(m == first_match for m in matches[1:]) else None
 
     def _bases(self, rel: str, decl: Node) -> list[tuple[str | None, Node | None]]:
         out: list[tuple[str | None, Node | None]] = []
@@ -446,9 +451,33 @@ class TsValueTypes:
             return self._expr(rel, val)
         return None
 
-    def _is_reassigned(self, rel: str, decl: Node, name: str) -> bool:
-        if decl.parent.type == "lexical_declaration" and decl.parent.children[0].type == "const":
-            return False
+    def _is_reassigned(
+        self, rel: str, decl: Node, name: str, scope: Node | None = None
+    ) -> bool:
+        if scope is None:
+            if decl.parent is None:
+                return True
+            if (
+                decl.parent.type == "lexical_declaration"
+                and decl.parent.children[0].type == "const"
+            ):
+                return False
+            scope = decl.parent.parent
+            if decl.parent.type == "variable_declaration":
+                while scope is not None and scope.type not in _FN_TYPES + (
+                    "program",
+                    "class_static_block",
+                ):
+                    scope = scope.parent
+            else:
+                while scope is not None and scope.type in (
+                    "export_statement",
+                    "switch_case",
+                    "switch_default",
+                ):
+                    scope = scope.parent
+            if scope is None:
+                return True
         if rel not in self._assigned:
             got: dict[str, list[int]] = {}
             self._assigned[rel] = got
@@ -464,7 +493,6 @@ class TsValueTypes:
                     _collect_pattern_names(n.child_by_field_name("left"), n, acc)
                     for nm in acc:
                         got.setdefault(nm, []).append(n.start_byte)
-        scope = decl.parent.parent
         return any(
             scope.start_byte <= byte_pos < scope.end_byte
             for byte_pos in self._assigned[rel].get(name, ())
@@ -488,6 +516,8 @@ class TsValueTypes:
                 if name not in acc:
                     continue
                 if pat.type != "identifier" or ty is None:
+                    return None
+                if self._is_reassigned(rel, p, name, scope):
                     return None
                 return ("type", rel, ty)
             return None
