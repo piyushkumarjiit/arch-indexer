@@ -224,6 +224,19 @@ _ATTACK_WIRING_CASES: list[tuple[str, dict[str, str], list[str]]] = [
         _gin_main('Guard := Noop\nmw := Guard()\nr.GET("/x", mw, h)'),
         ["/x"],
     ),
+    (
+        "p3_07_alias_shadowed_by_uninit_var",
+        _gin_main('mw := Guard()\n{\n\tvar mw gin.HandlerFunc\n\tr.GET("/x", mw, h)\n}\n_ = mw'),
+        ["/x"],
+    ),
+    (
+        "p3_08_alias_package_level_var",
+        _gin_main(
+            'mw = Guard()\nreset()\nr.GET("/x", mw, h)',
+            "var mw = Noop()\nfunc reset() { mw = Noop() }\n",
+        ),
+        ["/x"],
+    ),
     # PR 4: embedded router
     (
         "p4_01_embed_field_shadows_use",
@@ -325,9 +338,54 @@ def test_open_wiring_never_protected(
             [],
         ),
         (
+            "pos_p3_alias_library_guard",
+            _gin_main(
+                'mw := gin.BasicAuth(gin.Accounts{"a": "b"})\n'
+                'r.GET("/x", mw, h)\ng := r.Group("/api", mw)\ng.GET("/y", h)'
+            ),
+            ["/x", "/api/y"],
+            [],
+        ),
+        (
             "pos_p4_embed_gin_engine_use",
             _gin_main(
                 '_ = r\ns := NewServer()\ns.Use(Guard())\ns.GET("/x", h)',
+                _EMBED_SERVER,
+            ),
+            ["/x"],
+            [],
+        ),
+        (
+            "pos_p4_embed_gin_engine_composite_lit",
+            _gin_main(
+                '_ = r\ns := &Server{Engine: gin.New()}\ns.Use(Guard())\ns.GET("/x", h)',
+                _EMBED_SERVER,
+            ),
+            ["/x"],
+            [],
+        ),
+        (
+            "pos_p4_embed_gin_engine_method_recv",
+            _gin_main(
+                "_ = r",
+                _EMBED_SERVER + 'func (s *Server) Setup() {\n\ts.Use(Guard())\n\ts.GET("/x", h)\n}\n',
+            ),
+            ["/x"],
+            [],
+        ),
+        (
+            "pos_p4_embed_gin_engine_fn_param",
+            _gin_main(
+                "_ = r",
+                _EMBED_SERVER + 'func setup(s *Server) {\n\ts.Use(Guard())\n\ts.GET("/x", h)\n}\n',
+            ),
+            ["/x"],
+            [],
+        ),
+        (
+            "pos_p4_embed_gin_engine_var_decl",
+            _gin_main(
+                '_ = r\nvar s *Server\ns = NewServer()\ns.Use(Guard())\ns.GET("/x", h)',
                 _EMBED_SERVER,
             ),
             ["/x"],

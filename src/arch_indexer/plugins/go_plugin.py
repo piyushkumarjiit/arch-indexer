@@ -731,12 +731,16 @@ def _go_mw_alias(node: Node, src: bytes) -> Node:
         elif n.type == "var_spec" and any(
             x.type == "identifier" and x.text == name for x in n.named_children
         ):
-            if n.child_by_field_name("value") is not None:
-                sets.append((n, None))
+            sets.append((n, None))
     if len(sets) != 1:
         return node
     st, val = sets[0]
-    if val is None or val.type != "call_expression" or st.end_byte > node.start_byte:
+    if (
+        st.type != "short_var_declaration"
+        or val is None
+        or val.type != "call_expression"
+        or st.end_byte > node.start_byte
+    ):
         return node
     blk = st.parent
     if blk is not None and blk.type == "statement_list":
@@ -2694,9 +2698,9 @@ class GoPlugin(LanguagePlugin):
         ) -> GoGuard | None:
             proven_set: set[str] = set()
             if allow_proven:
-                proven_set.update(_proven_middleware_names(nodes, src, raw_imps))
-                for n in nodes:
-                    n = _go_mw_alias(n, src)
+                aliased = [_go_mw_alias(n, src) for n in nodes]
+                proven_set.update(_proven_middleware_names(aliased, src, raw_imps))
+                for n in aliased:
                     fn = n.child_by_field_name("function") if n.type == "call_expression" else n
                     if fn is None or fn.type not in ("identifier", "selector_expression"):
                         continue
@@ -3865,10 +3869,10 @@ class GoPlugin(LanguagePlugin):
             recv_struct: str | None = None,
         ) -> list[str]:
             """Middleware that surely refuses strangers: known libraries, and module's own."""
-            names = _proven_middleware_names(nodes, source_bytes, raw_imports_by_local)
+            aliased = [_go_mw_alias(n, source_bytes) for n in nodes]
+            names = _proven_middleware_names(aliased, source_bytes, raw_imports_by_local)
             lt = ltypes or {}
-            for n in nodes:
-                n = _go_mw_alias(n, source_bytes)
+            for n in aliased:
                 fn = n.child_by_field_name("function") if n.type == "call_expression" else n
                 if fn is None or fn.type not in ("identifier", "selector_expression"):
                     continue
@@ -4266,6 +4270,22 @@ class GoPlugin(LanguagePlugin):
                 raw_imports=raw_imports_by_local,
             )
 
+        def embedded_gin_fw(resolved_type: str) -> str | None:
+            if not resolved_type or any(
+                f"{resolved_type}.{m}" in known_fqnames
+                or (resolved_type, m) in (struct_fields or {})
+                for m in _EMBED_SHADOW_METHODS
+            ):
+                return None
+            return next(
+                (
+                    "gin"
+                    for b in (struct_embeds or {}).get(resolved_type, ())
+                    if router_info_from_type(re.sub(r"/v\d+\.", ".", b)) == "gin"
+                ),
+                None,
+            )
+
         def router_info_from_rhs(node: Node | None) -> str | None:
             if node is None or node.type != "call_expression":
                 return None
@@ -4311,7 +4331,7 @@ class GoPlugin(LanguagePlugin):
                 if not ttext:
                     continue
                 resolved_type = self._resolve_type_fqname(ttext, module_name, file_imports)
-                r_fw = router_info_from_type(ttext)
+                r_fw = router_info_from_type(ttext) or embedded_gin_fw(resolved_type)
                 is_pb_serve_event = ttext.endswith(".ServeEvent") and (
                     has_pocketbase
                     or "pocketbase/core" in raw_imports_by_local.get(ttext.split(".", 1)[0], "")
@@ -4538,21 +4558,9 @@ class GoPlugin(LanguagePlugin):
                                 local_types[lname] = resolved_ret
                                 # ".../chi/v5.Mux" names the same type as ".../chi.Mux".
                                 ret_type = re.sub(r"/v\d+\.", ".", resolved_ret)
-                                ret_fw = router_info_from_type(ret_type)
-                                if ret_fw is None and not any(
-                                    f"{resolved_ret}.{m}" in known_fqnames
-                                    or (resolved_ret, m) in struct_fields
-                                    for m in _EMBED_SHADOW_METHODS
-                                ):
-                                    ret_fw = next(
-                                        (
-                                            "gin"
-                                            for b in (struct_embeds or {}).get(resolved_ret, ())
-                                            if router_info_from_type(re.sub(r"/v\d+\.", ".", b))
-                                            == "gin"
-                                        ),
-                                        None,
-                                    )
+                                ret_fw = router_info_from_type(ret_type) or embedded_gin_fw(
+                                    resolved_ret
+                                )
                                 if lname not in routers and ret_fw is not None:
                                     routers[lname] = (
                                         ret_fw,
@@ -4562,16 +4570,25 @@ class GoPlugin(LanguagePlugin):
                             tnode = unwrapped.child_by_field_name("type")
                             ttext = _unwrap_type_name(tnode, source_bytes)
                             if ttext:
-                                local_types[lname] = self._resolve_type_fqname(
+                                resolved_lit = self._resolve_type_fqname(
                                     ttext, module_name, file_imports
                                 )
+                                local_types[lname] = resolved_lit
+                                lit_fw = router_info_from_type(ttext) or embedded_gin_fw(
+                                    resolved_lit
+                                )
+                                if lname not in routers and lit_fw is not None:
+                                    routers[lname] = (
+                                        lit_fw,
+                                        (rel_path, enclosing_fq or "", lnode.start_byte),
+                                    )
 
             elif node.type == "var_spec":
                 tnode = node.child_by_field_name("type")
                 ttext = _unwrap_type_name(tnode, source_bytes)
                 if ttext:
                     resolved = self._resolve_type_fqname(ttext, module_name, file_imports)
-                    r_fw = router_info_from_type(ttext)
+                    r_fw = router_info_from_type(ttext) or embedded_gin_fw(resolved)
                     for sub in node.named_children:
                         if sub.type == "identifier":
                             vname = _get_node_text(sub, source_bytes).strip()
