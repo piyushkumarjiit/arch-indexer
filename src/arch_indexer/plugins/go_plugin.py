@@ -5127,14 +5127,23 @@ class GoPlugin(LanguagePlugin):
                 if op_fn is not None:
                     op_fq, op_int = resolve_fn_node(op_fn, local_types, recv_struct_fq)
                     op_ret = (ret_types or {}).get(op_fq, "")
+                    op_embeds = (struct_embeds or {}).get(op_ret)
                     is_internal_zero_arg_factory = (
                         op_int
                         and op_fq in known_fqnames
                         and (
                             _is_root_router_type(op_ret)
-                            or any(
-                                _is_root_router_type(b)
-                                for b in (struct_embeds or {}).get(op_ret, ())
+                            or any(_is_root_router_type(b) for b in op_embeds or ())
+                            # The project's own router struct, holding no router inside
+                            # that could carry a prefix, is its own root.
+                            or (
+                                op_embeds is not None
+                                and not op_embeds
+                                and not any(
+                                    _is_router_type(ftype)
+                                    for (sfq, _), ftype in struct_fields.items()
+                                    if sfq == op_ret
+                                )
                             )
                         )
                     )

@@ -316,3 +316,34 @@ def test_internal_group_factory_and_embedded_group_wrapper_are_partial(tmp_path:
     assert by_route["/users"]["confidence"] == "partial"
     assert by_route["/items"]["confidence"] == "partial"
     assert by_route["/health"]["confidence"] == "exact"
+
+
+def test_own_zero_arg_factory_wrapping_a_router_field_is_partial(tmp_path: Path) -> None:
+    """A project factory whose struct holds a router field may carry a lost prefix: partial."""
+    eps = _index_go(
+        tmp_path,
+        "own_factory_router_field",
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "routes/routes.go": (
+                "package routes\n"
+                'import "github.com/gin-gonic/gin"\n'
+                "type Router struct{ g *gin.RouterGroup }\n"
+                "func NewRouter() *Router { return &Router{} }\n"
+                "func (r *Router) GET(p string, h any) {}\n"
+            ),
+            "main.go": (
+                "package main\n"
+                "import (\n"
+                '\t"example.com/app/routes"\n'
+                '\t"github.com/gin-gonic/gin"\n'
+                ")\n"
+                "func ok(c *gin.Context) {}\n"
+                "func main() {\n"
+                '\troutes.NewRouter().GET("/ok", ok)\n'
+                "}\n"
+            ),
+        },
+    )
+    assert [(ep["method"], ep["route_or_trigger"]) for ep in eps] == [("GET", "/ok")]
+    assert eps[0]["confidence"] == "partial"
