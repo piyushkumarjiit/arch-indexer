@@ -19,6 +19,7 @@ _FN_TYPES = (
 )
 _CLS_TYPES = ("class_declaration", "abstract_class_declaration")
 _WRAP_TYPES = ("parenthesized_expression", "non_null_expression", "satisfies_expression")
+_UNKNOWN = object()
 
 
 def _tx(node: Node | None) -> str:
@@ -43,6 +44,20 @@ def _collect_pattern_names(pat: Node | None, decl: Node, out: dict[str, list[Nod
             _collect_pattern_names(child.child_by_field_name("left"), decl, out)
         else:
             _collect_pattern_names(child, decl, out)
+
+
+def _collect_assigned(root: Node) -> dict[str, list[int]]:
+    got: dict[str, list[int]] = {}
+    stack = [root]
+    while stack:
+        n = stack.pop()
+        stack.extend(n.named_children)
+        if n.type in ("assignment_expression", "augmented_assignment_expression"):
+            acc: dict[str, list[Node]] = {}
+            _collect_pattern_names(n.child_by_field_name("left"), n, acc)
+            for nm in acc:
+                got.setdefault(nm, []).append(n.start_byte)
+    return got
 
 
 class TsValueTypes:
@@ -233,15 +248,19 @@ class TsValueTypes:
             return self._shape(val[1], val[2])
         return val
 
-    def _member(self, val: tuple[Any, ...] | None, name: str, depth: int = 0) -> Any:
+    def _member(self, val: tuple[Any, ...] | None, name: str) -> Any:
+        got = self._member_lookup(val, name, 0)
+        return None if got is _UNKNOWN else got
+
+    def _member_lookup(self, val: tuple[Any, ...] | None, name: str, depth: int) -> Any:
         val = self._norm(val)
         if val is None or depth > 6 or val[0] not in ("decl", "static"):
-            return None
+            return _UNKNOWN
         static = val[0] == "static"
         _, rel, decl = val
         body = decl if decl.type == "object_type" else decl.child_by_field_name("body")
         if body is None:
-            return None
+            return _UNKNOWN
         hits: list[Node] = []
         for member in body.named_children:
             if member.type not in (
@@ -288,18 +307,20 @@ class TsValueTypes:
             return ("type", rel, ty) if ty is not None else None
         bases = self._bases(rel, decl)
         if any(base_rel is None or base_decl is None for base_rel, base_decl in bases):
-            return None
+            return _UNKNOWN
         matches: list[tuple[Any, ...]] = []
         for base_rel, base_decl in bases:
-            got = self._member(
+            got = self._member_lookup(
                 ("static" if static else "decl", base_rel, base_decl), name, depth + 1
             )
+            if got is _UNKNOWN:
+                return _UNKNOWN
             if got is not None:
                 matches.append((*got[:4], val) if got[0] == "method" else got)
         if not matches:
             return None
         first_match = matches[0]
-        return first_match if all(m == first_match for m in matches[1:]) else None
+        return first_match if all(m == first_match for m in matches[1:]) else _UNKNOWN
 
     def _bases(self, rel: str, decl: Node) -> list[tuple[str | None, Node | None]]:
         out: list[tuple[str | None, Node | None]] = []
@@ -479,20 +500,10 @@ class TsValueTypes:
             if scope is None:
                 return True
         if rel not in self._assigned:
-            got: dict[str, list[int]] = {}
-            self._assigned[rel] = got
             loaded = self._load(rel)
             if loaded is None:
                 return True
-            stack = [loaded[1]]
-            while stack:
-                n = stack.pop()
-                stack.extend(n.named_children)
-                if n.type in ("assignment_expression", "augmented_assignment_expression"):
-                    acc: dict[str, list[Node]] = {}
-                    _collect_pattern_names(n.child_by_field_name("left"), n, acc)
-                    for nm in acc:
-                        got.setdefault(nm, []).append(n.start_byte)
+            self._assigned[rel] = _collect_assigned(loaded[1])
         return any(
             scope.start_byte <= byte_pos < scope.end_byte
             for byte_pos in self._assigned[rel].get(name, ())
@@ -600,7 +611,9 @@ class TsValueTypes:
         return fq if fq in self._known_fqnames else None
 
 
-def _hash_decl_signature(decl: Node, h: Any) -> None:
+def _hash_decl_signature(
+    decl: Node, h: Any, assigned: dict[str, list[int]] | None = None
+) -> None:
     """Hash the cross-file type surface of a top-level declaration node."""
     if decl.type == "ambient_declaration" and decl.named_children:
         decl = decl.named_children[0]
@@ -663,6 +676,7 @@ def _hash_decl_signature(decl: Node, h: Any) -> None:
         return
     if kind in ("lexical_declaration", "variable_declaration"):
         h.update(decl.children[0].text if decl.children else b"")
+        is_const = kind == "lexical_declaration" and bool(decl.children) and decl.children[0].type == "const"
         for var in decl.named_children:
             if var.type != "variable_declarator":
                 continue
@@ -671,6 +685,8 @@ def _hash_decl_signature(decl: Node, h: Any) -> None:
             val_node = var.child_by_field_name("value")
             if name_node is not None:
                 h.update(name_node.text)
+                if not is_const and assigned is not None and name_node.type == "identifier":
+                    h.update(b":reassigned" if _tx(name_node) in assigned else b":stable")
             if ty_node is not None:
                 h.update(ty_node.text)
             elif val_node is not None:
@@ -688,6 +704,7 @@ def _hash_decl_signature(decl: Node, h: Any) -> None:
 def ts_api_signature_hash(root: Node) -> str:
     """Hash a TypeScript file's cross-file type surface (imports, exports, signatures)."""
     h = hashlib.sha256()
+    assigned = _collect_assigned(root)
     for child in root.children:
         if child.type == "import_statement":
             h.update(b"imp:")
@@ -699,10 +716,10 @@ def ts_api_signature_hash(root: Node) -> str:
                 h.update(b"default:")
             decl = child.child_by_field_name("declaration")
             if decl is not None:
-                _hash_decl_signature(decl, h)
+                _hash_decl_signature(decl, h, assigned)
             else:
                 h.update(child.text)
                 h.update(b"\n")
         else:
-            _hash_decl_signature(child, h)
+            _hash_decl_signature(child, h, assigned)
     return h.hexdigest()

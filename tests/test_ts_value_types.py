@@ -409,9 +409,8 @@ def test_reassignment_scope_for_export_var_switch_and_param(tmp_path: Path) -> N
             "expVar = new Child();\n"
             "export function useExpVar() { expVar.run(); }\n"
             "export function nestedVar(flag: boolean) {\n"
-            "  if (flag) { var v: A = new A(); }\n"
+            "  if (flag) { var v: A = getA(); v.run(); }\n"
             "  v = new Child();\n"
-            "  v!.run();\n"
             "}\n"
             "export function switchLet(k: number) {\n"
             "  switch (k) {\n"
@@ -437,6 +436,7 @@ def test_reassignment_scope_for_export_var_switch_and_param(tmp_path: Path) -> N
     assert "src.types.Child.run" not in calls
     assert "expLet.run" in calls
     assert "expVar.run" in calls
+    assert "v.run" in calls
     assert "s.run" in calls
     assert "p.run" in calls
 
@@ -476,17 +476,24 @@ def test_multiple_bases_order_and_agreement(tmp_path: Path) -> None:
             "export interface B { run(): void; }\n"
             "export interface WithExtAfter extends A, Ext {}\n"
             "export interface WithExtBefore extends Ext, A {}\n"
+            "export interface Wrapper extends Ext {}\n"
+            "export interface TransitiveExt extends A, Wrapper {}\n"
             "export interface Conflict extends A, B {}\n"
+            "export interface TransitiveConflict extends Conflict, A {}\n"
             "export function useIfaces(\n"
             "  d: Diamond,\n"
             "  ea: WithExtAfter,\n"
             "  eb: WithExtBefore,\n"
+            "  te: TransitiveExt,\n"
             "  c: Conflict,\n"
+            "  tc: TransitiveConflict,\n"
             "): void {\n"
             "  d.run();\n"
             "  ea.run();\n"
             "  eb.run();\n"
+            "  te.run();\n"
             "  c.run();\n"
+            "  tc.run();\n"
             "}\n"
         ),
     }
@@ -496,5 +503,58 @@ def test_multiple_bases_order_and_agreement(tmp_path: Path) -> None:
         "src.ifaces.Root.run",
         "ea.run",
         "eb.run",
+        "te.run",
         "c.run",
+        "tc.run",
     ]
+
+
+def test_api_hash_invalidates_on_export_let_reassignment(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "types.ts").write_text(_COMMON_CLASSES, encoding="utf-8")
+    (repo / "src" / "provider.ts").write_text(
+        "import { A, Child } from './types';\n"
+        "function makeA(): A { return new A(); }\n"
+        "export let shared: A = makeA();\n"
+        "export function touch(): void { void Child; }\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "consumer.ts").write_text(
+        "import { shared } from './provider';\n"
+        "export function runIt(): void {\n"
+        "  shared.run();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cache_dir = tmp_path / "cache"
+    run_index(repo, offline=True, tier2_only=True, cache_dir=cache_dir)
+    db_path = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir).index_db
+    with IndexStore(db_path, read_only=True) as store:
+        initial_calls = [
+            r["symbol_fqname"]
+            for r in store.query_dicts(
+                'SELECT symbol_fqname FROM "references" WHERE file_path = ?',
+                ("src/consumer.ts",),
+            )
+        ]
+    assert "src.types.A.run" in initial_calls
+
+    (repo / "src" / "provider.ts").write_text(
+        "import { A, Child } from './types';\n"
+        "function makeA(): A { return new A(); }\n"
+        "export let shared: A = makeA();\n"
+        "export function touch(): void { shared = new Child(); }\n",
+        encoding="utf-8",
+    )
+    run_index(repo, offline=True, tier2_only=True, cache_dir=cache_dir)
+    with IndexStore(db_path, read_only=True) as store:
+        updated_calls = [
+            r["symbol_fqname"]
+            for r in store.query_dicts(
+                'SELECT symbol_fqname FROM "references" WHERE file_path = ?',
+                ("src/consumer.ts",),
+            )
+        ]
+    assert "src.types.A.run" not in updated_calls
+    assert "src.provider.shared.run" in updated_calls
