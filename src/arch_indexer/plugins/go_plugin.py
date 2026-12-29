@@ -311,7 +311,9 @@ def _default_pkg_ident(import_path: str) -> str:
     parts = [p for p in import_path.strip("/").split("/") if p]
     if not parts:
         return ""
-    last = parts[-2] if len(parts) > 1 and re.fullmatch(r"v\d+", parts[-1]) else parts[-1]
+    # A module's major version starts at v2; a folder named v1 is a package of that name.
+    major = len(parts) > 1 and re.fullmatch(r"v(?:[2-9]|[1-9]\d+)", parts[-1])
+    last = parts[-2] if major else parts[-1]
     return re.sub(r"\.v\d+$", "", last).replace("-", "")
 
 
@@ -658,7 +660,12 @@ def _proven_middleware_names(
 _GO_REFUSED = ("http.StatusUnauthorized", "http.StatusForbidden", "401", "403")
 # Code that gives an incoming request a login header of its own.
 _GO_LOGIN_SET = re.compile(
-    rb"\b(?:Request|r)(?:\(\))?\.Header(?:\.(?:Set|Add)\(\s*|\[\s*)[\"`]authorization[\"`]", re.I
+    rb"\b(?:Request|r)(?:\(\))?\.(?:"
+    rb"Header(?:\.(?:Set|Add)\(\s*|\[\s*)[\"`](?![^\"`]*?(?:csrf|xsrf))"
+    rb"[^\"`]*?(?:auth|token|jwt|session|api[-_]?key)[^\"`]*?[\"`]"
+    rb"|AddCookie\("
+    rb")",
+    re.I,
 )
 
 # Every way to start a server, by name alone: ``cmd.Run`` also counts, which only loses proof.
@@ -687,7 +694,15 @@ def _go_mw_alias(node: Node, src: bytes) -> Node:
         for c in pd.named_children
     ):
         return node
+
+    def at_top(st: Node) -> bool:
+        blk = st.parent
+        if blk is not None and blk.type == "statement_list":
+            blk = blk.parent
+        return blk is not None and blk.parent == fn
+
     sets: list[tuple[Node, Node | None]] = []
+    declared = False  # ``var mw gin.HandlerFunc`` at the top of the function, without a value
     body = fn.child_by_field_name("body")
     stack = [body] if body is not None else []
     while stack:
@@ -731,21 +746,29 @@ def _go_mw_alias(node: Node, src: bytes) -> Node:
         elif n.type == "var_spec" and any(
             x.type == "identifier" and x.text == name for x in n.named_children
         ):
-            sets.append((n, None))
+            decl = n.parent
+            if (
+                n.child_by_field_name("value") is None
+                and decl is not None
+                and decl.type == "var_declaration"
+                and at_top(decl)
+            ):
+                declared = True
+            else:
+                sets.append((n, None))
     if len(sets) != 1:
         return node
     st, val = sets[0]
+    op = st.child_by_field_name("operator")
+    plain = declared and st.type == "assignment_statement" and op is not None and op.text == b"="
     if (
-        st.type != "short_var_declaration"
+        not (plain or st.type == "short_var_declaration")
         or val is None
         or val.type != "call_expression"
         or st.end_byte > node.start_byte
     ):
         return node
-    blk = st.parent
-    if blk is not None and blk.type == "statement_list":
-        blk = blk.parent
-    return val if blk is not None and blk.parent == fn else node
+    return val if at_top(st) else node
 
 
 def _go_steps(block: Node | None) -> list[Node]:
@@ -2074,7 +2097,7 @@ class GoPlugin(LanguagePlugin):
         pkg_consts = self._collect_pkg_consts(
             context_parsed_files, internal_import_map, include_tests
         )
-        own_guards = self._collect_own_guards(context_parsed_files)
+        own_guards = self._collect_own_guards(context_parsed_files, internal_import_map)
         mount_graph, ret_types = self._collect_chi_mounts(
             context_parsed_files,
             internal_import_map,
@@ -2177,11 +2200,18 @@ class GoPlugin(LanguagePlugin):
         )
 
     def _collect_own_guards(
-        self, parsed_files: list[tuple[str, bytes, Node, str]]
+        self,
+        parsed_files: list[tuple[str, bytes, Node, str]],
+        internal_import_map: Mapping[str, str] | None = None,
     ) -> frozenset[str]:
         """Resolved fqnames of middleware functions/methods that surely refuse strangers."""
+        from arch_indexer.plugins.go_login_guard import find_gin_guards
+
         seen: Counter[str] = Counter()
         found: set[str] = set()
+        eval_files: list[
+            tuple[bytes, str, dict[str, str], dict[str, str], list[tuple[str, str, Node]]]
+        ] = []
         has_login_set = False
         for rel, src, root, mod in parsed_files:
             if rel.endswith("_test.go"):
@@ -2189,9 +2219,13 @@ class GoPlugin(LanguagePlugin):
             if _GO_LOGIN_SET.search(src):
                 has_login_set = True
             imports: dict[str, str] = {}
+            internal_imps: dict[str, str] = {}
+            decls: list[tuple[str, str, Node]] = []
             for top in root.named_children:
                 if top.type == "import_declaration":
-                    for _spec, path, alias in self._collect_import_bindings(top, src, {}, {}):
+                    for _spec, path, alias in self._collect_import_bindings(
+                        top, src, internal_import_map or {}, internal_imps
+                    ):
                         imports[alias or _default_pkg_ident(path)] = path
                 elif top.type == "var_declaration":
                     seen.update(
@@ -2203,11 +2237,14 @@ class GoPlugin(LanguagePlugin):
                     rtype = _receiver_type_name(top, src)
                     fq = ".".join(p for p in (mod, rtype, name) if p)
                     seen[fq] += 1
+                    decls.append((fq, name, top))
                     if _go_refuses_strangers(top, src, imports):
                         found.add(fq)
+            eval_files.append((src, mod, internal_imps, imports, decls))
         if has_login_set:
             return frozenset()
-        return frozenset(fq for fq in found if seen[fq] == 1)
+        ok, fwd = find_gin_guards(eval_files, max_depth=2)
+        return frozenset(fq for fq in (found | ok | fwd) if seen[fq] == 1)
 
     def _collect_context_parsed_files(
         self,
