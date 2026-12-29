@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -13,7 +14,9 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PR_CHECK_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "pr-check.yml"
+PR_CHECK_ACTION = REPO_ROOT / "action.yml"
 _SHA_USES_RE = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+_UNSAFE_INTERP_RE = re.compile(r"\$\{\{\s*(?:inputs\.|github\.event)")
 _GHA_TOKEN_RE = re.compile(
     r"\s*(?:(?P<op>&&|\|\||==|!=|[!()])|'(?P<str>[^']*)'|(?P<ident>[A-Za-z_][A-Za-z0-9_.-]*))"
 )
@@ -254,3 +257,446 @@ def test_pr_check_workflow_passes_sarif_out_and_enforces_fail_on_after_comment(
     assert enforce_proc.returncode == 1
     assert "fail_on=high" in enforce_proc.stderr
     assert "install=failure" in enforce_proc.stderr
+
+
+def _load_action() -> dict:
+    assert PR_CHECK_ACTION.is_file(), f"Missing {PR_CHECK_ACTION}"
+    data = yaml.safe_load(PR_CHECK_ACTION.read_text(encoding="utf-8"))
+    assert isinstance(data, dict)
+    return data
+
+
+def test_pr_check_action_valid_composite_and_sha_pinned_actions() -> None:
+    workflow = _load_workflow()
+    wf_steps = workflow["jobs"]["pr-check"]["steps"]
+    wf_pinned: dict[str, str] = {}
+    for step in wf_steps:
+        uses = step.get("uses")
+        if isinstance(uses, str):
+            repo_part = uses.split("@", 1)[0]
+            wf_pinned[repo_part] = uses
+
+    action = _load_action()
+    inputs = action.get("inputs")
+    assert isinstance(inputs, dict)
+    assert "ref" not in inputs
+    assert "arch_indexer_ref" not in inputs
+    for secret_name in ("token", "github_token", "secret"):
+        assert secret_name not in inputs
+    assert inputs["fail_on"]["default"] == "none"
+
+    runs = action.get("runs")
+    assert isinstance(runs, dict)
+    assert runs.get("using") == "composite"
+    steps = runs.get("steps")
+    assert isinstance(steps, list) and steps
+
+    uses_steps = [step for step in steps if "uses" in step]
+    assert uses_steps
+    for step in uses_steps:
+        uses = step["uses"]
+        assert isinstance(uses, str)
+        assert _SHA_USES_RE.match(uses), f"Action {uses!r} must be pinned to a 40-char commit SHA"
+        repo_part = uses.split("@", 1)[0]
+        assert repo_part in wf_pinned, f"Unexpected action {repo_part!r} not in pr-check.yml"
+        assert uses == wf_pinned[repo_part], (
+            f"Action {uses!r} must match pr-check.yml pinned SHA {wf_pinned[repo_part]!r}"
+        )
+
+    for step in steps:
+        if "run" in step:
+            assert step.get("shell") == "bash", (
+                f"Composite run step {step.get('name')!r} must set shell: bash"
+            )
+
+
+def test_pr_check_action_and_workflow_no_direct_input_or_event_interpolation() -> None:
+    workflow = _load_workflow()
+    action = _load_action()
+
+    step_lists = [
+        (".github/workflows/pr-check.yml", workflow["jobs"]["pr-check"]["steps"]),
+        ("action.yml", action["runs"]["steps"]),
+    ]
+    for label, steps in step_lists:
+        for step in steps:
+            name = step.get("name", "<unnamed>")
+            run_body = step.get("run")
+            if isinstance(run_body, str):
+                assert not _UNSAFE_INTERP_RE.search(run_body), (
+                    f"{label} step {name!r} run: directly interpolates inputs/github.event"
+                )
+            script_body = (step.get("with") or {}).get("script")
+            if isinstance(script_body, str):
+                assert not _UNSAFE_INTERP_RE.search(script_body), (
+                    f"{label} step {name!r} script: directly interpolates inputs/github.event"
+                )
+
+
+def test_pr_check_action_installs_from_action_path_into_runner_temp_venv(tmp_path: Path) -> None:
+    action = _load_action()
+    steps = action["runs"]["steps"]
+    install_step = next(s for s in steps if s.get("id") == "install")
+    env_map = install_step.get("env") or {}
+    assert env_map.get("ACTION_PATH") == "${{ github.action_path }}"
+    run_body = str(install_step["run"])
+
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    pip_log = tmp_path / "pip_args.json"
+    py_log = tmp_path / "python_args.json"
+    fake_python = fake_bin / "python"
+    pip_script = (
+        f"#!{sys.executable}\n"
+        "import json, pathlib, sys\n"
+        f"pathlib.Path({str(pip_log)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+    )
+    fake_python.write_text(
+        f"#!{sys.executable}\n"
+        "import json, pathlib, sys\n"
+        f"pathlib.Path({str(py_log)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+        "if sys.argv[1:4] == ['-I', '-m', 'venv']:\n"
+        "    venv_bin = pathlib.Path(sys.argv[4]) / 'bin'\n"
+        "    venv_bin.mkdir(parents=True, exist_ok=True)\n"
+        "    pip_p = venv_bin / 'pip'\n"
+        f"    pip_p.write_text({pip_script!r}, encoding='utf-8')\n"
+        "    pip_p.chmod(0o755)\n",
+        encoding="utf-8",
+    )
+    fake_python.chmod(0o755)
+
+    proc = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run_body],
+        env={
+            "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
+            "RUNNER_TEMP": str(tmp_path / "runner_temp"),
+            "ACTION_PATH": "/opt/actions/arch-indexer",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    python_args = json.loads(py_log.read_text(encoding="utf-8"))
+    assert python_args == ["-I", "-m", "venv", str(tmp_path / "runner_temp" / "arch-indexer-venv")]
+    pip_args = json.loads(pip_log.read_text(encoding="utf-8"))
+    assert pip_args == ["install", "--no-cache-dir", "/opt/actions/arch-indexer"]
+
+
+def test_pr_check_action_missing_base_commit_fails_with_fetch_depth_0_and_no_fetch(
+    tmp_path: Path,
+) -> None:
+    action = _load_action()
+    steps = action["runs"]["steps"]
+    verify_step = next(s for s in steps if s.get("id") == "verify-history")
+    run_body = str(verify_step["run"])
+
+    real_git = shutil.which("git")
+    assert real_git is not None
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    git_log = tmp_path / "git_calls.jsonl"
+    fake_git = fake_bin / "git"
+    fake_git.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys\n"
+        f"with pathlib.Path({str(git_log)!r}).open('a', encoding='utf-8') as f:\n"
+        "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        f"os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])\n",
+        encoding="utf-8",
+    )
+    fake_git.chmod(0o755)
+
+    repo = tmp_path / "shallow-repo"
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "a.py"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+
+    for base_sha in ("deadbeef" * 5, ""):
+        proc = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run_body],
+            cwd=repo,
+            env={
+                "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
+                "PR_BASE_SHA": base_sha,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode != 0
+        assert "fetch-depth: 0" in proc.stderr
+
+    git_calls = [
+        json.loads(line) for line in git_log.read_text(encoding="utf-8").splitlines() if line
+    ]
+    assert any("rev-parse" in args for args in git_calls)
+    assert all("fetch" not in args for args in git_calls)
+
+
+def test_pr_check_action_runs_pr_check_and_exits_with_check_code_after_comment(
+    tmp_path: Path,
+) -> None:
+    action = _load_action()
+    steps = action["runs"]["steps"]
+    step_names = [s.get("name") for s in steps]
+    check_step = next(s for s in steps if s.get("id") == "check")
+    assert check_step.get("continue-on-error") is True
+
+    comment_idx = step_names.index("Upsert sticky PR comment")
+    enforce_idx = step_names.index("Enforce PR check gate")
+    assert enforce_idx > comment_idx
+
+    runner_temp = tmp_path / "runner_temp"
+    stub_bin = runner_temp / "arch-indexer-venv" / "bin"
+    stub_bin.mkdir(parents=True)
+    argv_out = tmp_path / "argv.json"
+    gh_out = tmp_path / "github_output.txt"
+    stub_cli = stub_bin / "arch-indexer"
+    stub_cli.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys\n"
+        f"pathlib.Path({str(argv_out)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+        "sys.exit(int(os.environ.get('STUB_EXIT_CODE', '0')))\n",
+        encoding="utf-8",
+    )
+    stub_cli.chmod(0o755)
+
+    check_env = {
+        "PATH": os.environ.get("PATH", ""),
+        "RUNNER_TEMP": str(runner_temp),
+        "GITHUB_OUTPUT": str(gh_out),
+        "ACTION_REF": "v1.2.3",
+        "PR_BASE_SHA": "b" * 40,
+        "PR_HEAD_SHA": "a" * 40,
+        "DOCS_DIR": "docs",
+        "OFFLINE": "true",
+        "FAIL_ON": "high",
+        "MAX_DEPTH": "4",
+        "EXTRA_FORBID": "",
+        "PR_NUMBER": "42",
+        "REPO_SLUG": "owner/repo",
+        "STUB_EXIT_CODE": "3",
+    }
+    check_proc = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", str(check_step["run"])],
+        env=check_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert check_proc.returncode == 3
+    assert "exit_code=3" in gh_out.read_text(encoding="utf-8")
+
+    argv = json.loads(argv_out.read_text(encoding="utf-8"))
+    assert argv[0] == "pr-check"
+    assert _flag_value(argv, "--base") == "b" * 40
+    assert _flag_value(argv, "--head") == "HEAD"
+    assert _flag_value(argv, "--sarif-out") == str(runner_temp / "pr-check.sarif")
+    assert _flag_value(argv, "--json-out") == str(runner_temp / "pr-check-report.v1.json")
+    assert _flag_value(argv, "--md-out") == str(runner_temp / "pr-check-comment.md")
+    assert _flag_value(argv, "--fail-on") == "high"
+
+    enforce_step = steps[enforce_idx]
+    enforce_if = str(enforce_step.get("if", ""))
+    assert _eval_gha_if(enforce_if, {"steps.check.outcome": "failure"}) is True
+    assert _eval_gha_if(enforce_if, {"steps.check.outcome": "success"}) is False
+
+    enforce_proc = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", str(enforce_step["run"])],
+        env={"PATH": os.environ.get("PATH", ""), "CHECK_EXIT_CODE": "3"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert enforce_proc.returncode == 3
+
+
+def test_pr_check_action_comment_step_falls_back_to_job_summary_on_fork_403(
+    tmp_path: Path,
+) -> None:
+    action = _load_action()
+    steps = action["runs"]["steps"]
+    comment_step = next(s for s in steps if s.get("name") == "Upsert sticky PR comment")
+    script = str(comment_step["with"]["script"])
+
+    runner_temp = tmp_path / "runner_temp"
+    runner_temp.mkdir()
+    md_path = runner_temp / "pr-check-comment.md"
+    md_path.write_text("## Arch-Indexer PR Check\n\nAll good.\n", encoding="utf-8")
+    summary_path = tmp_path / "step_summary.md"
+
+    harness = tmp_path / "run_comment.js"
+    harness.write_text(
+        "const fs = require('fs');\n"
+        "const core = { info: () => {}, warning: () => {} };\n"
+        "const context = { repo: { owner: 'o', repo: 'r' }, issue: { number: 7 } };\n"
+        "const github = {\n"
+        "  paginate: async () => [],\n"
+        "  rest: {\n"
+        "    issues: {\n"
+        "      listComments: () => {},\n"
+        "      createComment: async () => {\n"
+        "        const err = new Error('Resource not accessible by integration');\n"
+        "        err.status = 403;\n"
+        "        throw err;\n"
+        "      },\n"
+        "    },\n"
+        "  },\n"
+        "};\n"
+        "(async () => {\n"
+        f"{script}\n"
+        "})().catch((e) => { console.error(e); process.exit(1); });\n",
+        encoding="utf-8",
+    )
+
+    proc = subprocess.run(
+        ["node", str(harness)],
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "RUNNER_TEMP": str(runner_temp),
+            "GITHUB_STEP_SUMMARY": str(summary_path),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "All good." in summary_path.read_text(encoding="utf-8")
+
+
+def _run_check_step(tmp_path: Path, action_ref: str) -> list[str]:
+    action = _load_action()
+    check_step = next(s for s in action["runs"]["steps"] if s.get("id") == "check")
+    env_map = check_step.get("env") or {}
+    assert "PR_HEAD_SHA" not in env_map
+
+    runner_temp = tmp_path / "runner_temp"
+    stub_bin = runner_temp / "arch-indexer-venv" / "bin"
+    stub_bin.mkdir(parents=True)
+    argv_out = tmp_path / "argv.json"
+    stub_cli = stub_bin / "arch-indexer"
+    stub_cli.write_text(
+        f"#!{sys.executable}\n"
+        "import json, pathlib, sys\n"
+        f"pathlib.Path({str(argv_out)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    stub_cli.chmod(0o755)
+
+    proc = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", str(check_step["run"])],
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "RUNNER_TEMP": str(runner_temp),
+            "GITHUB_OUTPUT": str(tmp_path / "github_output.txt"),
+            "ACTION_REF": action_ref,
+            "PR_BASE_SHA": "b" * 40,
+            "PR_HEAD_SHA": "a" * 40,
+            "DOCS_DIR": "docs",
+            "OFFLINE": "true",
+            "FAIL_ON": "none",
+            "MAX_DEPTH": "4",
+            "EXTRA_FORBID": "",
+            "PR_NUMBER": "42",
+            "REPO_SLUG": "owner/repo",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(argv_out.read_text(encoding="utf-8"))
+
+
+def test_pr_check_action_passes_action_ref_as_tool_version(tmp_path: Path) -> None:
+    argv = _run_check_step(tmp_path, "v1.2.3")
+    assert _flag_value(argv, "--tool-version") == "v1.2.3"
+
+
+def test_pr_check_action_omits_tool_version_when_action_ref_empty(tmp_path: Path) -> None:
+    argv = _run_check_step(tmp_path, "")
+    assert "--tool-version" not in argv
+    assert "a" * 40 not in argv
+
+
+def _run_comment_step(tmp_path: Path, comments: list[dict]) -> dict:
+    action = _load_action()
+    steps = action["runs"]["steps"]
+    comment_step = next(s for s in steps if s.get("name") == "Upsert sticky PR comment")
+    script = str(comment_step["with"]["script"])
+
+    runner_temp = tmp_path / "runner_temp"
+    runner_temp.mkdir()
+    (runner_temp / "pr-check-comment.md").write_text(
+        "<!-- arch-indexer:pr-check:v1 -->\nreport\n", encoding="utf-8"
+    )
+    calls_out = tmp_path / "calls.json"
+
+    harness = tmp_path / "run_comment.js"
+    harness.write_text(
+        "const fs = require('fs');\n"
+        "const calls = { update: [], create: [] };\n"
+        "const core = { info: () => {}, warning: () => {} };\n"
+        "const context = { repo: { owner: 'o', repo: 'r' }, issue: { number: 7 } };\n"
+        "const github = {\n"
+        f"  paginate: async () => {json.dumps(comments)},\n"
+        "  rest: {\n"
+        "    issues: {\n"
+        "      listComments: () => {},\n"
+        "      updateComment: async (args) => { calls.update.push(args.comment_id); },\n"
+        "      createComment: async (args) => { calls.create.push(args.issue_number); },\n"
+        "    },\n"
+        "  },\n"
+        "};\n"
+        "(async () => {\n"
+        f"{script}\n"
+        f"}})().then(() => fs.writeFileSync({json.dumps(str(calls_out))}, JSON.stringify(calls)))\n"
+        "  .catch((e) => { console.error(e); process.exit(1); });\n",
+        encoding="utf-8",
+    )
+
+    proc = subprocess.run(
+        ["node", str(harness)],
+        env={"PATH": os.environ.get("PATH", ""), "RUNNER_TEMP": str(runner_temp)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(calls_out.read_text(encoding="utf-8"))
+
+
+_MARKER_BODY = "<!-- arch-indexer:pr-check:v1 -->\nold report"
+
+
+def test_pr_check_action_comment_step_updates_workflow_bot_marker_comment(
+    tmp_path: Path,
+) -> None:
+    calls = _run_comment_step(
+        tmp_path,
+        [{"id": 11, "body": _MARKER_BODY, "user": {"type": "Bot", "login": "github-actions[bot]"}}],
+    )
+    assert calls == {"update": [11], "create": []}
+
+
+def test_pr_check_action_comment_step_ignores_marker_comments_from_others(
+    tmp_path: Path,
+) -> None:
+    calls = _run_comment_step(
+        tmp_path,
+        [
+            {"id": 21, "body": _MARKER_BODY, "user": {"type": "User", "login": "outsider"}},
+            {"id": 22, "body": _MARKER_BODY, "user": {"type": "Bot", "login": "other-bot[bot]"}},
+            {
+                "id": 23,
+                "body": _MARKER_BODY,
+                "user": {"type": "User", "login": "github-actions[bot]"},
+            },
+        ],
+    )
+    assert calls == {"update": [], "create": [7]}
