@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import stat
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
@@ -640,14 +641,17 @@ def _collect_potential_secrets(
             continue
         full_path = repo_root / fp
         try:
-            if not full_path.is_file():
-                reason = "missing" if not full_path.exists() else "unreadable"
-                unread.append({"file": fp, "check": "secrets", "reason": reason})
+            st = full_path.stat()
+            if not stat.S_ISREG(st.st_mode):
+                unread.append({"file": fp, "check": "secrets", "reason": "unreadable"})
                 continue
-            if full_path.stat().st_size > _SECRET_SCAN_MAX_BYTES:
+            if st.st_size > _SECRET_SCAN_MAX_BYTES:
                 unread.append({"file": fp, "check": "secrets", "reason": "too_large"})
                 continue
             raw_bytes = full_path.read_bytes()
+        except FileNotFoundError:
+            unread.append({"file": fp, "check": "secrets", "reason": "missing"})
+            continue
         except OSError:
             unread.append({"file": fp, "check": "secrets", "reason": "unreadable"})
             continue

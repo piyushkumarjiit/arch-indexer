@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -254,6 +255,56 @@ def test_unreadable_dir_is_listed(tmp_path: Path) -> None:
             "check": "index",
             "reason": "unreadable_dir",
         } in report["unread_files"]
+    finally:
+        sub.chmod(0o755)
+
+
+@_SKIP_ROOT
+@pytest.mark.parametrize("mode", [0o111, 0o000])
+def test_unreadable_dir_is_listed_in_git_repo(tmp_path: Path, mode: int) -> None:
+    repo, cache = tmp_path / "repo", tmp_path / "cache"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    (repo / "ok.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+    sub = repo / "sub"
+    sub.mkdir()
+    (sub / "tracked.py").write_text("def t():\n    return 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "ok.py", "sub/tracked.py"], cwd=repo, check=True)
+    (sub / "untracked.py").write_text("def u():\n    return 2\n", encoding="utf-8")
+    sub.chmod(mode)
+    try:
+        _index_repo(repo, cache, force_full=True)
+        report = run_ai_audit(_load_graph(repo), repo, cache_dir=cache)
+        assert {
+            "file": "sub",
+            "check": "index",
+            "reason": "unreadable_dir",
+        } in report["unread_files"]
+    finally:
+        sub.chmod(0o755)
+
+
+@_SKIP_ROOT
+def test_secret_scan_permission_denied_parent_is_unreadable(tmp_path: Path) -> None:
+    repo, cache = tmp_path / "repo", tmp_path / "cache"
+    repo.mkdir()
+    (repo / "ok.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+    sub = repo / "sub"
+    sub.mkdir()
+    (sub / "secret.py").write_text("def s():\n    return 1\n", encoding="utf-8")
+    _index_repo(repo, cache, force_full=True)
+    sub.chmod(0o000)
+    try:
+        report = run_ai_audit(_load_graph(repo), repo, cache_dir=cache)
+        assert {
+            "file": "sub/secret.py",
+            "check": "secrets",
+            "reason": "unreadable",
+        } in report["unread_files"]
+        assert not any(
+            u["file"] == "sub/secret.py" and u["reason"] == "missing"
+            for u in report["unread_files"]
+        )
     finally:
         sub.chmod(0o755)
 

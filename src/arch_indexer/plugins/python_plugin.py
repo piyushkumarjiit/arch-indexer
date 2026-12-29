@@ -510,6 +510,13 @@ def _manifest_source_roots(project_dir: Path) -> list[tuple[str, ...]] | None:
     return roots if declared else None
 
 
+def _has_project_marker(directory: Path) -> bool:
+    try:
+        return any((directory / marker).is_file() for marker in PROJECT_MARKERS)
+    except OSError:
+        return True
+
+
 def _fallback_source_roots(project_dir: Path) -> list[tuple[str, ...]]:
     """Infer source roots from the shallowest directory whose child package is imported."""
     pkg_parents: list[tuple[tuple[str, ...], str]] = []
@@ -518,8 +525,7 @@ def _fallback_source_roots(project_dir: Path) -> list[tuple[str, ...]]:
         dirs[:] = [
             d
             for d in sorted(dirs)
-            if d not in _SKIP_SCAN_DIRS
-            and not any((Path(root) / d / marker).is_file() for marker in PROJECT_MARKERS)
+            if d not in _SKIP_SCAN_DIRS and not _has_project_marker(Path(root) / d)
         ]
         rel_dir = Path(root).relative_to(project_dir)
         dir_parts = () if rel_dir == Path(".") else rel_dir.parts
