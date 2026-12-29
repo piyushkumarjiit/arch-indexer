@@ -363,14 +363,55 @@ class LitestarLogins:
                                 all_cancelled |= self._record_cancel(obj, cancelled)
                 elif n.type == "class_definition":
                     cls_name = _txt(_f(n, "name"))
-                    for s in _kids(_f(n, "body")):
-                        for a in _kids(s) if s.type == "expression_statement" else ():
+                    body = _f(n, "body")
+                    if body is None:
+                        continue
+                    for node in _walk_shallow(
+                        body, {"function_definition", "class_definition", "lambda"}
+                    ):
+                        if node.type == "assignment":
+                            left = _f(node, "left")
+                            if left is not None and _txt(left) == "exception_handlers":
+                                if not self._exc_dict_harmless(mod, _f(node, "right")):
+                                    cancelled.add(cls_name)
+                            elif left is not None and left.type == "subscript":
+                                val = _f(left, "value")
+                                if (
+                                    val is not None
+                                    and val.type == "identifier"
+                                    and _txt(val) == "exception_handlers"
+                                    and self._exc_key_matters(mod, _f(left, "subscript"))
+                                    and not self._handler_harmless(mod, _f(node, "right"))
+                                ):
+                                    cancelled.add(cls_name)
+                        elif node.type == "augmented_assignment":
+                            left = _f(node, "left")
                             if (
-                                a.type == "assignment"
-                                and _txt(_f(a, "left")) == "exception_handlers"
-                                and not self._exc_dict_harmless(mod, _f(a, "right"))
+                                left is not None
+                                and left.type == "identifier"
+                                and _txt(left) == "exception_handlers"
                             ):
                                 cancelled.add(cls_name)
+                        elif node.type == "call":
+                            fn = _f(node, "function")
+                            if (
+                                fn is not None
+                                and fn.type == "attribute"
+                                and _txt(_f(fn, "attribute")) == "update"
+                            ):
+                                recv = _f(fn, "object")
+                                if (
+                                    recv is not None
+                                    and recv.type == "identifier"
+                                    and _txt(recv) == "exception_handlers"
+                                ):
+                                    args = [
+                                        a
+                                        for a in _kids(_f(node, "arguments"))
+                                        if a.type != "comment"
+                                    ]
+                                    if len(args) != 1 or not self._exc_dict_harmless(mod, args[0]):
+                                        cancelled.add(cls_name)
                 elif n.type == "assignment":
                     left = _f(n, "left")
                     if (
@@ -451,6 +492,8 @@ class LitestarLogins:
             tail = txt.rsplit(".", 1)[-1]
             if tail in _MATTER_EXC_NAMES or tail in _MATTER_EXC_CODES:
                 return True
+            if self.project.replaced(module, txt):
+                return True
             target = self.project.resolve(module, txt)
             if target and target[0] == "external":
                 ext_tail = target[1].rsplit(".", 1)[-1]
@@ -483,6 +526,8 @@ class LitestarLogins:
             name = re.sub(r"\s+", "", _txt(val))
             if self.library(module, name).startswith("litestar."):
                 return True
+            if self.project.replaced(module, name):
+                return False
             target = self.project.resolve(module, name)
             if target and target[0] == "internal":
                 facts = self.project.facts(target[1])

@@ -333,6 +333,44 @@ _OPEN_PROBES: dict[str, dict[str, str]] = {
         + "    return Response('OPEN', status_code=exc.status_code)\n",
         appargs=", exception_handlers={Exception: handle_exc}",
     ),
+    "ls_exc_handler_ctrl_cond": _ls_app(
+        _OK_GUARD + "DEV = True\n",
+        cls=(
+            "    if DEV:\n"
+            "        exception_handlers = {"
+            "NotAuthorizedException: lambda r, e: Response('OPEN', status_code=200)}\n"
+        ),
+    ),
+    "ls_exc_handler_ctrl_subscript": _ls_app(
+        _OK_GUARD,
+        cls=(
+            "    exception_handlers = {}\n"
+            "    exception_handlers[NotAuthorizedException] = "
+            "lambda r, e: Response('OPEN', status_code=200)\n"
+        ),
+    ),
+    "ls_exc_handler_ctrl_update": _ls_app(
+        _OK_GUARD,
+        cls=(
+            "    exception_handlers = {}\n"
+            "    exception_handlers.update({"
+            "NotAuthorizedException: lambda r, e: Response('OPEN', status_code=200)})\n"
+        ),
+    ),
+    "ls_exc_handler_rebound_handler": _ls_app(
+        _OK_GUARD + "handle_exc = lambda r, e: Response('OPEN', status_code=200)\n",
+        imp="from handlers import handle_exc\n",
+        appargs=", exception_handlers={NotAuthorizedException: handle_exc}",
+        handlers=(
+            "from litestar import Response\n"
+            "def handle_exc(r, e): return Response('no', status_code=401)\n"
+        ),
+    ),
+    "ls_exc_handler_rebound_key": _ls_app(
+        _OK_GUARD + "ERR = NotAuthorizedException\n",
+        imp="from litestar.status_codes import HTTP_404_NOT_FOUND as ERR\n",
+        appargs=", exception_handlers={ERR: lambda r, e: Response('OPEN', status_code=200)}",
+    ),
 }
 
 
