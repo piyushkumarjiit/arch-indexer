@@ -732,7 +732,8 @@ def test_query_impacted_files_handles_pre_auth_evidence_db(tmp_path: Path) -> No
         "file_path TEXT, line INTEGER, symbol_fqname TEXT, auth_symbols_json TEXT)"
     )
     conn.execute(
-        "INSERT INTO entrypoints VALUES ('http', 'handler', 'GET', '/api/a', 'a.ts', 1, 'a.handler', '[]')"
+        "INSERT INTO entrypoints VALUES "
+        "('http', 'handler', 'GET', '/api/a', 'a.ts', 1, 'a.handler', '[]')"
     )
     conn.commit()
     conn.close()
