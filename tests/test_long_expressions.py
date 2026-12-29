@@ -407,3 +407,303 @@ def test_python_ast_parse_sites_handle_recursion_error(tmp_path: Path) -> None:
         )
         is None
     )
+
+
+def test_enclosing_func_name_and_roles_match_old_walk() -> None:
+    import tree_sitter_python as tspython
+
+    from arch_indexer.core.ast_roles import (
+        RefRole,
+        classify_ast_node,
+        classify_ast_roles,
+        classify_python_call_qualifiers,
+        collect_imported_packages,
+    )
+    from arch_indexer.facts import extract_facts
+    from arch_indexer.plugins.python_plugin import _build_tree_index, _enclosing_func_name
+
+    src = """
+import os
+from pkg import Helper
+
+@dec_mod(1)
+def outer(x: Helper):
+    a = lambda y: y.run()
+
+    class InnerCls(Helper):
+        @dec_method
+        async def amethod(self):
+            return self.call()
+
+        @dec_nested
+        def nested(self):
+            def deepest():
+                return x.deep()
+            return deepest()
+
+    return a(x)
+
+@dec_async
+async def top_async():
+    return os.getcwd()
+
+top_lambda = lambda z: z.attr
+top_call()
+"""
+    src_bytes = src.encode("utf-8")
+    parser = Parser(Language(tspython.language()))
+    tree = parser.parse(src_bytes)
+    root = tree.root_node
+    tree_index = _build_tree_index(root, src_bytes)
+    imported_pkgs = collect_imported_packages(root, "python", src_bytes)
+
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        assert _enclosing_func_name(
+            node, src_bytes, tree_index.enclosing_func_by_id
+        ) == _enclosing_func_name(node, src_bytes)
+        if node.type == "identifier":
+            assert classify_ast_node(
+                node,
+                "python",
+                src_bytes,
+                imported_pkgs,
+                parent_by_id=tree_index.parent_by_id,
+                anc_flags_by_id=tree_index.anc_flags_by_id,
+            ) == classify_ast_node(node, "python", src_bytes, imported_pkgs)
+        stack.extend(node.named_children)
+
+    facts_fast = extract_facts(
+        "python",
+        "m.py",
+        src_bytes,
+        root,
+        "m",
+        parent_by_id=tree_index.parent_by_id,
+        nearest_scope_by_id=tree_index.nearest_scope_by_id,
+    )
+    facts_base = extract_facts("python", "m.py", src_bytes, root, "m")
+    assert facts_fast == facts_base
+
+    expected_facts = {
+        ("import", "os", None),
+        ("import", "pkg", None),
+        ("decorator", "dec_mod", None),
+        ("call", "dec_mod", None),
+        ("call", "y.run", "m.outer"),
+        ("inherits", "Helper", "m.outer.InnerCls"),
+        ("decorator", "dec_method", "m.outer.InnerCls"),
+        ("call", "self.call", "m.outer.InnerCls.amethod"),
+        ("decorator", "dec_nested", "m.outer.InnerCls"),
+        ("call", "x.deep", "m.outer.InnerCls.nested.deepest"),
+        ("call", "deepest", "m.outer.InnerCls.nested"),
+        ("call", "a", "m.outer"),
+        ("register", "a", "m.outer"),
+        ("decorator", "dec_async", None),
+        ("call", "os.getcwd", "m.top_async"),
+        ("call", "top_call", None),
+    }
+    actual_facts = {(f["kind"], f["name_text"], f["enclosing_fqname"]) for f in facts_fast}
+    assert actual_facts == expected_facts
+
+    # Independent oracle for enclosing function names and AST roles on representative positions.
+    roles_by_pos = classify_ast_roles(
+        src_bytes,
+        "python",
+        [
+            (2, 7),  # os in `import os`
+            (5, 1),  # dec_mod
+            (6, 13),  # Helper in `x: Helper`
+            (9, 19),  # Helper in `class InnerCls(Helper)`
+            (12, 24),  # call in `self.call()`
+            (17, 25),  # deep in `x.deep()`
+            (24, 11),  # os in `os.getcwd()`
+            (26, 0),  # top_lambda
+            (26, 25),  # attr in `z.attr`
+            (27, 0),  # top_call
+        ],
+    )
+    assert roles_by_pos == {
+        (2, 7): RefRole.IMPORT,
+        (5, 1): RefRole.DECORATOR,
+        (6, 13): RefRole.TYPE_REF,
+        (9, 19): RefRole.TYPE_REF,
+        (12, 24): RefRole.METHOD_CALL,
+        (17, 25): RefRole.METHOD_CALL,
+        (24, 11): RefRole.UNKNOWN,
+        (26, 0): RefRole.WRITE,
+        (26, 25): RefRole.FIELD_READ,
+        (27, 0): RefRole.METHOD_CALL,
+    }
+    assert classify_python_call_qualifiers(src_bytes, [(24, 11)]) == {
+        (24, 11): ("getcwd", RefRole.METHOD_CALL),
+    }
+
+    enclosing_by_text: dict[str, str | None] = {}
+    stack = [root]
+    while stack:
+        n = stack.pop()
+        if n.type == "call":
+            txt = src_bytes[n.start_byte : n.end_byte].decode("utf-8")
+            enclosing_by_text[txt] = _enclosing_func_name(
+                n, src_bytes, tree_index.enclosing_func_by_id
+            )
+        stack.extend(n.named_children)
+    assert enclosing_by_text["self.call()"] == "amethod"
+    assert enclosing_by_text["x.deep()"] == "deepest"
+    assert enclosing_by_text["deepest()"] == "nested"
+    assert enclosing_by_text["os.getcwd()"] == "top_async"
+    assert enclosing_by_text["top_call()"] is None
+
+
+def test_many_calls_linear_step_growth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from arch_indexer.facts import extract as facts_extract
+    from arch_indexer.plugins import python_plugin
+    from arch_indexer.plugins.python_plugin import PythonPlugin
+
+    anc_calls = 0
+    orig_ancestors = ast_roles._ancestors
+
+    def counting_ancestors(node):
+        nonlocal anc_calls
+        anc_calls += 1
+        return orig_ancestors(node)
+
+    monkeypatch.setattr(ast_roles, "_ancestors", counting_ancestors)
+
+    scope_steps = 0
+    orig_scope_kind = facts_extract._Extractor._scope_kind
+
+    def counting_scope_kind(self, node):
+        nonlocal scope_steps
+        scope_steps += 1
+        return orig_scope_kind(self, node)
+
+    monkeypatch.setattr(facts_extract._Extractor, "_scope_kind", counting_scope_kind)
+
+    visited_nodes = 0
+    orig_build = python_plugin._build_tree_index
+
+    def counting_build(root, source_bytes):
+        nonlocal visited_nodes
+        idx = orig_build(root, source_bytes)
+        visited_nodes += len(idx.enclosing_func_by_id)
+        return idx
+
+    monkeypatch.setattr(python_plugin, "_build_tree_index", counting_build)
+
+    counts: dict[int, tuple[int, int]] = {}
+    for n in (200, 800):
+        anc_calls = 0
+        scope_steps = 0
+        visited_nodes = 0
+        repo = tmp_path / f"repo_{n}"
+        repo.mkdir()
+        expr = " + ".join(["a.g()"] * n)
+        (repo / "big.py").write_text(f"def foo(a):\n    return {expr}\n", encoding="utf-8")
+        plugin = PythonPlugin()
+        unit = plugin.detect(repo)[0]
+        res = plugin.index_unit_tier2(unit)
+        assert res.success is True
+        assert len(res.references) == n
+        assert anc_calls == 0
+        counts[n] = (visited_nodes, scope_steps)
+
+    v200, s200 = counts[200]
+    v800, s800 = counts[800]
+    assert v800 < v200 * 6
+    assert s800 < s200 * 6
+
+
+def test_deep_nesting_many_calls_no_recursion_error(tmp_path: Path) -> None:
+    from arch_indexer.plugins.python_plugin import PythonPlugin
+
+    repo = tmp_path / "deep_calls"
+    repo.mkdir()
+    n = 2500
+    expr = " + ".join(["a.g()"] * n)
+    (repo / "big.py").write_text(f"def foo(a):\n    return {expr}\n", encoding="utf-8")
+    plugin = PythonPlugin()
+    unit = plugin.detect(repo)[0]
+    res = plugin.index_unit_tier2(unit)
+    assert res.success is True
+    assert len(res.references) == n
+
+
+def test_only_one_tree_index_alive_at_a_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import gc
+    import weakref
+
+    from arch_indexer.plugins import python_plugin
+    from arch_indexer.plugins.python_plugin import PythonPlugin
+
+    (tmp_path / "a.py").write_text("def f():\n    return g()\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("def h():\n    return k()\n", encoding="utf-8")
+    (tmp_path / "c.py").write_text(
+        "from fastapi import APIRouter, FastAPI\n"
+        "app = FastAPI()\n"
+        "r = APIRouter()\n"
+        "def mount():\n"
+        "    app.include_router(r)\n",
+        encoding="utf-8",
+    )
+
+    refs: list[weakref.ReferenceType] = []
+    alive_when_next_built: list[int] = []
+    orig_build = python_plugin._build_tree_index
+
+    def tracking_build(root, source_bytes):
+        gc.collect()
+        alive_when_next_built.append(sum(1 for r in refs if r() is not None))
+        idx = orig_build(root, source_bytes)
+        refs.append(weakref.ref(idx))
+        return idx
+
+    monkeypatch.setattr(python_plugin, "_build_tree_index", tracking_build)
+
+    plugin = PythonPlugin()
+    unit = plugin.detect(tmp_path)[0]
+    res = plugin.index_unit_tier2(unit)
+    assert res.success is True
+    # 1 lazy build in _collect_router_mounts for c.py + 3 per-file builds in _analyze_file.
+    assert len(refs) == 4
+    assert alive_when_next_built == [0, 0, 0, 0]
+
+
+def test_extract_facts_uses_passed_maps_and_falls_back_on_missing_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tree_sitter_python as tspython
+
+    from arch_indexer.facts import extract as facts_extract
+    from arch_indexer.facts import extract_facts
+
+    src = """
+class Outer:
+    def method(self):
+        return self.helper()
+"""
+    src_bytes = src.encode("utf-8")
+    root = Parser(Language(tspython.language())).parse(src_bytes).root_node
+    expected = extract_facts("python", "m.py", src_bytes, root, "m")
+
+    def forbid_build(self, _root):
+        raise AssertionError("_build_tree_maps should not run when maps are passed")
+
+    monkeypatch.setattr(facts_extract._Extractor, "_build_tree_maps", forbid_build)
+    actual = extract_facts(
+        "python",
+        "m.py",
+        src_bytes,
+        root,
+        "m",
+        parent_by_id={},
+        nearest_scope_by_id={},
+    )
+    assert [(f["kind"], f["name_text"], f["enclosing_fqname"]) for f in actual] == [
+        ("call", "self.helper", "m.Outer.method")
+    ]
+    assert actual == expected
