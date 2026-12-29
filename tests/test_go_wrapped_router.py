@@ -1,0 +1,203 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Tests for wrapped/unknown Go routers, non-router calls, and leading-slash joining."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from arch_indexer.core.auth_status import AUTH_STATUS_NOT_DETERMINED
+from arch_indexer.plugins.go_plugin import GoPlugin
+
+
+def _index_go(tmp_path: Path, name: str, files: dict[str, str]) -> list[dict]:
+    repo = tmp_path / name
+    for rel, content in files.items():
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    plugin = GoPlugin()
+    units = plugin.detect(repo)
+    assert len(units) == 1
+    result = plugin.index_unit_tier2(units[0])
+    assert result.success
+    return [ep for ep in result.entrypoints if ep["kind"] == "http"]
+
+
+def test_unknown_router_constructor_is_partial_without_guessing_prefix(tmp_path: Path) -> None:
+    """Routes on an unknown router constructor stay partial and never guess its string as prefix."""
+    eps = _index_go(
+        tmp_path,
+        "wrapped_router",
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": (
+                "package main\n"
+                "import (\n"
+                '\t"github.com/gin-gonic/gin"\n'
+                '\t"example.com/ext/router"\n'
+                ")\n"
+                "func UserModel(c *gin.Context) {}\n"
+                "func main() {\n"
+                '\tg1 := router.New("/demo/form")\n'
+                '\tg1.GET("/userModel", "", UserModel)\n'
+                "}\n"
+            ),
+        },
+    )
+    assert len(eps) == 1
+    ep = eps[0]
+    assert ep["method"] == "GET"
+    assert ep["route_or_trigger"] == "/userModel"
+    assert ep["confidence"] == "partial"
+    assert ep["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+
+
+def test_non_router_call_with_non_address_arg_is_not_a_route(tmp_path: Path) -> None:
+    """Calls like ctx.Any("user", u) on a non-router value must not be emitted as routes."""
+    eps = _index_go(
+        tmp_path,
+        "non_router_any",
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": (
+                "package main\n"
+                "import (\n"
+                '\t"github.com/gin-gonic/gin"\n'
+                '\t"go.uber.org/zap"\n'
+                ")\n"
+                "type AppCtx struct{}\n"
+                "func handler(c *gin.Context, ctx *AppCtx, log *zap.Logger, u any) {\n"
+                '\tc.Any("user", u)\n'
+                '\tctx.Any("user", u)\n'
+                '\tlog.Any("field", u)\n'
+                "}\n"
+                "func ok(c *gin.Context) {}\n"
+                "func main() {\n"
+                "\tr := gin.New()\n"
+                '\tr.GET("/ok", ok)\n'
+                "}\n"
+            ),
+        },
+    )
+    routes = [(ep["method"], ep["route_or_trigger"]) for ep in eps]
+    assert routes == [("GET", "/ok")]
+
+
+def test_registered_path_without_leading_slash_joined_with_one_slash(tmp_path: Path) -> None:
+    """Paths without a leading slash are normalized/joined with exactly one slash."""
+    eps = _index_go(
+        tmp_path,
+        "no_leading_slash",
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": (
+                "package main\n"
+                "import (\n"
+                '\t"github.com/gin-gonic/gin"\n'
+                '\t"example.com/ext/router"\n'
+                ")\n"
+                "func h(c *gin.Context) {}\n"
+                "func main() {\n"
+                "\tr := gin.New()\n"
+                '\tr.GET("users", h)\n'
+                '\tg := r.Group("/api")\n'
+                '\tg.POST("items", h)\n'
+                '\tw := router.New("/demo/table")\n'
+                '\tw.POST("list", "", h)\n'
+                "}\n"
+            ),
+        },
+    )
+    by_route = {(ep["method"], ep["route_or_trigger"]): ep for ep in eps}
+    assert ("GET", "/users") in by_route
+    assert ("POST", "/api/items") in by_route
+    assert ("POST", "/list") in by_route
+    assert by_route[("GET", "/users")]["confidence"] == "exact"
+    assert by_route[("POST", "/api/items")]["confidence"] == "exact"
+    assert by_route[("POST", "/list")]["confidence"] == "partial"
+
+
+_NEIGHBOUR_CASES: list[tuple[str, str, str, str, str]] = [
+    (
+        "gin_default",
+        '"github.com/gin-gonic/gin"',
+        "gin.Default()",
+        "*gin.Engine",
+        "func h(c *gin.Context) {}\n",
+    ),
+    (
+        "gin_new",
+        '"github.com/gin-gonic/gin"',
+        "gin.New()",
+        "*gin.Engine",
+        "func h(c *gin.Context) {}\n",
+    ),
+    (
+        "echo",
+        '"github.com/labstack/echo/v4"',
+        "echo.New()",
+        "*echo.Echo",
+        "func h(c echo.Context) error { return nil }\n",
+    ),
+    (
+        "chi",
+        '"github.com/go-chi/chi/v5"\n\t"net/http"',
+        "chi.NewRouter()",
+        "*chi.Mux",
+        "func h(w http.ResponseWriter, r *http.Request) {}\n",
+    ),
+    (
+        "net_http",
+        '"net/http"',
+        "http.NewServeMux()",
+        "*http.ServeMux",
+        "func h(w http.ResponseWriter, r *http.Request) {}\n",
+    ),
+]
+
+
+def _reg_stmt(fw: str, recv: str) -> str:
+    if fw == "chi":
+        return f'{recv}.Get("/ping", h)'
+    if fw == "net_http":
+        return f'{recv}.HandleFunc("/ping", h)'
+    return f'{recv}.GET("/ping", h)'
+
+
+@pytest.mark.parametrize(("fw", "imp", "ctor", "rtype", "handler"), _NEIGHBOUR_CASES)
+@pytest.mark.parametrize("shape", ["same_func", "struct_field", "param"])
+def test_honest_neighbour_routers_stay_exact(
+    tmp_path: Path,
+    fw: str,
+    imp: str,
+    ctor: str,
+    rtype: str,
+    handler: str,
+    shape: str,
+) -> None:
+    """Standard Go routers in same func, traced struct field, and param remain exact."""
+    if shape == "same_func":
+        body = f"func main() {{\n\tr := {ctor}\n\t{_reg_stmt(fw, 'r')}\n}}\n"
+    elif shape == "struct_field":
+        body = (
+            f"type App struct {{\n\tr {rtype}\n}}\n"
+            f"func main() {{\n\tapp := &App{{r: {ctor}}}\n\t{_reg_stmt(fw, 'app.r')}\n}}\n"
+        )
+    else:
+        body = (
+            f"func register(r {rtype}) {{\n\t{_reg_stmt(fw, 'r')}\n}}\n"
+            f"func main() {{\n\tr := {ctor}\n\tregister(r)\n}}\n"
+        )
+    eps = _index_go(
+        tmp_path,
+        f"{fw}_{shape}",
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": f"package main\nimport (\n\t{imp}\n)\n{handler}{body}",
+        },
+    )
+    assert len(eps) == 1
+    assert eps[0]["route_or_trigger"] == "/ping"
+    assert eps[0]["confidence"] == "exact"

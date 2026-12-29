@@ -1255,7 +1255,7 @@ def _is_pocketbase_router_type(
     has_pocketbase: bool = False,
     raw_imports: dict[str, str] | None = None,
 ) -> bool:
-    low = type_text.lower()
+    low = re.sub(r"/v\d+\.", ".", type_text).lower()
     if raw_imports:
         head, sep, tail = type_text.lstrip("*&").partition(".")
         if sep and head in raw_imports:
@@ -1271,7 +1271,7 @@ def _is_router_type(
     has_pocketbase: bool = False,
     raw_imports: dict[str, str] | None = None,
 ) -> str | None:
-    low = type_text.lower()
+    low = re.sub(r"/v\d+\.", ".", type_text).lower()
     for keys, fw in (
         (("gin.engine", "gin.routergroup", "gin.irouter", "gin.iroutes"), "gin"),
         (("echo.echo", "echo.group"), "echo"),
@@ -1311,9 +1311,8 @@ def _struct_field_router_info(
     )
     if fw is None:
         return None
-    is_root = any(
-        k in ftype.lower() for k in ("gin.engine", "echo.echo", "chi.mux", "http.servemux")
-    )
+    ftype_norm = re.sub(r"/v\d+\.", ".", ftype).lower()
+    is_root = any(k in ftype_norm for k in ("gin.engine", "echo.echo", "chi.mux", "http.servemux"))
     return fw, is_root
 
 
@@ -3879,7 +3878,7 @@ class GoPlugin(LanguagePlugin):
             order_pos: int,
         ) -> list[ComposedPath[GoGuard]]:
             if not inline_known:
-                suffix = _join_route(inline_pfx, route_path) if inline_pfx else route_path
+                suffix = _join_route(inline_pfx, route_path)
                 return [
                     ComposedPath(
                         full_path=suffix,
@@ -3888,7 +3887,7 @@ class GoPlugin(LanguagePlugin):
                         login_decidable=False,
                     )
                 ]
-            joined = _join_route(inline_pfx, route_path) if inline_pfx else route_path
+            joined = _join_route(inline_pfx, route_path)
             if node_id is None:
                 return [
                     ComposedPath(
@@ -3966,6 +3965,8 @@ class GoPlugin(LanguagePlugin):
                     fw, _ = sf
                     return (fw, (rel_path, enclosing_fq or "", txt), "", True, [], [])
                 return None
+            if (ctor_fw := router_info_from_rhs(node)) is not None:
+                return (ctor_fw, None, "", True, [], [])
             fn = node.child_by_field_name("function")
             if fn is None or fn.type != "selector_expression":
                 return None
@@ -4357,6 +4358,7 @@ class GoPlugin(LanguagePlugin):
             router_auth: dict[str, tuple[list[str], list[str]]] | None = None,
             cobra_cmd_runs: dict[str, str] | None = None,
             enclosing_fq: str | None = None,
+            non_router_vars: set[str] | None = None,
         ) -> None:
             if params_node is None:
                 return
@@ -4385,10 +4387,14 @@ class GoPlugin(LanguagePlugin):
                                     r_fw,
                                     (rel_path, enclosing_fq or "", sub.start_byte),
                                 )
+                                if non_router_vars is not None:
+                                    non_router_vars.discard(pname)
                                 if router_auth is not None:
                                     router_auth.pop(pname, None)
                             else:
                                 routers.pop(pname, None)
+                                if non_router_vars is not None and not is_pb_serve_event:
+                                    non_router_vars.add(pname)
                                 if router_auth is not None:
                                     router_auth.pop(pname, None)
                             if is_pb_serve_event:
@@ -4522,12 +4528,16 @@ class GoPlugin(LanguagePlugin):
             routers: dict[str, Router],
             router_auth: dict[str, tuple[list[str], list[str]]],
             cobra_cmd_runs: dict[str, str],
+            non_router_vars: set[str] | None = None,
         ) -> None:
             # Statements in a block are visited in source order so `v1 := r.Group(...)`
             # and `r.Use(auth)` propagate sequentially.
+            if non_router_vars is None:
+                non_router_vars = set()
             if node.type in _GO_SCOPE_NODES:
                 routers, local_types = dict(routers), dict(local_types)
                 cobra_cmd_runs = dict(cobra_cmd_runs)
+                non_router_vars = set(non_router_vars)
                 # A name declared in here ends here; the lists inside stay shared.
                 for name in routers:
                     router_auth.setdefault(name, ([], []))
@@ -4543,6 +4553,7 @@ class GoPlugin(LanguagePlugin):
                     router_auth,
                     cobra_cmd_runs,
                     enclosing_fq=enclosing_fq,
+                    non_router_vars=non_router_vars,
                 )
                 ps = node.child_by_field_name("parameters")
                 for param in ps.named_children if ps else ():
@@ -4613,7 +4624,21 @@ class GoPlugin(LanguagePlugin):
                                         (rel_path, enclosing_fq or "", lnode.start_byte),
                                     )
                                     router_auth.pop(lname, None)
+                                    non_router_vars.discard(lname)
                                     bound_router = True
+                                elif not bound_router and (
+                                    fq in ret_types
+                                    or any(
+                                        pkg in fq
+                                        for pkg in (
+                                            "go.uber.org/zap",
+                                            "github.com/rs/zerolog",
+                                            "log/slog",
+                                            "github.com/sirupsen/logrus",
+                                        )
+                                    )
+                                ):
+                                    non_router_vars.add(lname)
                         elif unwrapped is not None and unwrapped.type == "composite_literal":
                             tnode = unwrapped.child_by_field_name("type")
                             ttext = _unwrap_type_name(tnode, source_bytes)
@@ -4631,10 +4656,15 @@ class GoPlugin(LanguagePlugin):
                                         (rel_path, enclosing_fq or "", lnode.start_byte),
                                     )
                                     router_auth.pop(lname, None)
+                                    non_router_vars.discard(lname)
                                     bound_router = True
+                                elif not bound_router:
+                                    non_router_vars.add(lname)
                         if not bound_router:
                             routers.pop(lname, None)
                             router_auth.pop(lname, None)
+                        else:
+                            non_router_vars.discard(lname)
 
             elif node.type == "var_spec":
                 tnode = node.child_by_field_name("type")
@@ -4657,9 +4687,12 @@ class GoPlugin(LanguagePlugin):
                                     (rel_path, enclosing_fq or "", sub.start_byte),
                                 )
                                 router_auth.pop(vname, None)
+                                non_router_vars.discard(vname)
                             else:
                                 routers.pop(vname, None)
                                 router_auth.pop(vname, None)
+                                if ttext:
+                                    non_router_vars.add(vname)
 
             elif node.type == "composite_literal" and has_cobra:
                 tnode = node.child_by_field_name("type")
@@ -4855,6 +4888,7 @@ class GoPlugin(LanguagePlugin):
                                 sub_routers,
                                 sub_auth,
                                 sub_cobra,
+                                set(non_router_vars),
                             )
                         return
 
@@ -4907,6 +4941,8 @@ class GoPlugin(LanguagePlugin):
                             resolve_chain=resolve_chain,
                             struct_fields=struct_fields,
                             known_fqnames=known_fqnames,
+                            non_router_vars=non_router_vars,
+                            resolve_fn_node=resolve_fn_node,
                             add_ep=add_ep,
                         )
 
@@ -4935,6 +4971,7 @@ class GoPlugin(LanguagePlugin):
                     fn_routers = dict(routers)
                     fn_auth = {k: (list(m), list(p)) for k, (m, p) in router_auth.items()}
                     fn_cobra = dict(cobra_cmd_runs)
+                    fn_non_routers = set(non_router_vars)
                     seed_param_types(
                         child.child_by_field_name("receiver"),
                         fn_types,
@@ -4942,6 +4979,7 @@ class GoPlugin(LanguagePlugin):
                         fn_auth,
                         fn_cobra,
                         enclosing_fq=child_fq,
+                        non_router_vars=fn_non_routers,
                     )
                     seed_param_types(
                         child.child_by_field_name("parameters"),
@@ -4950,6 +4988,7 @@ class GoPlugin(LanguagePlugin):
                         fn_auth,
                         fn_cobra,
                         enclosing_fq=child_fq,
+                        non_router_vars=fn_non_routers,
                     )
                     body = child.child_by_field_name("body")
                     if body is not None:
@@ -4961,6 +5000,7 @@ class GoPlugin(LanguagePlugin):
                             fn_routers,
                             fn_auth,
                             fn_cobra,
+                            fn_non_routers,
                         )
                     fn_locals[0] = frozenset()
                 else:
@@ -4972,6 +5012,7 @@ class GoPlugin(LanguagePlugin):
                         routers,
                         router_auth,
                         cobra_cmd_runs,
+                        non_router_vars,
                     )
 
         visit_block(root, None, None, {}, {}, {}, {})
@@ -5019,6 +5060,8 @@ class GoPlugin(LanguagePlugin):
         resolve_chain: Any,
         struct_fields: dict[tuple[str, str], str],
         known_fqnames: set[str] | frozenset[str] = frozenset(),
+        non_router_vars: AbstractSet[str] = frozenset(),
+        resolve_fn_node: Any = None,
         add_ep: Any,
     ) -> None:
         if not args:
@@ -5038,7 +5081,20 @@ class GoPlugin(LanguagePlugin):
         ) is not None:
             fw, node_id, inline_pfx, inline_known, base_mw, base_pmw = chain
         else:
-            fw, node_id, inline_pfx, inline_known = "", None, "", True
+            is_net_http_pkg = "net/http" in raw_imports_by_local.get(recv, "")
+            is_internal_zero_arg_factory = False
+            if (
+                operand is not None
+                and operand.type == "call_expression"
+                and resolve_fn_node is not None
+                and not _arg_nodes(operand.child_by_field_name("arguments"))
+            ):
+                op_fn = operand.child_by_field_name("function")
+                if op_fn is not None:
+                    op_fq, op_int = resolve_fn_node(op_fn, local_types, recv_struct_fq)
+                    is_internal_zero_arg_factory = op_int and op_fq in known_fqnames
+            fw, node_id, inline_pfx = "", None, ""
+            inline_known = is_net_http_pkg or is_internal_zero_arg_factory
             base_mw, base_pmw = [], []
 
         def _untyped_recv_ok(fw_pkg: str) -> bool:
@@ -5103,6 +5159,24 @@ class GoPlugin(LanguagePlugin):
         raw_pat = eval_str(rc.path) if rc is not None else None
         if rc is None or raw_pat is None:
             return
+        if (
+            not fw
+            and "net/http" not in raw_imports_by_local.get(recv, "")
+            and not raw_pat.startswith("/")
+        ):
+            if recv in non_router_vars:
+                return
+            hnode = rc.handler
+            is_plausible_handler = hnode is not None and (
+                hnode.type in ("func_literal", "selector_expression", "call_expression")
+                or (
+                    hnode.type == "identifier"
+                    and resolve_fn_node is not None
+                    and resolve_fn_node(hnode, local_types, recv_struct_fq)[1]
+                )
+            )
+            if not is_plausible_handler:
+                return
         http_method = rc.method
         if kind == "net_http":
             parsed_method, raw_pat = _split_http_pattern(raw_pat)
