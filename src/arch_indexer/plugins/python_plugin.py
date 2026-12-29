@@ -5768,9 +5768,7 @@ class PythonPlugin(LanguagePlugin):
                                         ),
                                     )
                                 elif "." not in tgt:
-                                    init_scope.bind(
-                                        tgt, cls_fq, wn.end_byte, is_factory=is_factory
-                                    )
+                                    init_scope.bind(tgt, cls_fq, wn.end_byte, is_factory=is_factory)
                             else:
                                 _clear_init_targets(targets, wn.end_byte)
                         else:

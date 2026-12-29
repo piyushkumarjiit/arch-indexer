@@ -776,8 +776,14 @@ def test_three_function_level_conflicting_imports_stay_unlinked(tmp_path: Path) 
         "        (dep) = B()\n        self.dep = dep\n",
         "        if (dep := make_b()):\n            self.dep = dep\n",
         "        for dep in items:\n            self.dep = dep\n",
-        "        if other:\n            self.dep, _ = make_pair()\n        else:\n            self.dep = dep\n",
-        "        if other:\n            self.dep = B()\n        else:\n            self.dep = dep\n",
+        (
+            "        if other:\n            self.dep, _ = make_pair()\n"
+            "        else:\n            self.dep = dep\n"
+        ),
+        (
+            "        if other:\n            self.dep = B()\n"
+            "        else:\n            self.dep = dep\n"
+        ),
     ],
     ids=[
         "self_attr_tuple",
@@ -902,11 +908,17 @@ def test_class_body_augassign_and_module_rebind_scoping(tmp_path: Path) -> None:
         ("        self.dep = None\n        self.dep = A()\n", "app.types.A.run"),
         ("        self.dep = A()\n        self.dep = None\n", "app.types.A.run"),
         (
-            "        if flag:\n            self.dep = None\n        else:\n            self.dep = A()\n",
+            (
+                "        if flag:\n            self.dep = None\n"
+                "        else:\n            self.dep = A()\n"
+            ),
             "app.types.A.run",
         ),
         (
-            "        if flag:\n            self.dep = A()\n        else:\n            self.dep = None\n",
+            (
+                "        if flag:\n            self.dep = A()\n"
+                "        else:\n            self.dep = None\n"
+            ),
             "app.types.A.run",
         ),
         ("        self.dep = None\n        self.dep = A()\n        self.dep = B()\n", None),
