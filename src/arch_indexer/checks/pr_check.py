@@ -988,6 +988,7 @@ def _collect_sensitive_areas(
     base_docs: Path,
     base_graph: Mapping[str, Any],
     base_cfg: Any,
+    source_overviews: Sequence[Path] = (),
 ) -> list[str]:
     if not pr_opts.sensitive_paths and not pr_opts.sensitive_parts:
         return []
@@ -1013,8 +1014,11 @@ def _collect_sensitive_areas(
             part_lookup[pid.removeprefix("part:")] = pid
         _register_parts_lookup(part_lookup, head_graph.get("parts"))
         _register_parts_lookup(part_lookup, base_graph.get("parts"))
-        for docs_root in (head_docs, base_docs):
-            ov_path = docs_root / "arch" / "overview.json"
+        overview_paths = (
+            *(docs_root / "arch" / "overview.json" for docs_root in (head_docs, base_docs)),
+            *source_overviews,
+        )
+        for ov_path in overview_paths:
             if ov_path.is_file():
                 ov = json.loads(ov_path.read_text(encoding="utf-8"))
                 if isinstance(ov, Mapping):
@@ -1354,6 +1358,10 @@ def run_pr_check(
             base_docs=base_docs,
             base_graph=base_graph,
             base_cfg=base_cfg,
+            source_overviews=(
+                repo / docs_dir / "arch" / "overview.json",
+                base_dir / docs_dir / "arch" / "overview.json",
+            ),
         )
     _apply_suppressions(
         findings,

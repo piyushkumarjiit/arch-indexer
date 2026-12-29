@@ -1281,6 +1281,7 @@ def test_sensitive_paths_on_no_code_changes_pr(tmp_path: Path) -> None:
     assert res["status"] == "no_code_changes"
     assert res["sensitive_areas"] == ["certs/** (changed)"]
 
+    (repo / "notes").mkdir()
     _git(repo, "mv", "certs/server.pem", "notes/server.pem")
     _git(repo, "commit", "-m", "move cert out")
     moved = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True)
