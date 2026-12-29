@@ -696,19 +696,24 @@ def _query_impacted_files(
                 ).fetchall()
                 impacted.update(row[0] for row in rows)
         if reindexed_paths:
-            ev_rows = store.conn.execute(
-                "SELECT DISTINCT file_path, auth_evidence FROM entrypoints "
-                "WHERE auth_evidence IS NOT NULL AND auth_evidence != ''"
-            ).fetchall()
-            for ep_fp, raw_ev in ev_rows:
-                try:
-                    items = json.loads(raw_ev) if raw_ev.startswith("[") else [raw_ev]
-                except (TypeError, ValueError):
-                    continue
-                if isinstance(items, list) and any(
-                    isinstance(it, str) and it.rsplit(":", 1)[0] in reindexed_paths for it in items
-                ):
-                    impacted.add(ep_fp)
+            ep_cols = {
+                row[1] for row in store.conn.execute('PRAGMA table_info("entrypoints")').fetchall()
+            }
+            if "auth_evidence" in ep_cols:
+                ev_rows = store.conn.execute(
+                    "SELECT DISTINCT file_path, auth_evidence FROM entrypoints "
+                    "WHERE auth_evidence IS NOT NULL AND auth_evidence != ''"
+                ).fetchall()
+                for ep_fp, raw_ev in ev_rows:
+                    try:
+                        items = json.loads(raw_ev) if raw_ev.startswith("[") else [raw_ev]
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(items, list) and any(
+                        isinstance(it, str) and it.rsplit(":", 1)[0] in reindexed_paths
+                        for it in items
+                    ):
+                        impacted.add(ep_fp)
     return impacted
 
 

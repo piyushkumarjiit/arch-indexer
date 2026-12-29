@@ -719,3 +719,29 @@ def test_cross_unit_guard_line_shift_updates_auth_evidence(tmp_path: Path) -> No
         ]
         assert len(eps2) == 1
         assert json.loads(eps2[0]["auth_evidence"]) == ["packages/auth/src/guard.ts:6"]
+
+
+def test_query_impacted_files_handles_pre_auth_evidence_db(tmp_path: Path) -> None:
+    from arch_indexer.indexer import _query_impacted_files
+
+    db_path = tmp_path / "index.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE entrypoints ("
+        "kind TEXT, name TEXT, method TEXT, route_or_trigger TEXT, "
+        "file_path TEXT, line INTEGER, symbol_fqname TEXT, auth_symbols_json TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO entrypoints VALUES ('http', 'handler', 'GET', '/api/a', 'a.ts', 1, 'a.handler', '[]')"
+    )
+    conn.commit()
+    conn.close()
+
+    impacted = _query_impacted_files(
+        db_path,
+        set(),
+        set(),
+        http_route_config_changed=False,
+        reindexed_paths={"lib/auth.ts"},
+    )
+    assert impacted == set()

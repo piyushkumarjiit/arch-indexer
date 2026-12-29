@@ -3434,3 +3434,84 @@ def test_library_guard_without_line_stores_empty_string():
     assert res.status == AUTH_STATUS_PROTECTED
     assert res.auth_symbols == ["jwtGuard"]
     assert res.auth_evidence == [""]
+
+
+def test_summarized_helper_preserves_refusal_line():
+    from arch_indexer.core.auth_resolver import HONO_SEMANTICS, NEXT_APP_SEMANTICS
+
+    helper_throw = (
+        "export function requireUser(req) {\n"
+        "  if (!req.user) {\n"
+        "    throw new UnauthorizedError();\n"
+        "  }\n"
+        "  return req.user;\n"
+        "}\n"
+    )
+    route_assign = (
+        "export function GET(req) {\n"
+        "  const user = requireUser(req);\n"
+        "  return Response.json(user);\n"
+        "}\n"
+    )
+    res_assign = resolve_guards(
+        [GuardRef("GET", "src/route.ts")],
+        _make_resolver({"src/route.ts": route_assign, "src/helper.ts": helper_throw}),
+        NEXT_APP_SEMANTICS,
+    )
+    assert res_assign.status == AUTH_STATUS_PROTECTED
+    assert res_assign.auth_evidence == ["src/helper.ts:3"]
+
+    route_stmt = (
+        "export function GET(req) {\n"
+        "  requireUser(req);\n"
+        "  return Response.json({ ok: true });\n"
+        "}\n"
+    )
+    res_stmt = resolve_guards(
+        [GuardRef("GET", "src/route.ts")],
+        _make_resolver({"src/route.ts": route_stmt, "src/helper.ts": helper_throw}),
+        NEXT_APP_SEMANTICS,
+    )
+    assert res_stmt.status == AUTH_STATUS_PROTECTED
+    assert res_stmt.auth_evidence == ["src/helper.ts:3"]
+
+    helper_hono = "export function deny(c) {\n  return c.json({ error: 'nope' }, 401);\n}\n"
+    mw_hono = (
+        "export async function authMw(c, next) {\n"
+        "  if (!c.get('user')) {\n"
+        "    return deny(c);\n"
+        "  }\n"
+        "  await next();\n"
+        "}\n"
+    )
+    res_hono = resolve_guards(
+        [GuardRef("authMw", "src/mw.ts")],
+        _make_resolver({"src/mw.ts": mw_hono, "src/helper.ts": helper_hono}),
+        HONO_SEMANTICS,
+    )
+    assert res_hono.status == AUTH_STATUS_PROTECTED
+    assert res_hono.auth_evidence == ["src/helper.ts:2"]
+
+
+def test_finally_cleanup_does_not_overwrite_refusal_line():
+    from arch_indexer.core.auth_resolver import NEXT_APP_SEMANTICS
+
+    src = (
+        "export function GET(req) {\n"
+        "  try {\n"
+        "    if (!req.user) {\n"
+        "      throw new UnauthorizedError();\n"
+        "    }\n"
+        "    return Response.json({ ok: true });\n"
+        "  } finally {\n"
+        "    console.log('done');\n"
+        "  }\n"
+        "}\n"
+    )
+    res = resolve_guards(
+        [GuardRef("GET", "src/route.ts")],
+        _make_resolver({"src/route.ts": src}),
+        NEXT_APP_SEMANTICS,
+    )
+    assert res.status == AUTH_STATUS_PROTECTED
+    assert res.auth_evidence == ["src/route.ts:4"]

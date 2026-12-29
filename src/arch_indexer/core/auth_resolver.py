@@ -610,7 +610,11 @@ class TypeScriptReader:
         except _Exit as left:
             if left.args[0] == "unresolved":
                 raise
-            self.stmt(final)
+            saved_at = self.at
+            try:
+                self.stmt(final)
+            finally:
+                self.at = saved_at
             raise
         self.stmt(final)
 
@@ -1208,10 +1212,12 @@ class TypeScriptReader:
             if self.ctx.framework.nest_guard:
                 raise _Exit("unresolved", UNDEF)
             return self.invoke(fn, args)
-        for i, (how, val, seen) in enumerate(found):
+        for i, (how, val, seen, at) in enumerate(found):
             last = i == len(found) - 1
             if last or (self._choose_kind("cmp") if "cmp" in seen else self.choose()):
                 self.seen |= seen
+                if at:
+                    self.at = at
                 if how == "return":
                     return val
                 raise _Exit(how, val)
@@ -1220,7 +1226,7 @@ class TypeScriptReader:
     def explore(self, fn: Val, args: list[Val]) -> list[Any] | None:
         """Every distinct ``(how, value, kinds seen)`` of a call; None if it changes the request."""
         outer = (self.plan, self.pos, self.seen, self.cmp_prefixes)
-        found: dict[str, tuple[str, Val, set[str]]] = {}
+        found: dict[str, list[Any]] = {}
         shared = self.env.maps[-1]
         before, sent, was_written = (
             dict(shared),
@@ -1230,7 +1236,7 @@ class TypeScriptReader:
         self.plan = []
         try:
             for _ in range(MAX_PATHS):
-                self.pos, self.seen, self.cmp_prefixes = 0, set(), []
+                self.pos, self.seen, self.cmp_prefixes, self.at = 0, set(), [], ""
                 try:
                     how, val = "return", self.invoke(fn, args)
                 except _Exit as left:
@@ -1241,16 +1247,18 @@ class TypeScriptReader:
                 if (self.code, self.sent, self.session_written) != (sent[0], sent[1], was_written):
                     return None
                 key = repr((how, val, "id" in self.seen, "cmp" in self.seen))
-                old = found.setdefault(key, (how, val, set()))
+                old = found.setdefault(key, [how, val, set(), ""])
                 old[2].update(self.seen)
+                if self.at and not old[3]:
+                    old[3] = self.at
                 if how == "unresolved":
-                    return [old]
+                    return [tuple(old)]
                 while self.plan and not self.plan[-1]:
                     self.plan.pop()
                 if not self.plan:
-                    return list(found.values())
+                    return [tuple(v) for v in found.values()]
                 self.plan[-1] = False
-            return [("unresolved", UNDEF, set())]
+            return [("unresolved", UNDEF, set(), "")]
         finally:
             shared.clear()
             shared.update(before)
