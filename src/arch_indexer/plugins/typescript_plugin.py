@@ -330,7 +330,10 @@ def _exported_top_level_decl(root_node: Node, source_bytes: bytes, sym_name: str
                     if d.type != "variable_declarator":
                         continue
                     n_node = d.child_by_field_name("name")
-                    if n_node is not None and _get_node_text(n_node, source_bytes).strip() == sym_name:
+                    if (
+                        n_node is not None
+                        and _get_node_text(n_node, source_bytes).strip() == sym_name
+                    ):
                         return d.child_by_field_name("value") or d
             elif decl.type in (
                 "function_declaration",
@@ -359,7 +362,10 @@ def _exported_top_level_decl(root_node: Node, source_bytes: bytes, sym_name: str
                 if d.type != "variable_declarator":
                     continue
                 n_node = d.child_by_field_name("name")
-                if n_node is not None and _get_node_text(n_node, source_bytes).strip() in needed_locals:
+                if (
+                    n_node is not None
+                    and _get_node_text(n_node, source_bytes).strip() in needed_locals
+                ):
                     return d.child_by_field_name("value") or d
         elif child.type in (
             "function_declaration",
