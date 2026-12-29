@@ -72,16 +72,27 @@ def test_s3_kafka_mqtt_carry_dual_properties(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("canonical", "code", "expected_leaves_system"),
     [
-        ("gcs", "import google.cloud.storage\ndef f(): return google.cloud.storage.Client()\n", True),
+        (
+            "gcs",
+            "import google.cloud.storage\ndef f(): return google.cloud.storage.Client()\n",
+            True,
+        ),
         (
             "azure-blob",
-            "from azure.storage.blob import BlobServiceClient\ndef f(): return BlobServiceClient('u')\n",
+            (
+                "from azure.storage.blob import BlobServiceClient\n"
+                "def f(): return BlobServiceClient('u')\n"
+            ),
             True,
         ),
         ("sqs", "import boto3\ndef f(): return boto3.client('sqs')\n", True),
         ("rabbitmq", "import pika\ndef f(): return pika.BlockingConnection()\n", True),
         ("postgres", "import psycopg2\ndef f(): return psycopg2.connect('d')\n", False),
-        ("filesystem", "def f():\n    with open('local.txt', 'w') as fh:\n        fh.write('x')\n", False),
+        (
+            "filesystem",
+            "def f():\n    with open('local.txt', 'w') as fh:\n        fh.write('x')\n",
+            False,
+        ),
     ],
 )
 def test_file_stores_queues_and_databases_dual_properties(

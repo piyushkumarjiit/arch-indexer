@@ -955,9 +955,8 @@ def _collect_boundaries(
             fp.endswith(".cs") and fqname.startswith("System.Net.Http.")
         )
         if ref_kind == "call":
-            if (
-                _is_js_ts_file(fp, ecos)
-                and (fqname in _GLOBAL_HTTP_CALLEES or fqname in _GLOBAL_JS_FS_CALLEES)
+            if _is_js_ts_file(fp, ecos) and (
+                fqname in _GLOBAL_HTTP_CALLEES or fqname in _GLOBAL_JS_FS_CALLEES
             ):
                 should_consider = True
             elif _is_js_ts_file(fp, ecos) and fp in node_fs_files and fqname in _NODE_FS_CALLS:
