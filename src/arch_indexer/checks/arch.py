@@ -1253,6 +1253,14 @@ def format_arch_report_text(report: ArchCheckReport) -> str:
             "unprotected mutating route(s) (advisory), "
             f"{audit_summary.get('potential_secrets', 0)} potential secret(s) (advisory)"
         )
+        unread_files = report.ai_audit.get("unread_files") or ()
+        if unread_files:
+            preview = ", ".join(f"{u['file']} ({u['reason']})" for u in unread_files[:5])
+            extra = f", ... (+{len(unread_files) - 5} more)" if len(unread_files) > 5 else ""
+            lines.append(f"  not checked: {len(unread_files)} file(s): {preview}{extra}")
+        not_run = report.ai_audit.get("not_run") or ()
+        if not_run:
+            lines.append(f"  not run: {', '.join(str(x) for x in not_run)}")
         for route in report.ai_audit.get("dead_fe_routes", ()):
             loc = f"{route['file']}:{route['line']}" if route.get("file") else "unknown"
             lines.append(f"  DEAD_FE_ROUTE: {route['method']} {route['route']} ({loc})")

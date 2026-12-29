@@ -8,6 +8,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -161,11 +162,71 @@ _REPO_FILES_CACHE_TL = threading.local()
 def repo_files_cache() -> Any:
     """Cache ``get_repo_files`` results within a single indexing pass."""
     prev = getattr(_REPO_FILES_CACHE_TL, "cache", None)
+    prev_dirs = getattr(_REPO_FILES_CACHE_TL, "unread_dirs", None)
     _REPO_FILES_CACHE_TL.cache = {} if prev is None else prev
+    _REPO_FILES_CACHE_TL.unread_dirs = {} if prev_dirs is None else prev_dirs
     try:
         yield
     finally:
         _REPO_FILES_CACHE_TL.cache = prev
+        _REPO_FILES_CACHE_TL.unread_dirs = prev_dirs
+
+
+def get_unreadable_dirs(repo_path: Path | str) -> list[str]:
+    """Return sorted relative directory paths that failed ``os.walk`` in the active pass."""
+    repo = Path(repo_path).resolve()
+    unread_dirs_map: dict[Path, set[str]] | None = getattr(
+        _REPO_FILES_CACHE_TL, "unread_dirs", None
+    )
+    if unread_dirs_map is None:
+        return []
+    return sorted(unread_dirs_map.get(repo, ()))
+
+
+_GIT_UNREADABLE_DIR_RE = re.compile(r"could not open directory '([^']+)':")
+
+
+def _record_unreadable_dir(
+    unread_dirs_map: dict[Path, set[str]] | None,
+    repo: Path,
+    raw_dir: str | Path,
+) -> None:
+    if unread_dirs_map is None:
+        return
+    p = Path(raw_dir)
+    if p.is_absolute():
+        try:
+            rel_dir = p.resolve().relative_to(repo).as_posix()
+        except ValueError:
+            rel_dir = str(raw_dir)
+    else:
+        rel_dir = p.as_posix().strip("/")
+    if (
+        rel_dir
+        and rel_dir != "."
+        and not any(part in EXCLUDED_DIR_NAMES for part in Path(rel_dir).parts)
+    ):
+        unread_dirs_map.setdefault(repo, set()).add(rel_dir)
+
+
+def _record_unreadable_ancestor(
+    unread_dirs_map: dict[Path, set[str]] | None,
+    repo: Path,
+    rel_path: str,
+) -> None:
+    if unread_dirs_map is None:
+        return
+    cur = repo
+    for part in Path(rel_path).parts:
+        cur = cur / part
+        try:
+            cur.stat()
+        except PermissionError:
+            if cur.parent != repo:
+                _record_unreadable_dir(unread_dirs_map, repo, cur.parent)
+            return
+        except OSError:
+            return
 
 
 def get_repo_files(repo_path: Path | str, *, include_tests: bool = False) -> list[str]:
@@ -180,6 +241,10 @@ def get_repo_files(repo_path: Path | str, *, include_tests: bool = False) -> lis
             return list(cached)
     if not repo.is_dir():
         raise NotADirectoryError(f"Repository is not a readable directory: {repo}")
+
+    unread_dirs_map: dict[Path, set[str]] | None = getattr(
+        _REPO_FILES_CACHE_TL, "unread_dirs", None
+    )
 
     # Try git ls-files if inside a git repository
     with contextlib.suppress(subprocess.SubprocessError, OSError):
@@ -202,19 +267,30 @@ def get_repo_files(repo_path: Path | str, *, include_tests: bool = False) -> lis
                     "--exclude-standard",
                 ],
                 capture_output=True,
+                env={**os.environ, "LC_ALL": "C"},
                 check=False,
             )
             if ls_res.returncode == 0:
+                if unread_dirs_map is not None and ls_res.stderr:
+                    stderr_text = os.fsdecode(ls_res.stderr)
+                    for match in _GIT_UNREADABLE_DIR_RE.finditer(stderr_text):
+                        _record_unreadable_dir(unread_dirs_map, repo, match.group(1))
                 rel_paths = [
                     os.fsdecode(raw_path) for raw_path in ls_res.stdout.split(b"\0") if raw_path
                 ]
                 bundle_dirs = _generated_bundle_dirs(rel_paths)
                 files = []
                 for rel_path in rel_paths:
-                    if (
-                        not is_path_excluded(rel_path, bundle_dirs, include_tests=include_tests)
-                        and (repo / rel_path).is_file()
-                    ):
+                    if is_path_excluded(rel_path, bundle_dirs, include_tests=include_tests):
+                        continue
+                    try:
+                        st = (repo / rel_path).stat()
+                    except PermissionError:
+                        _record_unreadable_ancestor(unread_dirs_map, repo, rel_path)
+                        continue
+                    except OSError:
+                        continue
+                    if stat.S_ISREG(st.st_mode):
                         files.append(rel_path)
                 result = sorted(files)
                 if active_cache is not None:
@@ -222,8 +298,12 @@ def get_repo_files(repo_path: Path | str, *, include_tests: bool = False) -> lis
                 return list(result)
 
     # Fallback to filesystem walk
+    def _on_walk_error(err: OSError) -> None:
+        if err.filename:
+            _record_unreadable_dir(unread_dirs_map, repo, err.filename)
+
     files = []
-    for root, dirs, filenames in os.walk(repo):
+    for root, dirs, filenames in os.walk(repo, onerror=_on_walk_error):
         # Prune excluded directories in-place
         dirs[:] = [d for d in dirs if d not in EXCLUDED_DIR_NAMES]
         for f in filenames:

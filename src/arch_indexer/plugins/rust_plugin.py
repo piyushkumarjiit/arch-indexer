@@ -19,7 +19,7 @@ from arch_indexer.core.source_scope import is_test_path
 from arch_indexer.core.toolchain import EXCLUDED_DIR_NAMES, get_repo_files
 from arch_indexer.facts import extract_facts
 from arch_indexer.facts.columns import LineColumns
-from arch_indexer.facts.definitions import definition_extras
+from arch_indexer.facts.definitions import definition_extras, parse_with_error_line
 from arch_indexer.facts.extract import (
     _RUST_CHAIN_WRAPPERS,
     _rust_rewrite_path,
@@ -1675,21 +1675,22 @@ class RustPlugin(LanguagePlugin):
                 source_bytes = full_path.read_bytes()
             except OSError:
                 continue
-            tree = self._parser.parse(source_bytes)
+            tree, error_line = parse_with_error_line(self._parser, source_bytes)
             module_name = _module_for_rust_file(rel_path, unit_dir_rel, crate_name)
-            file_records.append(
-                {
-                    "path": rel_path,
-                    "language": "rust",
-                    "sha256": hashlib.sha256(source_bytes).hexdigest(),
-                    "line_count": len(source_bytes.splitlines()),
-                    "module": module_name,
-                    "tier": IndexingTier.TIER2.value,
-                    "fallback_reason": "tool_unavailable",
-                    "ecosystem": ecosystem_for_language("rust"),
-                    "is_test": is_test_path(rel_path),
-                }
-            )
+            file_rec: dict[str, Any] = {
+                "path": rel_path,
+                "language": "rust",
+                "sha256": hashlib.sha256(source_bytes).hexdigest(),
+                "line_count": len(source_bytes.splitlines()),
+                "module": module_name,
+                "tier": IndexingTier.TIER2.value,
+                "fallback_reason": "tool_unavailable",
+                "ecosystem": ecosystem_for_language("rust"),
+                "is_test": is_test_path(rel_path),
+            }
+            if error_line is not None:
+                file_rec["syntax_error_line"] = error_line
+            file_records.append(file_rec)
             self._extract_container_symbols(
                 tree.root_node,
                 source_bytes,

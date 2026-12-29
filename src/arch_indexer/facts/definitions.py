@@ -6,7 +6,7 @@ import ast
 import re
 from typing import Any
 
-from tree_sitter import Node
+from tree_sitter import Node, Parser, Tree
 
 from arch_indexer.facts.columns import LineColumns
 
@@ -79,3 +79,27 @@ def definition_extras(
         "end_col": columns.col(node.end_point[0], node.end_point[1]),
         "docstring": docstring,
     }
+
+
+def _first_syntax_error_line(root: Node) -> int:
+    """Return 1-based line of the first tree-sitter syntax error under ``root``."""
+    stack: list[Node] = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == "ERROR" or node.is_missing:
+            return node.start_point[0] + 1
+        err_children = [c for c in node.children if c.has_error]
+        if err_children:
+            stack.extend(reversed(err_children))
+        elif node.is_error:
+            return node.start_point[0] + 1
+    return root.start_point[0] + 1
+
+
+def parse_with_error_line(parser: Parser, source_bytes: bytes) -> tuple[Tree, int | None]:
+    """Parse ``source_bytes`` and return ``(tree, first_syntax_error_line)``."""
+    tree = parser.parse(source_bytes)
+    root = tree.root_node
+    if not root.has_error:
+        return tree, None
+    return tree, _first_syntax_error_line(root)

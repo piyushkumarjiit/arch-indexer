@@ -30,7 +30,7 @@ from arch_indexer.core.toolchain import (
 )
 from arch_indexer.facts import extract_facts
 from arch_indexer.facts.columns import LineColumns
-from arch_indexer.facts.definitions import definition_extras
+from arch_indexer.facts.definitions import definition_extras, parse_with_error_line
 from arch_indexer.plugins.base import (
     DEFAULT_FALLBACK_MESSAGE_CHARS,
     FallbackSignal,
@@ -2972,21 +2972,22 @@ class JavaPlugin(LanguagePlugin):
             line_count = len(lines)
             sha256 = hashlib.sha256(source_bytes).hexdigest()
 
-            tree = self.parser.parse(source_bytes)
+            tree, error_line = parse_with_error_line(self.parser, source_bytes)
             pkg_name = self._extract_package(tree.root_node, source_bytes)
 
-            file_records.append(
-                {
-                    "path": rel_path,
-                    "language": "java",
-                    "sha256": sha256,
-                    "line_count": line_count,
-                    "module": pkg_name or unit.name,
-                    "tier": IndexingTier.TIER2.value,
-                    "fallback_reason": "tool_unavailable",
-                    "ecosystem": ecosystem_for_language("java"),
-                }
-            )
+            file_rec: dict[str, Any] = {
+                "path": rel_path,
+                "language": "java",
+                "sha256": sha256,
+                "line_count": line_count,
+                "module": pkg_name or unit.name,
+                "tier": IndexingTier.TIER2.value,
+                "fallback_reason": "tool_unavailable",
+                "ecosystem": ecosystem_for_language("java"),
+            }
+            if error_line is not None:
+                file_rec["syntax_error_line"] = error_line
+            file_records.append(file_rec)
 
             self._collect_definitions(
                 tree.root_node,

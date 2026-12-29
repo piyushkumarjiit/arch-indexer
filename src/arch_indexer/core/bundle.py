@@ -746,13 +746,27 @@ def _normalize_health(
         (dict(s) for s in (raw_sccs or ()) if isinstance(s, Mapping)),
         key=lambda s: (int(s.get("size") or 0), list(s.get("modules") or ())),
     )
-    return {
+    out: dict[str, Any] = {
         "unprotected_mutating_routes": unprotected,
         "dead_fe_routes": dead_fe,
         "unwired_handlers": unwired,
         "potential_secrets": secrets,
         "sccs": sccs,
     }
+    unread_files = sorted(
+        (dict(u) for u in (src.get("unread_files") or ()) if isinstance(u, Mapping)),
+        key=lambda u: (
+            str(u.get("file") or ""),
+            str(u.get("check") or ""),
+            str(u.get("reason") or ""),
+        ),
+    )
+    if unread_files:
+        out["unread_files"] = unread_files
+    not_run = sorted({str(x) for x in (src.get("not_run") or ()) if x})
+    if not_run:
+        out["not_run"] = not_run
+    return out
 
 
 def build_bundle(
