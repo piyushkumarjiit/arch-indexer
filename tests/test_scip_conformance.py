@@ -18,6 +18,7 @@ def _populate_store(
     files: list[dict] | None = None,
     symbols: list[dict] | None = None,
     call_edges: list[dict] | None = None,
+    references: list[dict] | None = None,
     unresolved_refs: list[dict] | None = None,
 ) -> Path:
     store = IndexStore(db_path)
@@ -28,6 +29,8 @@ def _populate_store(
             store.insert_symbols(symbols)
         if call_edges:
             store.replace_call_edges(call_edges)
+        if references:
+            store.insert_references(references)
         if unresolved_refs:
             store.insert_unresolved_refs(unresolved_refs)
         store.conn.commit()
@@ -87,6 +90,24 @@ def _edge_rec(
         "file_path": file_path,
         "line": line,
         "edge_kind": edge_kind,
+    }
+
+
+def _ref_rec(
+    symbol_fqname: str,
+    file_path: str,
+    line: int,
+    col: int,
+    *,
+    ref_kind: str = "call",
+) -> dict:
+    return {
+        "symbol_fqname": symbol_fqname,
+        "file_path": file_path,
+        "line": line,
+        "col": col,
+        "ref_kind": ref_kind,
+        "ref_role": None,
     }
 
 
@@ -761,3 +782,430 @@ def test_duplicate_fqname_symbols_match_any_row(tmp_path: Path) -> None:
     assert py["missed"] == 0
     assert py["precision"] == 1.0
     assert py["recall"] == 1.0
+
+
+def _write_repo_file(repo: Path, rel_path: str, content: str) -> str:
+    import hashlib
+
+    full = repo / rel_path
+    full.parent.mkdir(parents=True, exist_ok=True)
+    data = content.encode("utf-8")
+    full.write_bytes(data)
+    return hashlib.sha256(data).hexdigest()
+
+
+def test_function_passed_as_argument_is_mention_not_missed(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    app_src = "def main():\n    apply(helper)\n"
+    lib_src = "def apply(fn):\n    return fn()\n\ndef helper():\n    return 1\n"
+    app_sha = _write_repo_file(repo, "app.py", app_src)
+    lib_sha = _write_repo_file(repo, "lib.py", lib_src)
+
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[_file_rec("app.py", sha256=app_sha), _file_rec("lib.py", sha256=lib_sha)],
+        symbols=[
+            _sym_rec("app.main", "main", "app.py", 1, end_line=2),
+            _sym_rec("lib.apply", "apply", "lib.py", 1, end_line=2),
+            _sym_rec("lib.helper", "helper", "lib.py", 4, end_line=5),
+        ],
+        call_edges=[
+            _edge_rec("app.main", "lib.apply", "app.py", 2),
+            _edge_rec("app.main", "lib.helper", "app.py", 2),
+        ],
+        references=[
+            _ref_rec("lib.apply", "app.py", 2, 4),
+            _ref_rec("lib.helper", "app.py", 2, 10),
+        ],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("app.py", sha256=app_sha, tier="tree-sitter"),
+            _file_rec("lib.py", sha256=lib_sha, tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("app.main", "main", "app.py", 1, end_line=2),
+            _sym_rec("lib.apply", "apply", "lib.py", 1, end_line=2),
+            _sym_rec("lib.helper", "helper", "lib.py", 4, end_line=5),
+        ],
+        call_edges=[_edge_rec("app.main", "lib.apply", "app.py", 2)],
+    )
+
+    report = compare_indexes(a_db, b_db, repo_root=repo)
+    py = report["languages"]["python"]
+    assert py["matched"] == 1
+    assert py["missed"] == 0
+    assert py["mentions"] == 1
+    assert py["recall"] == 1.0
+    assert py["old_recall"] == 0.5
+    text = format_report(report)
+    assert "mentions=1" in text
+
+
+def test_function_stored_in_list_is_mention_not_missed(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    app_src = "def main():\n    handlers = [helper]\n    return handlers\n"
+    lib_src = "def helper():\n    return 1\n"
+    app_sha = _write_repo_file(repo, "app.py", app_src)
+    lib_sha = _write_repo_file(repo, "lib.py", lib_src)
+
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[_file_rec("app.py", sha256=app_sha), _file_rec("lib.py", sha256=lib_sha)],
+        symbols=[
+            _sym_rec("app.main", "main", "app.py", 1, end_line=3),
+            _sym_rec("lib.helper", "helper", "lib.py", 1, end_line=2),
+        ],
+        call_edges=[_edge_rec("app.main", "lib.helper", "app.py", 2)],
+        references=[_ref_rec("lib.helper", "app.py", 2, 16)],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("app.py", sha256=app_sha, tier="tree-sitter"),
+            _file_rec("lib.py", sha256=lib_sha, tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("app.main", "main", "app.py", 1, end_line=3),
+            _sym_rec("lib.helper", "helper", "lib.py", 1, end_line=2),
+        ],
+    )
+
+    report = compare_indexes(a_db, b_db, repo_root=repo)
+    py = report["languages"]["python"]
+    assert py["missed"] == 0
+    assert py["mentions"] == 1
+
+
+def test_method_reference_without_call_is_mention(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    app_src = "def main(svc):\n    cb = svc.save\n    return cb\n"
+    svc_src = "class Svc:\n    def save(self):\n        pass\n"
+    app_sha = _write_repo_file(repo, "app.py", app_src)
+    svc_sha = _write_repo_file(repo, "svc.py", svc_src)
+
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[_file_rec("app.py", sha256=app_sha), _file_rec("svc.py", sha256=svc_sha)],
+        symbols=[
+            _sym_rec("app.main", "main", "app.py", 1, end_line=3),
+            _sym_rec("svc.Svc.save", "save", "svc.py", 2, end_line=3, kind="method"),
+        ],
+        call_edges=[_edge_rec("app.main", "svc.Svc.save", "app.py", 2)],
+        references=[_ref_rec("svc.Svc.save", "app.py", 2, 13)],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("app.py", sha256=app_sha, tier="tree-sitter"),
+            _file_rec("svc.py", sha256=svc_sha, tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("app.main", "main", "app.py", 1, end_line=3),
+            _sym_rec("svc.Svc.save", "save", "svc.py", 2, end_line=3, kind="method"),
+        ],
+    )
+
+    report = compare_indexes(a_db, b_db, repo_root=repo)
+    py = report["languages"]["python"]
+    assert py["missed"] == 0
+    assert py["mentions"] == 1
+
+
+def test_new_foo_constructor_matches_class(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    app_src = "export function main() {\n  return new Foo();\n}\n"
+    foo_src = "export class Foo {\n  constructor() {}\n}\n"
+    app_sha = _write_repo_file(repo, "app.ts", app_src)
+    foo_sha = _write_repo_file(repo, "foo.ts", foo_src)
+
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[
+            _file_rec("app.ts", language="typescript", sha256=app_sha),
+            _file_rec("foo.ts", language="typescript", sha256=foo_sha),
+        ],
+        symbols=[
+            _sym_rec("app.main", "main", "app.ts", 1, end_line=3),
+            _sym_rec("foo.Foo", "Foo", "foo.ts", 1, end_line=3, kind="class"),
+            _sym_rec(
+                "foo.Foo.<constructor>",
+                "<constructor>",
+                "foo.ts",
+                2,
+                end_line=2,
+                kind="method",
+            ),
+        ],
+        call_edges=[_edge_rec("app.main", "foo.Foo.<constructor>", "app.ts", 2)],
+        references=[_ref_rec("foo.Foo.<constructor>", "app.ts", 2, 13)],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("app.ts", language="typescript", sha256=app_sha, tier="tree-sitter"),
+            _file_rec("foo.ts", language="typescript", sha256=foo_sha, tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("app.main", "main", "app.ts", 1, end_line=3),
+            _sym_rec("foo.Foo", "Foo", "foo.ts", 1, end_line=3, kind="class"),
+        ],
+        call_edges=[_edge_rec("app.main", "foo.Foo", "app.ts", 2)],
+    )
+
+    report = compare_indexes(a_db, b_db, repo_root=repo)
+    ts = report["languages"]["typescript"]
+    assert ts["matched"] == 1
+    assert ts["judged"] == 1
+    assert ts["wrong"] == 0
+    assert ts["missed"] == 0
+    assert ts["not_judged"] == 0
+    assert ts["mentions"] == 0
+    assert ts["precision"] == 1.0
+    assert ts["recall"] == 1.0
+    assert ts["old_recall"] == 0.0
+
+
+def test_new_foo_linked_to_wrong_class_same_name_is_wrong(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    app_src = "export function main() {\n  return new Foo();\n}\n"
+    a_foo_src = "export class Foo {\n  constructor() {}\n}\n"
+    b_foo_src = "export class Foo {\n  constructor() {}\n}\n"
+    app_sha = _write_repo_file(repo, "app.ts", app_src)
+    a_sha = _write_repo_file(repo, "a_foo.ts", a_foo_src)
+    b_sha = _write_repo_file(repo, "b_foo.ts", b_foo_src)
+
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[
+            _file_rec("app.ts", language="typescript", sha256=app_sha),
+            _file_rec("a_foo.ts", language="typescript", sha256=a_sha),
+            _file_rec("b_foo.ts", language="typescript", sha256=b_sha),
+        ],
+        symbols=[
+            _sym_rec("app.main", "main", "app.ts", 1, end_line=3),
+            _sym_rec("a_foo.Foo", "Foo", "a_foo.ts", 1, end_line=3, kind="class"),
+            _sym_rec(
+                "a_foo.Foo.<constructor>",
+                "<constructor>",
+                "a_foo.ts",
+                2,
+                end_line=2,
+                kind="method",
+            ),
+            _sym_rec("b_foo.Foo", "Foo", "b_foo.ts", 1, end_line=3, kind="class"),
+        ],
+        call_edges=[_edge_rec("app.main", "a_foo.Foo.<constructor>", "app.ts", 2)],
+        references=[_ref_rec("a_foo.Foo.<constructor>", "app.ts", 2, 13)],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("app.ts", language="typescript", sha256=app_sha, tier="tree-sitter"),
+            _file_rec("a_foo.ts", language="typescript", sha256=a_sha, tier="tree-sitter"),
+            _file_rec("b_foo.ts", language="typescript", sha256=b_sha, tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("app.main", "main", "app.ts", 1, end_line=3),
+            _sym_rec("a_foo.Foo", "Foo", "a_foo.ts", 1, end_line=3, kind="class"),
+            _sym_rec("b_foo.Foo", "Foo", "b_foo.ts", 1, end_line=3, kind="class"),
+        ],
+        call_edges=[_edge_rec("app.main", "b_foo.Foo", "app.ts", 2)],
+    )
+
+    report = compare_indexes(a_db, b_db, repo_root=repo)
+    ts = report["languages"]["typescript"]
+    assert ts["matched"] == 0
+    assert ts["judged"] == 1
+    assert ts["wrong"] == 1
+    assert ts["missed"] == 1
+    assert ts["not_judged"] == 0
+    assert ts["precision"] == 0.0
+    assert ts["recall"] == 0.0
+
+
+def test_bare_decorator_is_real_call_not_mention(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    app_src = "@dec\ndef handler():\n    pass\n"
+    lib_src = "def dec(fn):\n    return fn\n"
+    app_sha = _write_repo_file(repo, "app.py", app_src)
+    lib_sha = _write_repo_file(repo, "lib.py", lib_src)
+
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[_file_rec("app.py", sha256=app_sha), _file_rec("lib.py", sha256=lib_sha)],
+        symbols=[
+            _sym_rec("app.handler", "handler", "app.py", 1, end_line=3),
+            _sym_rec("lib.dec", "dec", "lib.py", 1, end_line=2),
+        ],
+        call_edges=[_edge_rec("app.handler", "lib.dec", "app.py", 1)],
+        references=[_ref_rec("lib.dec", "app.py", 1, 1)],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("app.py", sha256=app_sha, tier="tree-sitter"),
+            _file_rec("lib.py", sha256=lib_sha, tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("app.handler", "handler", "app.py", 1, end_line=3),
+            _sym_rec("lib.dec", "dec", "lib.py", 1, end_line=2),
+        ],
+        call_edges=[_edge_rec("app.handler", "lib.dec", "app.py", 1)],
+    )
+
+    report = compare_indexes(a_db, b_db, repo_root=repo)
+    py = report["languages"]["python"]
+    assert py["matched"] == 1
+    assert py["missed"] == 0
+    assert py["mentions"] == 0
+    assert py["recall"] == 1.0
+
+
+def test_call_broken_over_two_lines_is_real_call(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    app_src = "def main(svc):\n    svc\n    .save(\n        1\n    )\n"
+    svc_src = "class Svc:\n    def save(self, x):\n        pass\n"
+    app_sha = _write_repo_file(repo, "app.py", app_src)
+    svc_sha = _write_repo_file(repo, "svc.py", svc_src)
+
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[_file_rec("app.py", sha256=app_sha), _file_rec("svc.py", sha256=svc_sha)],
+        symbols=[
+            _sym_rec("app.main", "main", "app.py", 1, end_line=5),
+            _sym_rec("svc.Svc.save", "save", "svc.py", 2, end_line=3, kind="method"),
+        ],
+        call_edges=[_edge_rec("app.main", "svc.Svc.save", "app.py", 3)],
+        references=[_ref_rec("svc.Svc.save", "app.py", 3, 5)],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("app.py", sha256=app_sha, tier="tree-sitter"),
+            _file_rec("svc.py", sha256=svc_sha, tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("app.main", "main", "app.py", 1, end_line=5),
+            _sym_rec("svc.Svc.save", "save", "svc.py", 2, end_line=3, kind="method"),
+        ],
+    )
+
+    report = compare_indexes(a_db, b_db, repo_root=repo)
+    py = report["languages"]["python"]
+    assert py["missed"] == 1
+    assert py["mentions"] == 0
+    assert py["recall"] == 0.0
+
+
+def test_non_ascii_line_before_call_uses_codepoint_columns(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    app_src = '# café naïve résumé\ndef main():\n    s = "héllo"; helper()\n'
+    lib_src = "def helper():\n    return 1\n"
+    app_sha = _write_repo_file(repo, "app.py", app_src)
+    lib_sha = _write_repo_file(repo, "lib.py", lib_src)
+    helper_col = '    s = "héllo"; '.index("") + len('    s = "héllo"; ')
+
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[_file_rec("app.py", sha256=app_sha), _file_rec("lib.py", sha256=lib_sha)],
+        symbols=[
+            _sym_rec("app.main", "main", "app.py", 2, end_line=3),
+            _sym_rec("lib.helper", "helper", "lib.py", 1, end_line=2),
+        ],
+        call_edges=[_edge_rec("app.main", "lib.helper", "app.py", 3)],
+        references=[_ref_rec("lib.helper", "app.py", 3, helper_col)],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("app.py", sha256=app_sha, tier="tree-sitter"),
+            _file_rec("lib.py", sha256=lib_sha, tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("app.main", "main", "app.py", 2, end_line=3),
+            _sym_rec("lib.helper", "helper", "lib.py", 1, end_line=2),
+        ],
+        call_edges=[_edge_rec("app.main", "lib.helper", "app.py", 3)],
+    )
+
+    report = compare_indexes(a_db, b_db, repo_root=repo)
+    py = report["languages"]["python"]
+    assert py["matched"] == 1
+    assert py["missed"] == 0
+    assert py["mentions"] == 0
+    assert py["recall"] == 1.0
+
+
+def test_jsx_element_is_real_call_not_mention(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    app_src = "export function App() {\n  return <Widget />;\n}\n"
+    widget_src = "export function Widget() {\n  return null;\n}\n"
+    app_sha = _write_repo_file(repo, "App.tsx", app_src)
+    widget_sha = _write_repo_file(repo, "Widget.tsx", widget_src)
+
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[
+            _file_rec("App.tsx", language="typescript", sha256=app_sha),
+            _file_rec("Widget.tsx", language="typescript", sha256=widget_sha),
+        ],
+        symbols=[
+            _sym_rec("App.App", "App", "App.tsx", 1, end_line=3),
+            _sym_rec("Widget.Widget", "Widget", "Widget.tsx", 1, end_line=3),
+        ],
+        call_edges=[_edge_rec("App.App", "Widget.Widget", "App.tsx", 2)],
+        references=[_ref_rec("Widget.Widget", "App.tsx", 2, 10)],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("App.tsx", language="typescript", sha256=app_sha, tier="tree-sitter"),
+            _file_rec("Widget.tsx", language="typescript", sha256=widget_sha, tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("App.App", "App", "App.tsx", 1, end_line=3),
+            _sym_rec("Widget.Widget", "Widget", "Widget.tsx", 1, end_line=3),
+        ],
+    )
+
+    report = compare_indexes(a_db, b_db, repo_root=repo)
+    ts = report["languages"]["typescript"]
+    assert ts["missed"] == 1
+    assert ts["mentions"] == 0
+
+
+def test_unreadable_file_is_reported_not_skipped(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True, exist_ok=True)
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[_file_rec("missing.py"), _file_rec("lib.py")],
+        symbols=[
+            _sym_rec("missing.main", "main", "missing.py", 1, end_line=3),
+            _sym_rec("lib.helper", "helper", "lib.py", 1, end_line=2),
+        ],
+        call_edges=[_edge_rec("missing.main", "lib.helper", "missing.py", 2)],
+        references=[_ref_rec("lib.helper", "missing.py", 2, 4)],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("missing.py", tier="tree-sitter"),
+            _file_rec("lib.py", tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("missing.main", "main", "missing.py", 1, end_line=3),
+            _sym_rec("lib.helper", "helper", "lib.py", 1, end_line=2),
+        ],
+    )
+
+    report = compare_indexes(a_db, b_db, repo_root=repo)
+    py = report["languages"]["python"]
+    assert py["unparsed_files"] == 1
+    assert py["unparsed_file_examples"] == ["missing.py"]
+    assert py["missed"] == 1
+    text = format_report(report)
+    assert "unparsed_files" in text
+    assert "missing.py" in text
