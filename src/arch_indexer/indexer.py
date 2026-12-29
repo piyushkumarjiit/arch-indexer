@@ -740,7 +740,15 @@ def _collect_unit_unread(
     """Record unreadable and syntax-error files from ``res.files`` for ``plan``."""
     read_paths = {str(f["path"]) for f in res.files}
     for rel in sorted(expected_paths - read_paths):
-        unread_out.append({"file": rel, "check": "index", "reason": "unreadable"})
+        full_path = plan.path_by_rel.get(rel)
+        reason = "not_indexed"
+        if full_path is not None:
+            try:
+                with full_path.open("rb"):
+                    pass
+            except OSError:
+                reason = "unreadable"
+        unread_out.append({"file": rel, "check": "index", "reason": reason})
     tier2_err_lines: dict[str, int] = {}
     if plan.tier2_definitions is not None:
         for f_rec in plan.tier2_definitions[0]:
@@ -1473,7 +1481,10 @@ def run_index(
                 and prev_master.get("include_tests") == include_tests
                 and prev_inputs_fp == run_inputs_fp
                 and not unreadable_dirs
-                and not json.loads(ro_store.get_meta("unread_files_json") or "[]")
+                and not any(
+                    entry.get("reason") != "syntax_errors"
+                    for entry in _load_unread_files(ro_store)
+                )
                 and graph_file.is_file()
                 and (viewer == "none" or viewer_file.is_file())
                 and overview_file.is_file()

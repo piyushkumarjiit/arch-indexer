@@ -354,3 +354,61 @@ def test_sarif_notifications_and_bundle_health_unread_files() -> None:
     norm = _normalize_health({"unread_files": unread, "not_run": ["secrets"]}, [])
     assert norm["unread_files"] == unread
     assert norm["not_run"] == ["secrets"]
+
+
+def test_syntax_error_file_takes_fast_path_on_second_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import arch_indexer.indexer as indexer_mod
+
+    repo, cache = tmp_path / "repo", tmp_path / "cache"
+    repo.mkdir()
+    (repo / "ok.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+    (repo / "broken.py").write_text("def broken(:\n    pass\n", encoding="utf-8")
+    _index_repo(repo, cache, force_full=True)
+    report1 = run_ai_audit(_load_graph(repo), repo, cache_dir=cache)
+    expected_entry = {"file": "broken.py", "check": "index", "reason": "syntax_errors", "line": 1}
+    assert expected_entry in report1["unread_files"]
+
+    def _fail_if_rebuilt(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("expected second index without changes to take fast_path_ok")
+
+    monkeypatch.setattr(indexer_mod, "build_graph", _fail_if_rebuilt)
+    _index_repo(repo, cache)
+    report2 = run_ai_audit(_load_graph(repo), repo, cache_dir=cache)
+    assert expected_entry in report2["unread_files"]
+
+
+@_SKIP_ROOT
+def test_collect_unit_unread_distinguishes_not_indexed_from_unreadable(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from arch_indexer.indexer import _collect_unit_unread
+    from arch_indexer.plugins.base import IndexResult
+
+    ok_file = tmp_path / "ok.py"
+    ok_file.write_text("def ok():\n    return 1\n", encoding="utf-8")
+    skipped_file = tmp_path / "skipped.py"
+    skipped_file.write_text("def skipped():\n    return 2\n", encoding="utf-8")
+    locked_file = tmp_path / "locked.py"
+    locked_file.write_text("def locked():\n    return 3\n", encoding="utf-8")
+    locked_file.chmod(0o000)
+    try:
+        plan = SimpleNamespace(
+            path_by_rel={"ok.py": ok_file, "skipped.py": skipped_file, "locked.py": locked_file},
+            tier2_definitions=None,
+        )
+        res = IndexResult(
+            unit_id="python:root",
+            tier="tier2",
+            success=True,
+            files=[{"path": "ok.py"}],
+        )
+        unread_out: list[dict[str, Any]] = []
+        _collect_unit_unread(plan, {"ok.py", "skipped.py", "locked.py"}, res, unread_out)  # type: ignore[arg-type]
+        assert unread_out == [
+            {"file": "locked.py", "check": "index", "reason": "unreadable"},
+            {"file": "skipped.py", "check": "index", "reason": "not_indexed"},
+        ]
+    finally:
+        locked_file.chmod(0o644)
