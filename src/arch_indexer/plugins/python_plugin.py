@@ -3556,7 +3556,7 @@ class _Resolver:
         if function is None or function.reads_auth_signals:
             return AUTH_REASON_UNRESOLVED_GUARD
         for marker, dep, where in self.function_dependencies(target[1], function):
-            if marker != "Depends":
+            if marker.rsplit(".", 1)[-1] != "Depends":
                 return AUTH_REASON_UNRESOLVED_GUARD
             sub_reason = self.classify_fastapi_dependency(where, dep, path | {key})
             if sub_reason is not None:

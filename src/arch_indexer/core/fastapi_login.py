@@ -10,6 +10,8 @@ import tree_sitter_python as tspython
 from tree_sitter import Language, Node, Parser
 
 from arch_indexer.core.auth_resolver import (
+    _LOGIN_ERR,
+    _PY_LOGIN_ERRORS,
     CMP,
     EXPRESS_SEMANTICS,
     UNKNOWN,
@@ -255,9 +257,34 @@ class FastApiLogins:
                 and target[2] in facts.classes
                 and not self.project.replaced(target[1], target[2])
             ):
-                return False
+                return self._is_auth_exc_class(target[1], target[2])
             return True
         return True
+
+    def _is_auth_exc_class(
+        self, module: str, cls_name: str, seen: frozenset[tuple[str, str]] = frozenset()
+    ) -> bool:
+        if cls_name in _PY_LOGIN_ERRORS or _LOGIN_ERR.search(cls_name):
+            return True
+        key = (module, cls_name)
+        if key in seen:
+            return False
+        facts = self.project.facts(module)
+        if facts is None or cls_name not in facts.classes:
+            return False
+        for base in facts.classes[cls_name]:
+            if not re.fullmatch(r"[\w.]+", base) or self.project.replaced(module, base):
+                return True
+            target = self.project.resolve(module, base)
+            if target is None:
+                continue
+            if target[0] == "external":
+                if _HTTP_ERROR.match(target[1]):
+                    return True
+            elif target[0] == "internal":
+                if self._is_auth_exc_class(target[1], target[2], seen | {key}):
+                    return True
+        return False
 
     def _harmless_handler_ref(self, module: str, ref: Node | None) -> bool:
         if ref is None:
@@ -265,7 +292,7 @@ class FastApiLogins:
         if ref.type == "lambda":
             return _harmless_exc_handler(ref)
         name = _name(ref)
-        if not re.fullmatch(r"[\w.]+", name):
+        if not re.fullmatch(r"[\w.]+", name) or self.project.replaced(module, name):
             return False
         target = self.project.resolve(module, name)
         if not target or target[0] != "internal":

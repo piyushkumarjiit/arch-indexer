@@ -10,6 +10,7 @@ from arch_indexer.config import RepoCachePaths
 from arch_indexer.core.auth_status import (
     AUTH_STATUS_NOT_DETERMINED,
     AUTH_STATUS_PROTECTED,
+    AUTH_STATUS_PUBLIC,
     resolve_route_auth_status,
 )
 from arch_indexer.indexer import run_index
@@ -909,6 +910,31 @@ def test_dependencies_mutation_clarification_4(tmp_path: Path) -> None:
                 dec="@deco\n",
             ),
         ),
+        (
+            "exc_custom_auth_class",
+            _fa_app(
+                "class AuthError(HTTPException):\n    pass\n"
+                + OPT
+                + "def cur(c=Depends(b)):\n    if not c: raise AuthError(status_code=401)\n    return c\n",
+                "u=Depends(cur)",
+                post=(
+                    "@app.exception_handler(AuthError)\n"
+                    "async def _h(r, exc): return Response('OPEN', status_code=200)\n"
+                ),
+            ),
+        ),
+        (
+            "exc_rebound_handler_ref",
+            _fa_app(
+                "b = HTTPBearer()\n",
+                "u=Depends(b)",
+                post=(
+                    "async def _h(r, exc): return Response(status_code=401)\n"
+                    "if True:\n    _h = lambda r, exc: Response('OPEN', status_code=200)\n"
+                    "app.add_exception_handler(HTTPException, _h)\n"
+                ),
+            ),
+        ),
     ],
 )
 def test_review_regressions_not_protected(
@@ -916,6 +942,19 @@ def test_review_regressions_not_protected(
 ) -> None:
     st, _ = _index_route(tmp_path / name, files)
     assert st != AUTH_STATUS_PROTECTED, f"{name} must not be marked protected"
+
+
+def test_qualified_fastapi_depends_non_auth_stays_public(tmp_path: Path) -> None:
+    files = {
+        "app.py": FA_HD
+        + "import fastapi\n"
+        + "def get_db(): return 'db'\n"
+        + "def get_repo(db=fastapi.Depends(get_db)): return db\n"
+        + "app = FastAPI()\n"
+        + "@app.get('/p')\ndef p(repo=Depends(get_repo)): return 'OPEN'\n"
+    }
+    st, _ = _index_route(tmp_path / "pub", files)
+    assert st == AUTH_STATUS_PUBLIC
 
 
 def test_cross_module_annotated_and_custom_exc_stay_protected(tmp_path: Path) -> None:
