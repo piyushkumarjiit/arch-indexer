@@ -127,6 +127,11 @@ def test_boundary_classification_is_memoized_per_run(tmp_path: Path, monkeypatch
     expected_stores: dict[str, dict] = {}
     expected_sinks: dict[str, dict] = {}
     expected_edge_lines: dict[tuple[str, str, str], int] = {}
+    # A local SQL database keeps data inside the system; an HTTP call leaves it.
+    expected_properties = {
+        "ds:sqlite": {"stores_data": True, "leaves_system": False},
+        "ext:http": {"stores_data": False, "leaves_system": True},
+    }
     for token, line in rows:
         rule = classify_token_rule(token)
         if rule is None:
@@ -136,7 +141,14 @@ def test_boundary_classification_is_memoized_per_run(tmp_path: Path, monkeypatch
         records = expected_stores if boundary == "datastore" else expected_sinks
         record = records.setdefault(
             target,
-            {"id": target, "kind": kind, "label": label, "evidence": set(), "rule_id": rule_id},
+            {
+                "id": target,
+                "kind": kind,
+                "label": label,
+                "evidence": set(),
+                "rule_id": rule_id,
+                **expected_properties[target],
+            },
         )
         record["evidence"].add(f"app/a.py:{line}")
         ekey = ("sym:app.a.run", target, edge_kind_for_token(token, boundary_kind=kind))
