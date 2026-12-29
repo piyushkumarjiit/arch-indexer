@@ -41,6 +41,7 @@ from arch_indexer.core.auth_resolver import (
     resolve_guards,
 )
 from arch_indexer.core.auth_status import (
+    AUTH_REASON_NO_GUARD_DECORATOR,
     AUTH_REASON_UNRESOLVED_GUARD,
     AUTH_STATUS_NOT_DETERMINED,
     AUTH_STATUS_PROTECTED,
@@ -1823,7 +1824,7 @@ def _extract_nestjs_routes(
                     auth_status_reason = AUTH_REASON_UNRESOLVED_GUARD
                 else:
                     auth_status = AUTH_STATUS_PUBLIC
-                    auth_status_reason = None
+                    auth_status_reason = AUTH_REASON_NO_GUARD_DECORATOR
 
                 eff_versions: list[str | None]
                 if method_versions is not None:

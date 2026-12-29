@@ -148,7 +148,7 @@ class McpStdioServer:
                 "content": [
                     {
                         "type": "text",
-                        "text": json.dumps(data, ensure_ascii=False),
+                        "text": json.dumps(data, ensure_ascii=False, separators=(",", ":")),
                     }
                 ],
                 "isError": False,

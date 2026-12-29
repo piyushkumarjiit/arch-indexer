@@ -24,6 +24,7 @@ VALID_AUTH_STATUSES: frozenset[str] = frozenset(
 AUTH_REASON_FRAMEWORK_NOT_READ = "framework_not_read"
 AUTH_REASON_UNRESOLVED_GUARD = "unresolved_guard"
 AUTH_REASON_SETTING_DEPENDENT = "setting_dependent"
+AUTH_REASON_NO_GUARD_DECORATOR = "no_guard_decorator_found"
 
 VALID_AUTH_STATUS_REASONS: frozenset[str] = frozenset(
     {
