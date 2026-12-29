@@ -1001,22 +1001,51 @@ def _promote_impacted_dependents(
         all_reindexed = reindexed_paths | impacted
         api_seen = set(api_changed_files)
         api_todo = set(api_changed_files)
-        prev_matching_by_plan: dict[int, tuple[list[str], list[str]]] = {}
+        plugin_by_name: dict[str, LanguagePlugin] = {}
+        all_paths_by_plugin: dict[str, dict[str, Path]] = {}
+        file_cache_by_plugin: dict[str, dict[str, bytes]] = {}
+        if api_changed_files:
+            for plan in plans:
+                if type(plan.plugin).importers_of is LanguagePlugin.importers_of:
+                    continue
+                pname = plan.plugin.name
+                plugin_by_name.setdefault(pname, plan.plugin)
+                file_cache_by_plugin.setdefault(pname, {})
+                bucket = all_paths_by_plugin.setdefault(pname, {})
+                prev_u = prev_units.get(plan.unit.unit_id)
+                if prev_u is not None and prev_u.get("tier") == IndexingTier.TIER1.value:
+                    continue
+                bucket.update(plan.path_by_rel)
+        prev_matching_by_plan: dict[int, list[str]] = {}
         while True:
             changed = False
             if api_todo:
-                importers = (
-                    _query_import_dependents(
-                        store,
-                        api_todo,
-                        prev_files,
-                        prev_symbols,
-                        cur_files,
-                        cur_symbols,
-                        unres_imports,
-                    )
-                    & indexed_paths
+                importers = _query_import_dependents(
+                    store,
+                    api_todo,
+                    prev_files,
+                    prev_symbols,
+                    cur_files,
+                    cur_symbols,
+                    unres_imports,
                 )
+                for pname, plugin in plugin_by_name.items():
+                    plugin_rels = [
+                        rel
+                        for rel in api_todo
+                        if (
+                            cur_files.get(rel, {}).get("language")
+                            or prev_files.get(rel, {}).get("language")
+                        )
+                        == pname
+                    ]
+                    if plugin_rels:
+                        importers |= plugin.importers_of(
+                            plugin_rels,
+                            all_paths_by_plugin[pname],
+                            cache=file_cache_by_plugin[pname],
+                        )
+                importers &= indexed_paths
                 next_todo = importers - api_seen
                 api_seen |= next_todo
                 api_todo = next_todo
@@ -1039,37 +1068,27 @@ def _promote_impacted_dependents(
                         all_reindexed.add(tgt)
                         changed = True
             for plan in plans:
-                matching = sorted(rel for rel in plan.path_by_rel if rel in all_reindexed)
-                matching_api = sorted(rel for rel in matching if rel in api_seen)
-                cache_key = (matching, matching_api)
-                if not matching or cache_key == prev_matching_by_plan.get(id(plan)):
-                    continue
-                prev_matching_by_plan[id(plan)] = cache_key
-                prev_u = prev_units.get(plan.unit.unit_id)
-                api_changed: list[str] | None = None
-                has_api_hash = (
-                    type(plan.plugin).api_signature_hash is not LanguagePlugin.api_signature_hash
-                )
                 if plan.action == "full_unit":
-                    expanded = set(matching)
-                    if matching_api and has_api_hash:
-                        api_changed = matching_api
-                elif (
+                    continue
+                matching = sorted(rel for rel in plan.path_by_rel if rel in all_reindexed)
+                if not matching or matching == prev_matching_by_plan.get(id(plan)):
+                    continue
+                prev_matching_by_plan[id(plan)] = matching
+                prev_u = prev_units.get(plan.unit.unit_id)
+                if (
                     plan.action == "skip"
                     and prev_u is not None
                     and prev_u.get("tier") == IndexingTier.TIER1.value
                     and plan.plugin.has_tier1_indexer
                 ):
                     expanded = set(plan.path_by_rel)
-                    if matching_api and has_api_hash:
-                        api_changed = matching_api
                 else:
                     api_changed = _compute_api_changed_rels(
                         plan.plugin, plan.path_by_rel, matching, prev_files
                     )
                     if api_changed is not None:
                         if api_seen:
-                            api_changed = sorted(set(api_changed) | set(matching_api))
+                            api_changed = sorted(set(api_changed) | (set(matching) & api_seen))
                         expanded = set(
                             plan.plugin.partial_reindex_paths(
                                 plan.path_by_rel, matching, api_changed_rels=api_changed
@@ -1084,17 +1103,6 @@ def _promote_impacted_dependents(
                     impacted.update(new_files)
                     all_reindexed.update(new_files)
                     changed = True
-                if api_seen and api_changed:
-                    api_expanded = set(
-                        plan.plugin.partial_reindex_paths(
-                            plan.path_by_rel, api_changed, api_changed_rels=api_changed
-                        )
-                    )
-                    fresh_api = api_expanded - api_seen
-                    if fresh_api:
-                        api_seen |= fresh_api
-                        api_todo |= fresh_api
-                        changed = True
             if not changed:
                 break
 

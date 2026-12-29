@@ -6733,6 +6733,33 @@ class TypeScriptPlugin(LanguagePlugin):
         tree = self._get_parser_for_path(rel).parse(data)
         return ts_api_signature_hash(tree.root_node)
 
+    def importers_of(
+        self,
+        rels: Iterable[str],
+        path_by_rel: dict[str, Path],
+        *,
+        cache: dict[str, bytes] | None = None,
+    ) -> set[str]:
+        """Return direct and indirect importers of ``rels`` matched by module name."""
+        seed = list(rels)
+        if not seed:
+            return set()
+        local_cache = cache if cache is not None else {}
+
+        def _read(rel: str) -> bytes:
+            if rel not in local_cache:
+                path = path_by_rel.get(rel)
+                if path is None:
+                    local_cache[rel] = b""
+                else:
+                    try:
+                        local_cache[rel] = path.read_bytes()
+                    except OSError:
+                        local_cache[rel] = b""
+            return local_cache[rel]
+
+        return _with_importers(seed, path_by_rel, _read)
+
     def partial_reindex_paths(
         self,
         path_by_rel: dict[str, Path],
@@ -6782,9 +6809,9 @@ class TypeScriptPlugin(LanguagePlugin):
         changed_controller = changed_controller or bool(guarded)
         changed_autoload = any(_is_autoload(_read(rel)) for rel in changed_rels)
         changed_fastify = any(_is_fastify_route(_read(rel)) for rel in changed_rels)
-        importers = _with_importers(changed_rels, path_by_rel, _read)
+        importers = self.importers_of(changed_rels, path_by_rel, cache=cache)
         api_rels = changed_rels if api_changed_rels is None else api_changed_rels
-        api_importers = _with_importers(api_rels, path_by_rel, _read) if api_rels else set()
+        api_importers = self.importers_of(api_rels, path_by_rel, cache=cache) if api_rels else set()
         changed_express = any(_is_express(_read(rel)) for rel in importers) or (
             any(_is_express(_read(rel)) for rel in path_by_rel)
             and any(_EXPRESS_ROUTE_MARKER.search(_read(rel)) for rel in importers)

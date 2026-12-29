@@ -396,9 +396,7 @@ def test_missing_api_hash_promotes_cross_unit_importer(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("case", ["type_alias", "default_import", "exported_var"])
-def test_typescript_cross_unit_non_symbol_import_promotes_caller(
-    tmp_path: Path, case: str
-) -> None:
+def test_typescript_cross_unit_non_symbol_import_promotes_caller(tmp_path: Path, case: str) -> None:
     repo = tmp_path / "repo"
     (repo / "pkg_a").mkdir(parents=True)
     (repo / "pkg_b").mkdir(parents=True)
@@ -483,9 +481,7 @@ def test_python_body_edit_on_mid_still_expands_when_promoted_in_later_hop(
         "from pkg_m.bridge import BridgeBox\n\n"
         "class Wrapper(BridgeBox):\n    def helper(self) -> None:\n        pass\n"
     )
-    caller.write_text(
-        "from .mid import *\n\ndef handle(w: Wrapper) -> None:\n    w.item.run()\n"
-    )
+    caller.write_text("from .mid import *\n\ndef handle(w: Wrapper) -> None:\n    w.item.run()\n")
 
     run_index(repo, tier2_only=True)
 
@@ -558,13 +554,9 @@ def test_python_same_unit_star_import_with_body_edit_promotes_cross_unit_caller(
         "class Beta:\n    def run(self) -> None:\n        pass\n\n"
         "class Box:\n    item: Alpha\n"
     )
-    wrapper.write_text(
-        "from .models import *\n\n"
-        "def helper() -> None:\n    pass\n"
-    )
+    wrapper.write_text("from .models import *\n\ndef helper() -> None:\n    pass\n")
     caller.write_text(
-        "from pkg_a.wrapper import Box\n\n"
-        "def handle(b: Box) -> None:\n    b.item.run()\n"
+        "from pkg_a.wrapper import Box\n\ndef handle(b: Box) -> None:\n    b.item.run()\n"
     )
 
     run_index(repo, tier2_only=True)
@@ -574,9 +566,87 @@ def test_python_same_unit_star_import_with_body_edit_promotes_cross_unit_caller(
         "class Beta:\n    def run(self) -> None:\n        pass\n\n"
         "class Box:\n    item: Beta\n"
     )
-    wrapper.write_text(
-        "from .models import *\n\n"
-        "def helper() -> None:\n    _x = 1\n"
+    wrapper.write_text("from .models import *\n\ndef helper() -> None:\n    _x = 1\n")
+
+    run_index(repo, tier2_only=True)
+    _assert_matches_force_full(repo)
+
+
+@pytest.mark.parametrize(
+    ("barrel_export", "caller_source"),
+    [
+        pytest.param(
+            'export { Item } from "../pkg_a/models";\n',
+            'import { Item } from "../pkg_m";\n'
+            "export function handle(item: Item): void {\n  item.run();\n}\n",
+            id="named_reexport",
+        ),
+        pytest.param(
+            'export * from "../pkg_a/models";\n',
+            'import { Item } from "../pkg_m";\n'
+            "export function handle(item: Item): void {\n  item.run();\n}\n",
+            id="star_reexport",
+        ),
+        pytest.param(
+            'export { Item } from "../pkg_a/models";\n',
+            'import * as m from "../pkg_m";\n'
+            "export function handle(item: m.Item): void {\n  item.run();\n}\n",
+            id="namespace_import_via_barrel",
+        ),
+    ],
+)
+def test_typescript_cross_unit_barrel_reexport(
+    tmp_path: Path, barrel_export: str, caller_source: str
+) -> None:
+    repo = tmp_path / "repo"
+    for pkg in ("pkg_a", "pkg_m", "pkg_b"):
+        (repo / pkg).mkdir(parents=True)
+        (repo / pkg / "tsconfig.json").write_text("{}")
+
+    models = repo / "pkg_a" / "models.ts"
+    models.write_text(
+        "export class Alpha { run(): void {} }\n"
+        "export class Beta { run(): void {} }\n"
+        "export type Item = Alpha;\n"
+    )
+    (repo / "pkg_m" / "index.ts").write_text(barrel_export)
+    (repo / "pkg_b" / "caller.ts").write_text(caller_source)
+
+    run_index(repo, tier2_only=True)
+
+    models.write_text(
+        "export class Alpha { run(): void {} }\n"
+        "export class Beta { run(): void {} }\n"
+        "export type Item = Beta;\n"
+    )
+
+    run_index(repo, tier2_only=True)
+    _assert_matches_force_full(repo)
+
+
+def test_python_cross_unit_wildcard_import(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "pkg_a").mkdir(parents=True)
+    (repo / "pkg_b").mkdir(parents=True)
+    (repo / "pkg_a" / "__init__.py").write_text("")
+    (repo / "pkg_b" / "__init__.py").write_text("")
+
+    models = repo / "pkg_a" / "models.py"
+    models.write_text(
+        "class Alpha:\n    def run(self) -> None:\n        pass\n\n"
+        "class Beta:\n    def run(self) -> None:\n        pass\n\n"
+        "class Box:\n    item: Alpha\n"
+    )
+    (repo / "pkg_b" / "caller.py").write_text(
+        "from pkg_a.models import *\n\ndef handle(b: Box) -> None:\n    b.item.run()\n"
+    )
+
+    run_index(repo, tier2_only=True)
+
+    models.write_text(
+        "class Alpha:\n    def run(self) -> None:\n        pass\n\n"
+        "class Beta:\n    def run(self) -> None:\n        pass\n\n"
+        "class Box:\n    item: Beta\n"
     )
 
     run_index(repo, tier2_only=True)

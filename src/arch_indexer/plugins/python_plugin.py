@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import threading
 import tomllib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 from itertools import takewhile
@@ -4125,6 +4125,44 @@ class PythonPlugin(LanguagePlugin):
         tree = self.parser.parse(data)
         return py_api_signature_hash(tree.root_node)
 
+    def importers_of(
+        self,
+        rels: Iterable[str],
+        path_by_rel: dict[str, Path],
+        *,
+        cache: dict[str, bytes] | None = None,
+    ) -> set[str]:
+        """Return direct and indirect importers of ``rels`` matched by module stem."""
+        seed = list(rels)
+        if not seed:
+            return set()
+
+        def _stem(rel: str) -> str:
+            parts = rel.removesuffix(".py").removesuffix("/__init__").split("/")
+            return parts[-1]
+
+        importers: dict[str, set[str]] = {}
+        for rel, path in path_by_rel.items():
+            if cache is not None and rel in cache:
+                raw = cache[rel]
+            else:
+                try:
+                    raw = path.read_bytes() if path.is_file() else b""
+                except OSError:
+                    raw = b""
+                if cache is not None:
+                    cache[rel] = raw
+            text = raw.decode("utf-8", errors="replace")
+            for names in _PY_IMPORT_RE.findall(text):
+                for name in re.findall(r"\w+", "".join(names)):
+                    importers.setdefault(name, set()).add(rel)
+        found, todo = set(seed), seed
+        while todo:
+            new = importers.get(_stem(todo.pop()), set()) - found
+            found |= new
+            todo += new
+        return found
+
     def partial_reindex_paths(
         self,
         path_by_rel: dict[str, Path],
@@ -4133,34 +4171,15 @@ class PythonPlugin(LanguagePlugin):
         api_changed_rels: list[str] | None = None,
     ) -> list[str]:
         """Add files that import a changed file, directly or not: their guards may differ."""
-
-        def _stem(rel: str) -> str:
-            parts = rel.removesuffix(".py").removesuffix("/__init__").split("/")
-            return parts[-1]
-
-        importers: dict[str, set[str]] = {}
-        routed = set(changed_rels)
-        for rel, path in path_by_rel.items():
-            try:
-                text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
-            except OSError:
-                text = ""
-            if _ROUTE_MARKER_RE.search(text):
-                routed.add(rel)
-            for names in _PY_IMPORT_RE.findall(text):
-                for name in re.findall(r"\w+", "".join(names)):
-                    importers.setdefault(name, set()).add(rel)
-        found, todo = set(changed_rels), list(changed_rels)
-        while todo:
-            new = importers.get(_stem(todo.pop()), set()) - found
-            found |= new
-            todo += new
+        cache: dict[str, bytes] = {}
+        found = self.importers_of(changed_rels, path_by_rel, cache=cache)
+        routed = set(changed_rels) | {
+            rel
+            for rel in found
+            if _ROUTE_MARKER_RE.search(cache.get(rel, b"").decode("utf-8", errors="replace"))
+        }
         api_rels = changed_rels if api_changed_rels is None else api_changed_rels
-        api_found, api_todo = set(api_rels), list(api_rels)
-        while api_todo:
-            new = importers.get(_stem(api_todo.pop()), set()) - api_found
-            api_found |= new
-            api_todo += new
+        api_found = self.importers_of(api_rels, path_by_rel, cache=cache)
         return sorted((found & routed) | api_found)
 
     def detect(
