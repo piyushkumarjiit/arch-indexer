@@ -293,7 +293,10 @@ _ATTACK_WIRING_CASES: list[tuple[str, dict[str, str], list[str]]] = [
     (
         "p4_05_embed_shadow_outer_router_call",
         _gin_main(
-            '_ = r\ns := gin.New()\ns.Use(Guard())\n{\n\ts := NewServer()\n\ts.GET("/x", h)\n}\n_ = s',
+            (
+                "_ = r\ns := gin.New()\ns.Use(Guard())\n"
+                '{\n\ts := NewServer()\n\ts.GET("/x", h)\n}\n_ = s'
+            ),
             _EMBED_SERVER,
         ),
         ["/x"],
@@ -301,7 +304,10 @@ _ATTACK_WIRING_CASES: list[tuple[str, dict[str, str], list[str]]] = [
     (
         "p4_06_embed_shadow_outer_router_lit",
         _gin_main(
-            '_ = r\ns := gin.New()\ns.Use(Guard())\n{\n\ts := &Server{Engine: gin.New()}\n\ts.GET("/x", h)\n}\n_ = s',
+            (
+                "_ = r\ns := gin.New()\ns.Use(Guard())\n"
+                '{\n\ts := &Server{Engine: gin.New()}\n\ts.GET("/x", h)\n}\n_ = s'
+            ),
             _EMBED_SERVER,
         ),
         ["/x"],
@@ -309,7 +315,10 @@ _ATTACK_WIRING_CASES: list[tuple[str, dict[str, str], list[str]]] = [
     (
         "p4_07_embed_shadow_override_short_var",
         _gin_main(
-            '_ = r\ns := gin.New()\ns.Use(Guard())\n{\n\ts := NewServer()\n\ts.GET("/x", h)\n}\n_ = s',
+            (
+                "_ = r\ns := gin.New()\ns.Use(Guard())\n"
+                '{\n\ts := NewServer()\n\ts.GET("/x", h)\n}\n_ = s'
+            ),
             _EMBED_SERVER + "func (s *Server) Use(m ...gin.HandlerFunc) {}\n",
         ),
         ["/x"],
@@ -317,7 +326,10 @@ _ATTACK_WIRING_CASES: list[tuple[str, dict[str, str], list[str]]] = [
     (
         "p4_08_embed_shadow_override_var_spec",
         _gin_main(
-            '_ = r\ns := gin.New()\ns.Use(Guard())\n{\n\tvar s *Server\n\ts = NewServer()\n\ts.GET("/x", h)\n}\n_ = s',
+            (
+                "_ = r\ns := gin.New()\ns.Use(Guard())\n"
+                '{\n\tvar s *Server\n\ts = NewServer()\n\ts.GET("/x", h)\n}\n_ = s'
+            ),
             _EMBED_SERVER + "func (s *Server) Use(m ...gin.HandlerFunc) {}\n",
         ),
         ["/x"],
@@ -325,7 +337,10 @@ _ATTACK_WIRING_CASES: list[tuple[str, dict[str, str], list[str]]] = [
     (
         "p4_09_embed_shadow_override_param",
         _gin_main(
-            '_ = r\ns := gin.New()\ns.Use(Guard())\nfn := func(s *Server) {\n\ts.GET("/x", h)\n}\n_ = fn\n_ = s',
+            (
+                "_ = r\ns := gin.New()\ns.Use(Guard())\n"
+                'fn := func(s *Server) {\n\ts.GET("/x", h)\n}\n_ = fn\n_ = s'
+            ),
             _EMBED_SERVER + "func (s *Server) Use(m ...gin.HandlerFunc) {}\n",
         ),
         ["/x"],
@@ -408,7 +423,8 @@ def test_open_wiring_never_protected(
             "pos_p4_embed_gin_engine_method_recv",
             _gin_main(
                 "_ = r",
-                _EMBED_SERVER + 'func (s *Server) Setup() {\n\ts.Use(Guard())\n\ts.GET("/x", h)\n}\n',
+                _EMBED_SERVER
+                + 'func (s *Server) Setup() {\n\ts.Use(Guard())\n\ts.GET("/x", h)\n}\n',
             ),
             ["/x"],
             [],
@@ -434,7 +450,10 @@ def test_open_wiring_never_protected(
         (
             "pos_p2_group_and_unrelated_short_var_keep_guard",
             _gin_main(
-                'r.Use(Guard())\nv1 := r.Group("/v1")\nv1.GET("/a", h)\nerr := run()\n_ = err\nr.GET("/b", h)',
+                (
+                    'r.Use(Guard())\nv1 := r.Group("/v1")\nv1.GET("/a", h)\n'
+                    'err := run()\n_ = err\nr.GET("/b", h)'
+                ),
                 "func run() error { return nil }\n",
             ),
             ["/v1/a", "/b"],
