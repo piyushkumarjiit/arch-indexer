@@ -219,6 +219,16 @@ class LanguagePlugin(abc.ABC):
         """Return a hash of a file's cross-file type surface, or None if unsupported."""
         return None
 
+    def importers_of(
+        self,
+        rels: Iterable[str],
+        path_by_rel: dict[str, Path],
+        *,
+        cache: dict[str, bytes] | None = None,
+    ) -> set[str]:
+        """Return direct and indirect importers of ``rels`` found in ``path_by_rel``."""
+        return set()
+
     def partial_reindex_paths(
         self, path_by_rel: dict[str, Path], changed_rels: list[str]
     ) -> list[str]:
