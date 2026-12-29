@@ -7,6 +7,8 @@ def _utf8_column_index(line: str, column: int) -> int:
     """Convert a UTF-8 code-unit offset (Python AST / tree-sitter) to a str index."""
     if column <= 0:
         return 0
+    if line.isascii():
+        return min(column, len(line))
     seen = 0
     for index, char in enumerate(line):
         if seen >= column:

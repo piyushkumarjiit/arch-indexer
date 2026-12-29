@@ -243,6 +243,7 @@ class HookReader:
             for a, b in _DEFINED.findall(raw):
                 self.files.setdefault((a or b).decode(), {})[module] = None
         self._given: dict[tuple[str, bool], bool] = {}
+        self._harmless: dict[tuple[Any, ...], bool] = {}
         self.stranger = _Stranger()
         self.stranger.sources = b"\n".join(texts.values())
         # Reading a session class, which may write no key; reading one whose methods Flask calls.
@@ -335,7 +336,19 @@ class HookReader:
         return any(mine is None or app is None or app == mine for app in self.unsafe)
 
     def harmless(self, module: str, code: Node | None, skip: Node | None = None) -> bool:
-        """Whether ``code`` surely leaves a stranger a stranger."""
+        """Whether ``code`` surely leaves a stranger a stranger. Each piece of code is read once."""
+        top = code
+        while top is not None and top.parent is not None:
+            top = top.parent
+        # A decorator's text is parsed by itself, so its places are not those of the file.
+        own = top.text if top and top.text != self.texts.get(module) else None
+        at = [n and (n.start_byte, n.end_byte, n.type) for n in (code, skip)]
+        key = (module, *at, own, self.every, self.whole)
+        if key not in self._harmless:
+            self._harmless[key] = self._reads_harmless(module, code, skip)
+        return self._harmless[key]
+
+    def _reads_harmless(self, module: str, code: Node | None, skip: Node | None) -> bool:
         self.todo, seen = [(module, code, self.every)], set()
         try:
             while self.todo:
