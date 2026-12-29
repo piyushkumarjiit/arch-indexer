@@ -19,6 +19,7 @@ _FN_TYPES = (
 )
 _CLS_TYPES = ("class_declaration", "abstract_class_declaration")
 _WRAP_TYPES = ("parenthesized_expression", "non_null_expression", "satisfies_expression")
+_UTIL_TYPES = frozenset({"Readonly", "Partial", "Required", "NonNullable"})
 _UNKNOWN = object()
 
 
@@ -28,6 +29,44 @@ def _tx(node: Node | None) -> str:
 
 def _named_children(node: Node) -> list[Node]:
     return [c for c in node.named_children if c.type != "comment"]
+
+
+def _pick_names(node: Node | None) -> frozenset[str] | None:
+    """Return literal property names from the second type arg of Pick<T, K>, or None."""
+    if node is None:
+        return None
+    if node.type == "parenthesized_type":
+        children = _named_children(node)
+        return _pick_names(children[0]) if len(children) == 1 else None
+    if node.type == "union_type":
+        names: set[str] = set()
+        for child in _named_children(node):
+            sub = _pick_names(child)
+            if sub is None:
+                return None
+            names |= sub
+        return frozenset(names) if names else None
+    if node.type == "literal_type":
+        children = _named_children(node)
+        if len(children) == 1 and children[0].type == "string":
+            raw = _tx(children[0])
+            if len(raw) >= 2 and raw[0] in ("'", '"') and raw[-1] == raw[0]:
+                return frozenset({raw[1:-1]})
+    return None
+
+
+def _param_type(target_rel: str, fn_node: Node, idx: int) -> tuple[str, str, Node] | None:
+    ps = fn_node.child_by_field_name("parameters")
+    if ps is None:
+        return None
+    pl = [p for p in _named_children(ps) if _tx(p.child_by_field_name("pattern")) != "this"]
+    if idx >= len(pl):
+        return None
+    pat = pl[idx].child_by_field_name("pattern")
+    if pat is not None and pat.type == "rest_pattern":
+        return None
+    ty = pl[idx].child_by_field_name("type")
+    return ("type", target_rel, ty) if ty is not None else None
 
 
 def _collect_pattern_names(pat: Node | None, decl: Node, out: dict[str, list[Node]]) -> None:
@@ -85,6 +124,8 @@ class TsValueTypes:
         self._scopes: dict[tuple[str, int], frozenset[str]] = {}
         self._cache: dict[tuple[str, int], Any] = {}
         self._active: set[tuple[str, int]] = set()
+        self._ret_cache: dict[tuple[str, int], tuple[Any, ...] | None] = {}
+        self._ret_active: set[tuple[str, int]] = set()
         self._last_parts: set[str] | None = None
         self._instanceof_cache: dict[tuple[str, int], set[str]] = {}
         self._assigned: dict[str, dict[str, list[int]]] = {}
@@ -225,8 +266,16 @@ class TsValueTypes:
                 ):
                     args_node = node.child_by_field_name("type_arguments")
                     args = _named_children(args_node) if args_node is not None else []
-                    if _tx(nm) == "Promise" and len(args) == 1:
+                    tname = _tx(nm)
+                    if tname == "Promise" and len(args) == 1:
                         return ("promise", ("type", rel, args[0]))
+                    if tname in _UTIL_TYPES and args:
+                        return self._shape(rel, args[0], depth + 1)
+                    if tname == "Pick" and len(args) == 2:
+                        names = _pick_names(args[1])
+                        base = self._shape(rel, args[0], depth + 1)
+                        if names and base is not None:
+                            return ("pick", base, names)
                 return None
             target_rel, decl = hit
             if decl.type == "type_alias_declaration":
@@ -249,6 +298,10 @@ class TsValueTypes:
 
     def _member_lookup(self, val: tuple[Any, ...] | None, name: str, depth: int) -> Any:
         val = self._norm(val)
+        if val is not None and val[0] == "pick":
+            if name not in val[2]:
+                return None
+            return self._member_lookup(val[1], name, depth)
         if val is None or depth > 6 or val[0] not in ("decl", "static"):
             return _UNKNOWN
         static = val[0] == "static"
@@ -299,15 +352,24 @@ class TsValueTypes:
             if len(hits) != 1:
                 return _UNKNOWN
             ty = first.child_by_field_name("type")
-            return ("type", rel, ty) if ty is not None else _UNKNOWN
+            if ty is not None:
+                return ("type", rel, ty)
+            val_node = first.child_by_field_name("value")
+            if val_node is not None and any(c.type == "readonly" for c in first.children):
+                res = self._expr(rel, val_node)
+                return res if res is not None else _UNKNOWN
+            return _UNKNOWN
         bases = self._bases(rel, decl)
         if any(base_rel is None or base_decl is None for base_rel, base_decl in bases):
             return _UNKNOWN
         matches: list[tuple[Any, ...]] = []
         for base_rel, base_decl in bases:
-            got = self._member_lookup(
-                ("static" if static else "decl", base_rel, base_decl), name, depth + 1
+            base_val = (
+                base_decl
+                if base_rel == "__pick__"
+                else ("static" if static else "decl", base_rel, base_decl)
             )
+            got = self._member_lookup(base_val, name, depth + 1)
             if got is _UNKNOWN:
                 return _UNKNOWN
             if got is not None:
@@ -331,9 +393,15 @@ class TsValueTypes:
                         )
                         out.append(hit if hit and hit[1].type in _CLS_TYPES else (None, None))
             elif child.type == "extends_type_clause":
-                for entry in _named_children(child):
+                entries = _named_children(child)
+                for entry in entries:
                     sh = self._shape(rel, entry)
-                    out.append((sh[1], sh[2]) if sh and sh[0] == "decl" else (None, None))
+                    if sh and sh[0] == "decl":
+                        out.append((sh[1], sh[2]))
+                    elif len(entries) == 1 and sh and sh[0] == "pick":
+                        out.append(("__pick__", sh))
+                    else:
+                        out.append((None, None))
         return out
 
     def _expr(self, rel: str, node: Node | None) -> tuple[Any, ...] | None:
@@ -383,7 +451,72 @@ class TsValueTypes:
         if kind == "call_expression":
             val = self._expr(rel, node.child_by_field_name("function"))
             return self._result(val)
+        if kind in ("arrow_function", "function_expression"):
+            return ("func", rel, node)
+        if kind == "ternary_expression":
+            cons = node.child_by_field_name("consequence")
+            alt = node.child_by_field_name("alternative")
+            sides = [
+                s for s in (cons, alt) if s is not None and _tx(s) not in ("null", "undefined")
+            ]
+            return self._expr(rel, sides[0]) if len(sides) == 1 else None
         return None
+
+    def _same(self, a: tuple[Any, ...] | None, b: tuple[Any, ...] | None) -> bool:
+        if a is None or b is None or a[0] != b[0]:
+            return False
+        if a[0] in ("decl", "static"):
+            return a[1] == b[1] and a[2].id == b[2].id
+        if a[0] == "pick":
+            return a[2] == b[2] and self._same(a[1], b[1])
+        return False
+
+    def _inferred_return(self, rel: str, fn: Node) -> tuple[Any, ...] | None:
+        key = (rel, fn.id)
+        if key in self._ret_cache:
+            return self._ret_cache[key]
+        if key in self._ret_active or len(self._ret_active) >= 8:
+            return None
+        body = fn.child_by_field_name("body")
+        if (
+            body is None
+            or fn.type.startswith("generator")
+            or any(c.type == "*" for c in fn.children)
+        ):
+            return None
+        rets: list[Node] = []
+        if body.type != "statement_block":
+            rets = [body]
+        else:
+            stack = [body]
+            while stack:
+                cur = stack.pop()
+                if cur.type == "return_statement":
+                    kids = _named_children(cur)
+                    if not kids:
+                        self._ret_cache[key] = None
+                        return None
+                    rets.append(kids[0])
+                elif cur.type not in _FN_TYPES and cur.type not in _CLS_TYPES:
+                    stack.extend(cur.named_children)
+        self._ret_active.add(key)
+        res: tuple[Any, ...] | None = None
+        try:
+            is_async = any(c.type == "async" for c in fn.children)
+            vs: list[tuple[Any, ...] | None] = []
+            for ret in rets:
+                if _tx(ret) in ("undefined", "null"):
+                    continue
+                q = self._norm(self._expr(rel, ret))
+                if q is not None and q[0] == "promise" and is_async:
+                    q = self._norm(q[1])
+                vs.append(q)
+            if vs and all(x is not None for x in vs) and all(self._same(vs[0], x) for x in vs[1:]):
+                res = ("promise", vs[0]) if is_async else vs[0]
+        finally:
+            self._ret_active.discard(key)
+        self._ret_cache[key] = res
+        return res
 
     def _result(self, val: tuple[Any, ...] | None) -> tuple[Any, ...] | None:
         val = val if val is None or val[0] in ("method", "func") else self._norm(val)
@@ -402,7 +535,9 @@ class TsValueTypes:
             if children[0].type == "this_type":
                 return val[4] if val[0] == "method" else None
             return ("type", rel, rt)
-        return None
+        if rt is not None:
+            return None
+        return self._inferred_return(rel, fn)
 
     def _this(self, rel: str, node: Node) -> tuple[Any, ...] | None:
         cur = node.parent
@@ -509,16 +644,20 @@ class TsValueTypes:
                 else ([one] if one is not None else [])
             )
             plist = [p for p in plist if _tx(p.child_by_field_name("pattern")) != "this"]
-            for p in plist:
+            for i, p in enumerate(plist):
                 pat = p.child_by_field_name("pattern") or p
                 ty = p.child_by_field_name("type")
                 acc: dict[str, list[Node]] = {}
                 _collect_pattern_names(pat, p, acc)
                 if name not in acc:
                     continue
-                if pat.type != "identifier" or ty is None:
+                if pat.type != "identifier":
                     return None
-                return ("type", rel, ty)
+                if ty is not None:
+                    return ("type", rel, ty)
+                if p.child_by_field_name("value") is not None:
+                    return None
+                return self._context_param(rel, scope, i)
             return None
         if scope.type == "for_in_statement":
             return None
@@ -547,6 +686,31 @@ class TsValueTypes:
         if len(decls) != 1 or decls[0].type in _CLS_TYPES:
             return None
         return self._decl_value(rel, decls[0], name)
+
+    def _context_param(self, rel: str, fn: Node, param_idx: int) -> tuple[Any, ...] | None:
+        args = fn.parent
+        if (
+            args is None
+            or args.type != "arguments"
+            or args.parent is None
+            or args.parent.type != "call_expression"
+        ):
+            return None
+        arg_nodes = _named_children(args)
+        arg_idx = next((j for j, x in enumerate(arg_nodes) if x.id == fn.id), None)
+        if arg_idx is None:
+            return None
+        callee = self._expr(rel, args.parent.child_by_field_name("function"))
+        if callee is None:
+            return None
+        if callee[0] not in ("method", "func"):
+            callee = self._norm(callee)
+        if callee is None or callee[0] not in ("method", "func", "fn") or callee[2] is None:
+            return None
+        cb = self._norm(_param_type(callee[1], callee[2], arg_idx))
+        if cb is None or cb[0] != "fn":
+            return None
+        return _param_type(cb[1], cb[2], param_idx)
 
     def _narrowed(self, rel: str, fn: Node) -> bool:
         recv: set[str] = set()
@@ -599,6 +763,30 @@ class TsValueTypes:
         return fq if fq in self._known_fqnames else None
 
 
+def _hash_inferred_returns(fn: Node, h: Any) -> None:
+    """Hash return statements of an unannotated function/method for cross-file api_hash."""
+    if fn.child_by_field_name("return_type") is not None:
+        return
+    if fn.type.startswith("generator") or any(c.type == "*" for c in fn.children):
+        return
+    body = fn.child_by_field_name("body")
+    if body is None:
+        return
+    if body.type != "statement_block":
+        h.update(b"=>")
+        h.update(body.text)
+        return
+    stack = [body]
+    while stack:
+        cur = stack.pop()
+        if cur.type == "return_statement":
+            h.update(b"ret:")
+            h.update(cur.text)
+            h.update(b";")
+        elif cur.type not in _FN_TYPES and cur.type not in _CLS_TYPES:
+            stack.extend(cur.named_children)
+
+
 def _hash_decl_signature(decl: Node, h: Any, assigned: dict[str, list[int]] | None = None) -> None:
     """Hash the cross-file type surface of a top-level declaration node."""
     if decl.type == "ambient_declaration" and decl.named_children:
@@ -616,6 +804,8 @@ def _hash_decl_signature(decl: Node, h: Any, assigned: dict[str, list[int]] | No
             node = decl.child_by_field_name(field)
             if node is not None:
                 h.update(node.text)
+        if kind == "function_declaration":
+            _hash_inferred_returns(decl, h)
         h.update(b"\n")
         return
     if kind in _CLS_TYPES:
@@ -637,6 +827,14 @@ def _hash_decl_signature(decl: Node, h: Any, assigned: dict[str, list[int]] | No
                         node = member.child_by_field_name(field)
                         if node is not None:
                             h.update(node.text)
+                    if (
+                        member.type == "public_field_definition"
+                        and member.child_by_field_name("type") is None
+                        and any(c.type == "readonly" for c in member.children)
+                    ):
+                        val_node = member.child_by_field_name("value")
+                        if val_node is not None:
+                            h.update(val_node.text)
                     h.update(b";")
                 elif member.type in (
                     "method_definition",
@@ -657,6 +855,10 @@ def _hash_decl_signature(decl: Node, h: Any, assigned: dict[str, list[int]] | No
                         node = member.child_by_field_name(field)
                         if node is not None:
                             h.update(node.text)
+                    if member.type == "method_definition" and not any(
+                        c.type == "set" for c in member.children
+                    ):
+                        _hash_inferred_returns(member, h)
                     h.update(b";")
         h.update(b"\n")
         return
@@ -690,6 +892,7 @@ def _hash_decl_signature(decl: Node, h: Any, assigned: dict[str, list[int]] | No
                         node = val_node.child_by_field_name(field)
                         if node is not None:
                             h.update(node.text)
+                    _hash_inferred_returns(val_node, h)
                 else:
                     h.update(val_node.text)
             h.update(b";")
