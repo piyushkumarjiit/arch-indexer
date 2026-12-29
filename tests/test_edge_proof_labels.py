@@ -726,3 +726,37 @@ def test_blast_radius_edge_cutoff_uses_unknown_path_not_shown(tmp_path: Path) ->
         "app.a": "compiler:scip",
         "app.b": "unknown:path_not_shown",
     }
+
+
+def test_blast_radius_compiler_call_behind_dispatch_edge(tmp_path: Path) -> None:
+    res = _run_blast_radius_with_edges(
+        tmp_path,
+        ["app.seed", "app.disp", "app.hop"],
+        [
+            ("app.disp", "app.seed", "src/a.py", 10, "dispatch"),
+            ("app.hop", "app.disp", "src/a.py", 20, "call"),
+        ],
+    )
+    assert _sym_proof_map(res) == {
+        "app.seed": "compiler:scip",
+        "app.disp": "rule:python.dispatch",
+        "app.hop": "rule:python.dispatch",
+    }
+
+
+def test_blast_radius_two_compiler_calls_behind_dispatch_edge(tmp_path: Path) -> None:
+    res = _run_blast_radius_with_edges(
+        tmp_path,
+        ["app.seed", "app.disp", "app.hop1", "app.hop2"],
+        [
+            ("app.disp", "app.seed", "src/a.py", 10, "dispatch"),
+            ("app.hop1", "app.disp", "src/a.py", 20, "call"),
+            ("app.hop2", "app.hop1", "src/a.py", 30, "call"),
+        ],
+    )
+    assert _sym_proof_map(res) == {
+        "app.seed": "compiler:scip",
+        "app.disp": "rule:python.dispatch",
+        "app.hop1": "rule:python.dispatch",
+        "app.hop2": "rule:python.dispatch",
+    }

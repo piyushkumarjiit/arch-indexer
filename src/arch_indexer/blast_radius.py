@@ -522,7 +522,7 @@ def compute_single_target_blast_radius(
         seeds = list(res.fqnames)
         seed_files = {d["file_path"] for d in res.definitions if d.get("file_path")}
 
-    _, impacted_symbols, eps, mods, bounds, edges, edges_truncated = _run_blast_radius_query(
+    _, impacted_symbols, eps, mods, bounds, edges, _ = _run_blast_radius_query(
         conn,
         graph,
         seeds,
@@ -543,7 +543,7 @@ def compute_single_target_blast_radius(
         "impacted_modules": mods,
         "impacted_boundaries": bounds,
     }
-    _annotate_blast_radius_proofs(conn, result, edges=edges, edges_truncated=edges_truncated)
+    _annotate_blast_radius_proofs(conn, result, edges=edges)
     return result
 
 
@@ -552,7 +552,6 @@ def _annotate_blast_radius_proofs(
     result: dict[str, Any],
     *,
     edges: Sequence[Mapping[str, Any]] = (),
-    edges_truncated: bool = False,
 ) -> None:
     impacted_symbols = result["impacted_symbols"]
     eps = result["impacted_entrypoints"]
@@ -572,17 +571,20 @@ def _annotate_blast_radius_proofs(
     )
 
     compiler_parents: dict[str, list[str]] = {}
-    first_edge_proof: dict[str, str] = {}
+    non_compiler_proof: dict[str, str] = {}
     for e in edges:
         caller = str(e.get("caller") or "")
         callee = str(e.get("callee") or "")
         tier, lang = tiers.get(e.get("file_path") or "", ("", ""))
         ek = str(e.get("edge_kind") or "call")
         ep_label = edge_proof(ek, tier, callee in known, lang)
-        if caller and caller not in first_edge_proof:
-            first_edge_proof[caller] = ep_label
-        if ep_label.startswith("compiler:") and callee and caller:
-            compiler_parents.setdefault(callee, []).append(caller)
+        if ep_label.startswith("compiler:"):
+            if callee and caller:
+                compiler_parents.setdefault(callee, []).append(caller)
+                if caller not in non_compiler_proof and callee in non_compiler_proof:
+                    non_compiler_proof[caller] = non_compiler_proof[callee]
+        elif caller and caller not in non_compiler_proof:
+            non_compiler_proof[caller] = ep_label
 
     seed_set = {str(s) for s in result.get("seeds") or () if s}
     compiler_reached: set[str] = set(seed_set)
@@ -617,14 +619,10 @@ def _annotate_blast_radius_proofs(
             tier, lang = tiers.get(sym.get("file_path") or "", ("", ""))
             sym_kind = known.get(fq, "")
             proofs.append(def_proof(tier, sym_kind, lang))
-        elif fq in first_edge_proof:
-            proofs.append(first_edge_proof[fq])
-        elif edges_truncated:
-            proofs.append(label("unknown", "path_not_shown"))
+        elif fq in non_compiler_proof:
+            proofs.append(non_compiler_proof[fq])
         else:
-            tier, lang = tiers.get(sym.get("file_path") or "", ("", ""))
-            sym_kind = known.get(fq, "")
-            proofs.append(def_proof(tier, sym_kind, lang))
+            proofs.append(label("unknown", "path_not_shown"))
     for ep in eps:
         _, lang = tiers.get(ep.get("file_path") or "", ("", ""))
         rid = ep_rule_ids.get(str(ep.get("id") or ""))
