@@ -181,7 +181,6 @@ def _extract_call_positions(root: Node, lines: LineColumns) -> set[tuple[int, in
         elif ntype in (
             "jsx_self_closing_element",
             "jsx_opening_element",
-            "jsx_closing_element",
             "method_invocation",
             "annotation",
             "marker_annotation",

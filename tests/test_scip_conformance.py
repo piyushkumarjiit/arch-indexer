@@ -1364,3 +1364,50 @@ def test_csharp_invocations_and_generics_are_real_calls_not_mentions(tmp_path: P
     assert cs["missed"] == 4
     assert cs["mentions"] == 0
     assert cs["recall"] == 0.0
+
+
+def test_jsx_closing_tag_is_not_counted_as_call(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    app_src = "export function App() {\n  return (\n    <Widget>\n      <span />\n    </Widget>\n  );\n}\n"
+    widget_src = "export function Widget() {\n  return null;\n}\n"
+    app_sha = _write_repo_file(repo, "App.tsx", app_src)
+    widget_sha = _write_repo_file(repo, "Widget.tsx", widget_src)
+
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[
+            _file_rec("App.tsx", language="typescript", sha256=app_sha),
+            _file_rec("Widget.tsx", language="typescript", sha256=widget_sha),
+        ],
+        symbols=[
+            _sym_rec("App.App", "App", "App.tsx", 1, end_line=7),
+            _sym_rec("Widget.Widget", "Widget", "Widget.tsx", 1, end_line=3),
+        ],
+        call_edges=[
+            _edge_rec("App.App", "Widget.Widget", "App.tsx", 3),
+            _edge_rec("App.App", "Widget.Widget", "App.tsx", 5),
+        ],
+        references=[
+            _ref_rec("Widget.Widget", "App.tsx", 3, 5),
+            _ref_rec("Widget.Widget", "App.tsx", 5, 6),
+        ],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("App.tsx", language="typescript", sha256=app_sha, tier="tree-sitter"),
+            _file_rec("Widget.tsx", language="typescript", sha256=widget_sha, tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("App.App", "App", "App.tsx", 1, end_line=7),
+            _sym_rec("Widget.Widget", "Widget", "Widget.tsx", 1, end_line=3),
+        ],
+        call_edges=[_edge_rec("App.App", "Widget.Widget", "App.tsx", 3)],
+    )
+
+    report = compare_indexes(a_db, b_db, repo_root=repo)
+    ts = report["languages"]["typescript"]
+    assert ts["matched"] == 1
+    assert ts["missed"] == 0
+    assert ts["mentions"] == 1
+    assert ts["recall"] == 1.0
