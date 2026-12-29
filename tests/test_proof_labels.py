@@ -623,3 +623,159 @@ def test_decorator_guard_lines_with_40000_symbol_names() -> None:
     assert len(hits) == count
     assert hits[0] == "m0.py:1"
     assert hits[count - 1] == f"m{count - 1}.py:1"
+
+
+def test_guard_file_edit_updates_line_on_incremental_run(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "pages" / "api").mkdir(parents=True)
+    (repo / "lib").mkdir(parents=True)
+    (repo / "package.json").write_text('{"name": "app", "dependencies": {"next": "14.0.0"}}\n')
+    guard_file = repo / "lib" / "auth.ts"
+    guard_file.write_text(
+        "export function requireAuth(req: any, res: any) {\n"
+        "  if (!req.headers.authorization) {\n"
+        "    return res.status(401).json({ error: 'unauthorized' });\n"
+        "  }\n"
+        "  return null;\n"
+        "}\n"
+    )
+    (repo / "pages" / "api" / "secret.ts").write_text(
+        "import { requireAuth } from '../../lib/auth';\n"
+        "export default async function handler(req: any, res: any) {\n"
+        "  const denied = requireAuth(req, res);\n"
+        "  if (denied) return denied;\n"
+        "  return res.status(200).json({ ok: true });\n"
+        "}\n"
+    )
+
+    cache_dir = tmp_path / "cache"
+    run_index(repo, cache_dir=cache_dir, tier2_only=True)
+    db_path = next(cache_dir.rglob("*.db"))
+    with IndexStore(db_path, read_only=True) as store:
+        eps1 = [
+            ep for ep in store.get_entrypoint_records() if ep["route_or_trigger"] == "/api/secret"
+        ]
+        assert len(eps1) == 1
+        assert json.loads(eps1[0]["auth_evidence"]) == ["lib/auth.ts:3"]
+        assert login_proof(eps1[0], lang="typescript") == "rule:typescript.login lib/auth.ts:3"
+
+    # Shift the refusal line in lib/auth.ts without changing its API signature.
+    guard_file.write_text("\n\n" + guard_file.read_text())
+    run_index(repo, cache_dir=cache_dir, tier2_only=True)
+    with IndexStore(db_path, read_only=True) as store:
+        eps2 = [
+            ep for ep in store.get_entrypoint_records() if ep["route_or_trigger"] == "/api/secret"
+        ]
+        assert len(eps2) == 1
+        assert json.loads(eps2[0]["auth_evidence"]) == ["lib/auth.ts:5"]
+        assert login_proof(eps2[0], lang="typescript") == "rule:typescript.login lib/auth.ts:5"
+
+
+def test_cross_unit_guard_line_shift_updates_auth_evidence(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "packages" / "auth" / "src").mkdir(parents=True)
+    (repo / "apps" / "api" / "pages" / "api").mkdir(parents=True)
+    (repo / "package.json").write_text('{"name": "mono", "private": true}\n')
+    (repo / "packages" / "auth" / "package.json").write_text('{"name": "@mono/auth"}\n')
+    (repo / "packages" / "auth" / "tsconfig.json").write_text("{}\n")
+    (repo / "apps" / "api" / "package.json").write_text(
+        '{"name": "@mono/api", "dependencies": {"next": "14.0.0", "@mono/auth": "*"}}\n'
+    )
+    (repo / "apps" / "api" / "tsconfig.json").write_text("{}\n")
+    guard_file = repo / "packages" / "auth" / "src" / "guard.ts"
+    guard_file.write_text(
+        "export function requireUser(req: any, res: any) {\n"
+        "  if (!req.headers.authorization) {\n"
+        "    return res.status(401).json({ error: 'unauthorized' });\n"
+        "  }\n"
+        "  return null;\n"
+        "}\n"
+    )
+    (repo / "apps" / "api" / "pages" / "api" / "orders.ts").write_text(
+        "import { requireUser } from '../../../../packages/auth/src/guard';\n"
+        "export default async function handler(req: any, res: any) {\n"
+        "  const denied = requireUser(req, res);\n"
+        "  if (denied) return denied;\n"
+        "  return res.status(200).json({ orders: [] });\n"
+        "}\n"
+    )
+
+    cache_dir = tmp_path / "cache"
+    run_index(repo, cache_dir=cache_dir, tier2_only=True)
+    db_path = next(cache_dir.rglob("*.db"))
+    with IndexStore(db_path, read_only=True) as store:
+        eps1 = [
+            ep for ep in store.get_entrypoint_records() if ep["route_or_trigger"] == "/api/orders"
+        ]
+        assert len(eps1) == 1
+        assert json.loads(eps1[0]["auth_evidence"]) == ["packages/auth/src/guard.ts:3"]
+
+    # Shift the refusal line in packages/auth (unit A) without changing its API signature.
+    guard_file.write_text("\n\n\n" + guard_file.read_text())
+    run_index(repo, cache_dir=cache_dir, tier2_only=True)
+    with IndexStore(db_path, read_only=True) as store:
+        eps2 = [
+            ep for ep in store.get_entrypoint_records() if ep["route_or_trigger"] == "/api/orders"
+        ]
+        assert len(eps2) == 1
+        assert json.loads(eps2[0]["auth_evidence"]) == ["packages/auth/src/guard.ts:6"]
+
+
+def test_query_impacted_files_handles_pre_auth_evidence_db(tmp_path: Path) -> None:
+    from arch_indexer.indexer import _query_impacted_files
+
+    db_path = tmp_path / "index.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE entrypoints ("
+        "kind TEXT, name TEXT, method TEXT, route_or_trigger TEXT, "
+        "file_path TEXT, line INTEGER, symbol_fqname TEXT, auth_symbols_json TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO entrypoints VALUES "
+        "('http', 'handler', 'GET', '/api/a', 'a.ts', 1, 'a.handler', '[]')"
+    )
+    conn.commit()
+    conn.close()
+
+    impacted = _query_impacted_files(
+        db_path,
+        set(),
+        set(),
+        http_route_config_changed=False,
+        reindexed_paths={"lib/auth.ts"},
+    )
+    assert impacted == set()
+
+
+def test_hono_route_persists_auth_evidence_and_proof_through_index(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "package.json").write_text('{"name": "hono-app", "dependencies": {"hono": "4.0.0"}}\n')
+    (repo / "src" / "mw.ts").write_text(
+        "export async function authMw(c: any, next: any) {\n"
+        "  if (!c.get('user')) {\n"
+        "    return c.json({ error: 'unauthorized' }, 401);\n"
+        "  }\n"
+        "  await next();\n"
+        "}\n"
+    )
+    (repo / "src" / "app.ts").write_text(
+        "import { Hono } from 'hono';\n"
+        "import { authMw } from './mw';\n"
+        "const app = new Hono();\n"
+        "app.use('/api/*', authMw);\n"
+        "app.get('/api/secret', (c) => c.json({ ok: true }));\n"
+        "export default app;\n"
+    )
+
+    cache_dir = tmp_path / "cache"
+    run_index(repo, cache_dir=cache_dir, tier2_only=True)
+    db_path = next(cache_dir.rglob("*.db"))
+    with IndexStore(db_path, read_only=True) as store:
+        eps = [
+            ep for ep in store.get_entrypoint_records() if ep["route_or_trigger"] == "/api/secret"
+        ]
+        assert len(eps) == 1
+        assert json.loads(eps[0]["auth_evidence"]) == ["src/mw.ts:3"]
+        assert login_proof(eps[0], lang="typescript") == "rule:typescript.login src/mw.ts:3"

@@ -3330,3 +3330,455 @@ def test_guard_body_false_for_anonymous_is_not_protected(body):
         "optional",
         "not_determined",
     }
+
+
+def test_refusal_line_is_the_return_line():
+    src = (
+        "export function requireAuth(req, res, next) {\n"
+        "  if (!req.user) {\n"
+        "    return res.status(401).json({ error: 'unauthorized' });\n"
+        "  }\n"
+        "  next();\n"
+        "}\n"
+    )
+    res = resolve_guards(
+        [GuardRef("requireAuth", "src/auth.ts")],
+        _make_resolver({"src/auth.ts": src}),
+        EXPRESS_SEMANTICS,
+    )
+    assert res.status == AUTH_STATUS_PROTECTED
+    assert res.auth_symbols == ["requireAuth"]
+    assert res.auth_evidence == ["src/auth.ts:3"]
+
+
+def test_refusal_in_helper_file_uses_that_file():
+    helper_src = (
+        "export function deny(res) {\n  return res.status(401).json({ error: 'nope' });\n}\n"
+    )
+    guard_src = (
+        "export function requireAuth(req, res, next) {\n"
+        "  if (!req.user) {\n"
+        "    return deny(res);\n"
+        "  }\n"
+        "  next();\n"
+        "}\n"
+    )
+    res = resolve_guards(
+        [GuardRef("requireAuth", "src/guard.ts")],
+        _make_resolver({"src/guard.ts": guard_src, "src/helper.ts": helper_src}),
+        EXPRESS_SEMANTICS,
+    )
+    assert res.status == AUTH_STATUS_PROTECTED
+    assert res.auth_symbols == ["requireAuth"]
+    assert res.auth_evidence == ["src/helper.ts:2"]
+
+
+def test_second_route_with_same_guard_keeps_line():
+    from arch_indexer.core.auth_resolver import HONO_SEMANTICS, HonoProject
+
+    guard_src = (
+        "export async function authMiddleware(c, next) {\n"
+        "  if (!c.get('user')) {\n"
+        "    return c.json({ error: 'unauthorized' }, 401);\n"
+        "  }\n"
+        "  await next();\n"
+        "}\n"
+    )
+    calls = 0
+
+    def names(n: str, f: str) -> ResolvedTarget | None:
+        nonlocal calls
+        if n == "authMiddleware":
+            calls += 1
+            return ResolvedTarget(
+                "function", file_path="src/mw.ts", source=guard_src, symbol="authMiddleware"
+            )
+        return None
+
+    hono = HonoProject()
+    g = [GuardRef("authMiddleware", "src/routes.ts")]
+    r1 = resolve_guards(g, names, HONO_SEMANTICS, route="/a", hono=hono)
+    r2 = resolve_guards(g, names, HONO_SEMANTICS, route="/b", hono=hono)
+    assert r1.status == AUTH_STATUS_PROTECTED
+    assert r2.status == AUTH_STATUS_PROTECTED
+    assert r1.auth_evidence == ["src/mw.ts:3"]
+    assert r2.auth_evidence == ["src/mw.ts:3"]
+    assert calls == 1
+
+
+def test_public_route_has_no_line():
+    src = "export function logReq(req, res, next) {\n  next();\n}\n"
+    res = resolve_guards(
+        [GuardRef("logReq", "src/log.ts")],
+        _make_resolver({"src/log.ts": src}),
+        EXPRESS_SEMANTICS,
+    )
+    assert res.status == AUTH_STATUS_PUBLIC
+    assert res.auth_symbols == []
+    assert res.auth_evidence == []
+
+
+def test_library_guard_without_line_stores_empty_string():
+    res = resolve_guards(
+        [GuardRef("jwtGuard", "src/routes.ts")],
+        _make_resolver(
+            {},
+            libraries={
+                "jwtGuard": ResolvedTarget(
+                    "library", library_name="express-jwt", file_path="", options={}
+                )
+            },
+        ),
+        EXPRESS_SEMANTICS,
+    )
+    assert res.status == AUTH_STATUS_PROTECTED
+    assert res.auth_symbols == ["jwtGuard"]
+    assert res.auth_evidence == [""]
+
+
+def test_summarized_helper_preserves_refusal_line():
+    from arch_indexer.core.auth_resolver import HONO_SEMANTICS, NEXT_ROUTE_SEMANTICS
+
+    helper_throw = (
+        "export function requireUser(req) {\n"
+        "  if (!req.user) {\n"
+        "    throw new UnauthorizedError();\n"
+        "  }\n"
+        "  return req.user;\n"
+        "}\n"
+    )
+    route_assign = (
+        "export function GET(req) {\n"
+        "  const user = requireUser(req);\n"
+        "  return Response.json(user);\n"
+        "}\n"
+    )
+    res_assign = resolve_guards(
+        [GuardRef("GET", "src/route.ts")],
+        _make_resolver({"src/route.ts": route_assign, "src/helper.ts": helper_throw}),
+        NEXT_ROUTE_SEMANTICS,
+    )
+    assert res_assign.status == AUTH_STATUS_PROTECTED
+    assert res_assign.auth_evidence == ["src/helper.ts:3"]
+
+    route_stmt = (
+        "export function GET(req) {\n"
+        "  requireUser(req);\n"
+        "  return Response.json({ ok: true });\n"
+        "}\n"
+    )
+    res_stmt = resolve_guards(
+        [GuardRef("GET", "src/route.ts")],
+        _make_resolver({"src/route.ts": route_stmt, "src/helper.ts": helper_throw}),
+        NEXT_ROUTE_SEMANTICS,
+    )
+    assert res_stmt.status == AUTH_STATUS_PROTECTED
+    assert res_stmt.auth_evidence == ["src/helper.ts:3"]
+
+    helper_hono = "export function deny(c) {\n  return c.json({ error: 'nope' }, 401);\n}\n"
+    mw_hono = (
+        "export async function authMw(c, next) {\n"
+        "  if (!c.get('user')) {\n"
+        "    return deny(c);\n"
+        "  }\n"
+        "  await next();\n"
+        "}\n"
+    )
+    res_hono = resolve_guards(
+        [GuardRef("authMw", "src/mw.ts")],
+        _make_resolver({"src/mw.ts": mw_hono, "src/helper.ts": helper_hono}),
+        HONO_SEMANTICS,
+    )
+    assert res_hono.status == AUTH_STATUS_PROTECTED
+    assert res_hono.auth_evidence == ["src/helper.ts:2"]
+
+
+def test_finally_cleanup_does_not_overwrite_refusal_line():
+    from arch_indexer.core.auth_resolver import NEXT_ROUTE_SEMANTICS
+
+    src = (
+        "export function GET(req) {\n"
+        "  try {\n"
+        "    if (!req.user) {\n"
+        "      throw new UnauthorizedError();\n"
+        "    }\n"
+        "    return Response.json({ ok: true });\n"
+        "  } finally {\n"
+        "    console.log('done');\n"
+        "  }\n"
+        "}\n"
+    )
+    res = resolve_guards(
+        [GuardRef("GET", "src/route.ts")],
+        _make_resolver({"src/route.ts": src}),
+        NEXT_ROUTE_SEMANTICS,
+    )
+    assert res.status == AUTH_STATUS_PROTECTED
+    assert res.auth_evidence == ["src/route.ts:4"]
+
+
+def test_non_refusal_helper_inside_refusal_does_not_overwrite_line():
+    from arch_indexer.core.auth_resolver import NEXT_ROUTE_SEMANTICS
+
+    format_src = (
+        "export function formatError(req) {\n"
+        "  return { error: 'unauthorized' };\n"
+        "}\n"
+        "export const formatArrow = (req) => ({ error: 'unauthorized' });\n"
+    )
+
+    next_route = (
+        "export function GET(req) {\n"
+        "  if (!req.user) {\n"
+        "    return NextResponse.json(formatError(req), { status: 401 });\n"
+        "  }\n"
+        "  return Response.json({ ok: true });\n"
+        "}\n"
+    )
+    res_next = resolve_guards(
+        [GuardRef("GET", "src/route.ts")],
+        _make_resolver({"src/route.ts": next_route, "src/format.ts": format_src}),
+        NEXT_ROUTE_SEMANTICS,
+    )
+    assert res_next.status == AUTH_STATUS_PROTECTED
+    assert res_next.auth_evidence == ["src/route.ts:3"]
+
+    throw_route = (
+        "export function GET(req) {\n"
+        "  if (!req.user) {\n"
+        "    throw new UnauthorizedError(formatArrow(req));\n"
+        "  }\n"
+        "  return Response.json({ ok: true });\n"
+        "}\n"
+    )
+    res_throw = resolve_guards(
+        [GuardRef("GET", "src/route.ts")],
+        _make_resolver({"src/route.ts": throw_route, "src/format.ts": format_src}),
+        NEXT_ROUTE_SEMANTICS,
+    )
+    assert res_throw.status == AUTH_STATUS_PROTECTED
+    assert res_throw.auth_evidence == ["src/route.ts:3"]
+
+    express_guard = (
+        "export function guard(req, res, next) {\n"
+        "  if (!req.user) {\n"
+        "    res.status(401).json(formatError(req));\n"
+        "    return;\n"
+        "  }\n"
+        "  next();\n"
+        "}\n"
+    )
+    res_exp = resolve_guards(
+        [GuardRef("guard", "src/auth.ts")],
+        _make_resolver({"src/auth.ts": express_guard, "src/format.ts": format_src}),
+        EXPRESS_SEMANTICS,
+    )
+    assert res_exp.status == AUTH_STATUS_PROTECTED
+    assert res_exp.auth_evidence == ["src/auth.ts:3"]
+
+
+def test_send_inside_declaration_or_condition_and_caught_throw_in_helper():
+    from arch_indexer.core.auth_resolver import NEXT_ROUTE_SEMANTICS
+
+    decl_guard = (
+        "export function guard(req, res, next) {\n"
+        "  if (!req.user) {\n"
+        "    const r = res.status(401).json({ error: 'unauthorized' });\n"
+        "    return r;\n"
+        "  }\n"
+        "  next();\n"
+        "}\n"
+    )
+    res_decl = resolve_guards(
+        [GuardRef("guard", "src/auth.ts")],
+        _make_resolver({"src/auth.ts": decl_guard}),
+        EXPRESS_SEMANTICS,
+    )
+    assert res_decl.status == AUTH_STATUS_PROTECTED
+    assert res_decl.auth_evidence == ["src/auth.ts:3"]
+
+    cond_guard = (
+        "export function guard(req, res, next) {\n"
+        "  if (!req.user) {\n"
+        "    if (res.status(401).json({ error: 'unauthorized' })) { return; }\n"
+        "  }\n"
+        "  next();\n"
+        "}\n"
+    )
+    res_cond = resolve_guards(
+        [GuardRef("guard", "src/auth.ts")],
+        _make_resolver({"src/auth.ts": cond_guard}),
+        EXPRESS_SEMANTICS,
+    )
+    assert res_cond.status == AUTH_STATUS_PROTECTED
+    assert res_cond.auth_evidence == ["src/auth.ts:3"]
+
+    caught_helper = (
+        "export function formatError(res) {\n"
+        "  try {\n"
+        "    throw new Error('x');\n"
+        "  } catch (e) {\n"
+        "    return { error: 'unauthorized' };\n"
+        "  }\n"
+        "}\n"
+        "export function GET(req, res) {\n"
+        "  if (!req.user) {\n"
+        "    return NextResponse.json(formatError(res), { status: 401 });\n"
+        "  }\n"
+        "  return Response.json({ ok: true });\n"
+        "}\n"
+    )
+    res_caught = resolve_guards(
+        [GuardRef("GET", "src/route.ts")],
+        _make_resolver({"src/route.ts": caught_helper}),
+        NEXT_ROUTE_SEMANTICS,
+    )
+    assert res_caught.status == AUTH_STATUS_PROTECTED
+    assert res_caught.auth_evidence == ["src/route.ts:10"]
+
+
+def test_next_exits_abort_rejected_promise_and_catch_swallow_lines():
+    from arch_indexer.core.auth_resolver import NEXT_ROUTE_SEMANTICS
+
+    libs = {
+        "redirect": ResolvedTarget(
+            "library", library_name="next/navigation", symbol="next/navigation.redirect"
+        ),
+        "permanentRedirect": ResolvedTarget(
+            "library", library_name="next/navigation", symbol="next/navigation.permanentRedirect"
+        ),
+        "unauthorized": ResolvedTarget(
+            "library", library_name="next/navigation", symbol="next/navigation.unauthorized"
+        ),
+        "forbidden": ResolvedTarget(
+            "library", library_name="next/navigation", symbol="next/navigation.forbidden"
+        ),
+    }
+
+    for call_expr in (
+        "redirect('/login')",
+        "permanentRedirect('/login')",
+        "unauthorized()",
+        "forbidden()",
+        "req.abort(401)",
+        "req.abort(403)",
+    ):
+        src = (
+            "export function GET(req) {\n"
+            "  if (!req.user) {\n"
+            f"    {call_expr};\n"
+            "  }\n"
+            "  return Response.json({ ok: true });\n"
+            "}\n"
+        )
+        res = resolve_guards(
+            [GuardRef("GET", "src/route.ts")],
+            _make_resolver({"src/route.ts": src}, libraries=libs),
+            NEXT_ROUTE_SEMANTICS,
+        )
+        assert res.status == AUTH_STATUS_PROTECTED
+        assert res.auth_evidence == ["src/route.ts:3"]
+
+    promise_reject_src = (
+        "export async function GET(req) {\n"
+        "  if (!req.user) {\n"
+        "    await new Promise((_, reject) => {\n"
+        "      reject(new UnauthorizedError());\n"
+        "    });\n"
+        "  }\n"
+        "  return Response.json({ ok: true });\n"
+        "}\n"
+    )
+    res_rej = resolve_guards(
+        [GuardRef("GET", "src/route.ts")],
+        _make_resolver({"src/route.ts": promise_reject_src}),
+        NEXT_ROUTE_SEMANTICS,
+    )
+    assert res_rej.status == AUTH_STATUS_PROTECTED
+    assert res_rej.auth_evidence == ["src/route.ts:4"]
+
+    for swallow_expr in ("check(req).catch(() => null)", "check(req).then((u) => u, () => null)"):
+        swallow_src = (
+            "export async function check(req) {\n"
+            "  if (!req.user) throw new UnauthorizedError();\n"
+            "  return req.user;\n"
+            "}\n"
+            "export async function GET(req) {\n"
+            f"  const user = await {swallow_expr};\n"
+            "  if (!user) {\n"
+            "    return NextResponse.json({ error: 'unauthorized' }, { status: 401 });\n"
+            "  }\n"
+            "  return Response.json({ ok: true });\n"
+            "}\n"
+        )
+        res_swallow = resolve_guards(
+            [GuardRef("GET", "src/route.ts")],
+            _make_resolver({"src/route.ts": swallow_src}),
+            NEXT_ROUTE_SEMANTICS,
+        )
+        assert res_swallow.status == AUTH_STATUS_PROTECTED
+        assert res_swallow.auth_evidence == ["src/route.ts:8"]
+
+
+def test_refusal_line_travels_with_value():
+    from arch_indexer.core.auth_resolver import NEXT_ROUTE_SEMANTICS
+
+    deferred_check_src = (
+        "export async function check(req) {\n"
+        "  if (!req.user) throw new UnauthorizedError();\n"
+        "  return req.user;\n"
+        "}\n"
+        "export async function GET(req) {\n"
+        "  const p = check(req);\n"
+        "  try { await p; } catch {\n"
+        "    return NextResponse.json({ error: 'no' }, { status: 401 });\n"
+        "  }\n"
+        "  return Response.json({ ok: true });\n"
+        "}\n"
+    )
+    res_deferred = resolve_guards(
+        [GuardRef("GET", "src/route.ts")],
+        _make_resolver({"src/route.ts": deferred_check_src}),
+        NEXT_ROUTE_SEMANTICS,
+    )
+    assert res_deferred.status == AUTH_STATUS_PROTECTED
+    assert res_deferred.auth_evidence == ["src/route.ts:8"]
+
+    deferred_promise_src = (
+        "export async function GET(req) {\n"
+        "  if (!req.user) {\n"
+        "    const p = new Promise((_, r) => { r(new UnauthorizedError()); });\n"
+        "    try { await p; } catch {\n"
+        "      return NextResponse.json({ error: 'no' }, { status: 401 });\n"
+        "    }\n"
+        "  }\n"
+        "  return Response.json({ ok: true });\n"
+        "}\n"
+    )
+    res_promise = resolve_guards(
+        [GuardRef("GET", "src/route.ts")],
+        _make_resolver({"src/route.ts": deferred_promise_src}),
+        NEXT_ROUTE_SEMANTICS,
+    )
+    assert res_promise.status == AUTH_STATUS_PROTECTED
+    assert res_promise.auth_evidence == ["src/route.ts:5"]
+
+    unreturned_resp_src = (
+        "export function makeUnauth() {\n"
+        "  return NextResponse.json({ error: 'no' }, { status: 401 });\n"
+        "}\n"
+        "export function GET(req) {\n"
+        "  const unused = makeUnauth();\n"
+        "  if (!req.user) {\n"
+        "    return NextResponse.json({ error: 'no' }, { status: 401 });\n"
+        "  }\n"
+        "  return Response.json({ ok: true });\n"
+        "}\n"
+    )
+    res_unreturned = resolve_guards(
+        [GuardRef("GET", "src/route.ts")],
+        _make_resolver({"src/route.ts": unreturned_resp_src}),
+        NEXT_ROUTE_SEMANTICS,
+    )
+    assert res_unreturned.status == AUTH_STATUS_PROTECTED
+    assert res_unreturned.auth_evidence == ["src/route.ts:7"]

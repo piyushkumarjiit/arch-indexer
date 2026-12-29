@@ -221,6 +221,7 @@ class AuthResolutionResult:
     stubs: list[str] = field(default_factory=list)
     # Whether a guard stored a value (``c.set``) that a later guard may read.
     writes: bool = False
+    auth_evidence: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -235,12 +236,14 @@ class _ResolveContext:
     left: dict[str, dict[str, Val]] = field(default_factory=dict)
     # Every question asked about the route's path, with its answer.
     asked: dict[tuple[str, Any], Val] = field(default_factory=dict)
+    refusals: list[str] = field(default_factory=list)
 
 
 @dataclass
 class Val:
     kind: str  # unknown unread lit id cmp truthy falsy obj fn function req res next resp err
     data: Any = None
+    at: str = field(default="", compare=False, repr=False)
 
 
 UNKNOWN = Val("unknown")
@@ -416,11 +419,14 @@ class TypeScriptReader:
             self.stack = [("", "")] * depth
             self.pos = self.in_try = 0
             self.code = self.sent = None
+            self.sent_at = self.refusal_at = self.here = ""
             self.seen: set[str] = set()
             self.cmp_prefixes: list[tuple[bool, ...]] = []
             if (out := self.one_path(target, guard)) == "unresolved":
                 return ["unresolved"], self.reads_identity
             outs.add(out)
+            if out == "refused_auth" and self.refusal_at and self.refusal_at not in ctx.refusals:
+                ctx.refusals.append(self.refusal_at)
             if out == "continue":
                 kept = {k: _kept(v) for k, v in self.env.maps[-1].items() if k.startswith("c:")}
                 ctx.left[repr(kept)] = kept
@@ -477,8 +483,13 @@ class TypeScriptReader:
             if how.nest_guard:
                 if got.kind != "lit" or type(got.data) is not bool:
                     return "unresolved"
-                return "continue" if got.data else "refused_auth"
+                if not got.data:
+                    self.refusal_at = got.at
+                    return "refused_auth"
+                return "continue"
             if self.sent:
+                if self.sent == "refused_auth":
+                    self.refusal_at = self.sent_at
                 return self.sent
             if guard.in_handler and got.kind == "obj":
                 hs = [self.invoke(v, []) if v.kind == "fn" else v for v in got.data.values()]
@@ -486,7 +497,12 @@ class TypeScriptReader:
                 rs = [v for v in hs if v.kind == "resp"]
                 got = next((v for w in (True, False, None) for v in rs if v.data is w), UNDEF)
             if got.kind == "resp":
-                return "continue" if got.data in (None, "ok") else self.refuse(got.data)
+                if got.data in (None, "ok"):
+                    return "continue"
+                out = self.refuse(got.data)
+                if out == "refused_auth":
+                    self.refusal_at = got.at
+                return out
             if self.ctx.framework is NEXT_ROUTE_SEMANTICS and got != UNDEF:
                 return "unresolved"  # an answer we cannot read may be a refusal
             reaches = guard.in_handler or self.ctx.framework.fallthrough_reaches_handler
@@ -494,13 +510,18 @@ class TypeScriptReader:
         except _Exit as left:
             how, val = left.args
             if self.sent and self.ctx.framework.is_handler:
+                if self.sent == "refused_auth":
+                    self.refusal_at = self.sent_at
                 return self.sent
             if how in {"unresolved", "unread"}:
                 return "unresolved"
             if how == "handler":
                 return "continue"
             try:
-                return self.refuse(val.kind == "err" and val.data)
+                out = self.refuse(val.kind == "err" and val.data)
+                if out == "refused_auth":
+                    self.refusal_at = val.at
+                return out
             except _Exit:
                 return "unresolved"
 
@@ -560,31 +581,61 @@ class TypeScriptReader:
         finally:
             self.env = self.env.parents
 
+    def _set_sent(self, status: str) -> None:
+        if not self.sent:
+            self.sent = status
+            if status == "refused_auth" and self.here:
+                self.sent_at = self.here
+
     def stmt(self, n: Node | None) -> None:
         t = n.type if n else "comment"
-        if t in {"statement_block", "else_clause"}:
-            self._block(_kids(n))
-        elif t == "expression_statement":
-            self.ev(_kids(n)[0])
-        elif t in {"return_statement", "throw_statement"}:
-            raise _Exit(t.split("_")[0], self.ev(_kids(n)[0]) if _kids(n) else UNDEF)
-        elif t == "if_statement":
-            taken = self.test(self.ev(_f(n, "condition")))
-            self.stmt(_f(n, "consequence" if taken else "alternative"))
-        elif t in {"lexical_declaration", "variable_declaration"}:
-            dest = self.env.maps[0] if t == "lexical_declaration" else self.fn_scope
-            for d in _kids(n):
-                self.bind(_f(d, "name"), self.ev(_f(d, "value")), dest)
-        elif t in _FN:
-            self.env[_txt(_f(n, "name"))] = Val("fn", (n, self.env, self.fp))
-        elif t == "try_statement":
-            if final := _f(n, "finalizer"):
-                return self.with_finally(n, _f(final, "body"))
-            self.try_catch(n)
-        elif t in {"for_in_statement", "for_statement"}:
-            self.loop(n)
-        elif t not in {"comment", "empty_statement", "type_alias_declaration"}:
-            raise _Exit("unresolved", UNDEF)
+        prev_here = self.here
+        if (
+            self.fp
+            and n is not None
+            and t not in {"statement_block", "else_clause", "comment", "empty_statement"}
+        ):
+            self.here = f"{self.fp}:{n.start_point[0] + 1}"
+        try:
+            if t in {"statement_block", "else_clause"}:
+                self._block(_kids(n))
+            elif t == "expression_statement":
+                self.ev(_kids(n)[0])
+            elif t == "return_statement":
+                val = self.ev(_kids(n)[0]) if _kids(n) else UNDEF
+                if (
+                    self.ctx.framework.nest_guard
+                    and val.kind == "lit"
+                    and val.data is False
+                    and not val.at
+                    and self.here
+                ):
+                    val = replace(val, at=self.here)
+                raise _Exit("return", val)
+            elif t == "throw_statement":
+                val = self.ev(_kids(n)[0]) if _kids(n) else UNDEF
+                if val.kind == "err" and val.data and self.here:
+                    val = replace(val, at=self.here)
+                raise _Exit("throw", val)
+            elif t == "if_statement":
+                taken = self.test(self.ev(_f(n, "condition")))
+                self.stmt(_f(n, "consequence" if taken else "alternative"))
+            elif t in {"lexical_declaration", "variable_declaration"}:
+                dest = self.env.maps[0] if t == "lexical_declaration" else self.fn_scope
+                for d in _kids(n):
+                    self.bind(_f(d, "name"), self.ev(_f(d, "value")), dest)
+            elif t in _FN:
+                self.env[_txt(_f(n, "name"))] = Val("fn", (n, self.env, self.fp))
+            elif t == "try_statement":
+                if final := _f(n, "finalizer"):
+                    return self.with_finally(n, _f(final, "body"))
+                self.try_catch(n)
+            elif t in {"for_in_statement", "for_statement"}:
+                self.loop(n)
+            elif t not in {"comment", "empty_statement", "type_alias_declaration"}:
+                raise _Exit("unresolved", UNDEF)
+        finally:
+            self.here = prev_here
 
     def with_finally(self, n: Node, final: Node | None) -> None:
         if not self.quiet(Val("fn", (final, self.env, self.fp)), _LOUD | {"return_statement"}):
@@ -684,7 +735,7 @@ class TypeScriptReader:
             login = (self.code if code is None else code) in (401, 403)
             if prop == "redirect":
                 login = bool(_LOGIN_URL.search(str(given)))
-            return Val("resp", login)
+            return Val("resp", login, at=self.here if login is True else "")
         if prop == "get" and given:
             return self.member(Val("c", "var"), given)
         if prop == "set" and given and len(args) > 1:
@@ -993,7 +1044,7 @@ class TypeScriptReader:
                 self.code = arg.data if args else None
             if prop in _SENDS:
                 login = prop in {"unauthorized", "forbidden"} or self.code in (401, 403)
-                self.sent = self.answer(self.goes_to(args) if prop == "redirect" else login)
+                self._set_sent(self.answer(self.goes_to(args) if prop == "redirect" else login))
             elif prop not in _SETTERS:
                 raise _Exit("unresolved", UNDEF)
             return Val("res", "")
@@ -1028,7 +1079,7 @@ class TypeScriptReader:
                 obj.data[1][0] = False
                 self.session_written = True
         if obj and obj.kind == "err" and prop.lower().endswith("response"):
-            return Val("resp", obj.data)
+            return Val("resp", obj.data, at=(obj.at or self.here) if obj.data is True else "")
         if target and target.kind == "library":
             if target.symbol == "@supabase/ssr.createServerClient":
                 args_node = _f(n, "arguments")
@@ -1046,7 +1097,8 @@ class TypeScriptReader:
                 raise _Exit("throw", Val("err", False))
             if (sym := target.symbol or "") in NEXT_EXITS:
                 login = NEXT_EXITS[sym]
-                raise _Exit("throw", Val("err", self.goes_to(args) if login is None else login))
+                is_login = self.goes_to(args) if login is None else login
+                raise _Exit("throw", Val("err", is_login, at=self.here if is_login else ""))
             if target.symbol in SAME_FUNCTION and args and args[-1].kind == "fn":
                 return args[-1]
             lib = target.library_name or ""
@@ -1078,6 +1130,7 @@ class TypeScriptReader:
             self.reads_identity,
             self.code,
             self.sent,
+            self.sent_at,
         )
         try:
             return self.invoke(callee, args)
@@ -1102,6 +1155,7 @@ class TypeScriptReader:
                 self.reads_identity,
                 self.code,
                 self.sent,
+                self.sent_at,
             ) = saved
             del self.cmp_prefixes[cmp_len:]
             return UNKNOWN
@@ -1202,13 +1256,17 @@ class TypeScriptReader:
     def explore(self, fn: Val, args: list[Val]) -> list[Any] | None:
         """Every distinct ``(how, value, kinds seen)`` of a call; None if it changes the request."""
         outer = (self.plan, self.pos, self.seen, self.cmp_prefixes)
-        found: dict[str, tuple[str, Val, set[str]]] = {}
+        found: dict[str, list[Any]] = {}
         shared = self.env.maps[-1]
-        before, sent, was_written = dict(shared), (self.code, self.sent), self.session_written
+        before, sent, was_written = (
+            dict(shared),
+            (self.code, self.sent, self.sent_at, self.here),
+            self.session_written,
+        )
         self.plan = []
         try:
             for _ in range(MAX_PATHS):
-                self.pos, self.seen, self.cmp_prefixes = 0, set(), []
+                self.pos, self.seen, self.cmp_prefixes, self.here = 0, set(), [], ""
                 try:
                     how, val = "return", self.invoke(fn, args)
                 except _Exit as left:
@@ -1216,23 +1274,23 @@ class TypeScriptReader:
                 same = shared.keys() == before.keys()
                 if not same or any(shared[k] is not v for k, v in before.items()):
                     return None
-                if (self.code, self.sent, self.session_written) != (*sent, was_written):
+                if (self.code, self.sent, self.session_written) != (sent[0], sent[1], was_written):
                     return None
                 key = repr((how, val, "id" in self.seen, "cmp" in self.seen))
-                old = found.setdefault(key, (how, val, set()))
+                old = found.setdefault(key, [how, val, set()])
                 old[2].update(self.seen)
                 if how == "unresolved":
-                    return [old]
+                    return [tuple(old)]
                 while self.plan and not self.plan[-1]:
                     self.plan.pop()
                 if not self.plan:
-                    return list(found.values())
+                    return [tuple(v) for v in found.values()]
                 self.plan[-1] = False
             return [("unresolved", UNDEF, set())]
         finally:
             shared.clear()
             shared.update(before)
-            self.code, self.sent = sent
+            self.code, self.sent, self.sent_at, self.here = sent
             self.plan, self.pos, self.seen, self.cmp_prefixes = outer
 
     def library(self, lib: str, args: list[Val]) -> Val:
@@ -1261,7 +1319,10 @@ class TypeScriptReader:
 
     def awaited(self, v: Val) -> Val:
         if v.kind == "promise" and not v.data[0]:
-            raise _Exit("throw", v.data[1])
+            err = v.data[1]
+            if err.kind == "err" and err.data and not err.at and self.here:
+                err = replace(err, at=self.here)
+            raise _Exit("throw", err)
         return v.data[1] if v.kind == "promise" else v
 
     def settle(self, work: Callable[[], Val]) -> Val:
@@ -1289,7 +1350,10 @@ class TypeScriptReader:
 
     def invoke(self, fn: Val, args: list[Val], promote: bool = False) -> Val:
         if fn.kind == "settle":
-            fn.data[0].append((fn.data[1], args[0] if args else UNDEF))
+            val = args[0] if args else UNDEF
+            if not fn.data[1] and val.kind == "err" and val.data and not val.at and self.here:
+                val = replace(val, at=self.here)
+            fn.data[0].append((fn.data[1], val))
             return UNDEF
         if fn.kind == "library":
             return self.library(fn.data.library_name or "", args)
@@ -1302,12 +1366,12 @@ class TypeScriptReader:
                 return self.invoke(fn.data, [Val("lit", None), ID, UNKNOWN])
             if fn.data == "continue":
                 return self.invoke(args[-1], [])
-            self.sent = self.refuse(True)
+            self._set_sent(self.refuse(True))
             return UNDEF
         if fn.kind == "next":
             if not self.test(args[0] if args else UNDEF):
                 raise _Exit("handler", UNDEF)
-            self.sent = self.refuse(args[0].kind == "err" and args[0].data)
+            self._set_sent(self.refuse(args[0].kind == "err" and args[0].data))
             return UNDEF
         if fn.kind == "fn":
             is_async = any(c.type == "async" for c in fn.data[0].children)
@@ -1387,7 +1451,22 @@ class TypeScriptReader:
                     val = Val(_NAMES[_txt(pat)], "") if _txt(pat) in _NAMES else val
                 self.bind(pat, val, self.fn_scope)
             if (body := _f(fn, "body")) is None or body.type != "statement_block":
-                return self.ev(body)
+                prev_here = self.here
+                if self.fp and body is not None:
+                    self.here = f"{self.fp}:{body.start_point[0] + 1}"
+                try:
+                    got = self.ev(body)
+                    if (
+                        self.ctx.framework.nest_guard
+                        and got.kind == "lit"
+                        and got.data is False
+                        and not got.at
+                        and self.here
+                    ):
+                        got = replace(got, at=self.here)
+                finally:
+                    self.here = prev_here
+                return got
             self.stmt(body)
             return UNDEF
         except _Exit as left:
@@ -1429,7 +1508,8 @@ class TypeScriptReader:
         codes = {v.data for k, v in opts if k in {"status", "statusCode"} and v.kind == "lit"}
         if name.split(".")[0] in {"Response", "NextResponse"}:
             if prop == "redirect" and self.ctx.framework.is_handler:
-                return Val("resp", self.goes_to(args))
+                login = self.goes_to(args)
+                return Val("resp", login, at=self.here if login is True else "")
             # The status is in the second argument. The first is the body, whatever it says.
             init = args[1] if len(args) > 1 and args[1] != Val("lit", None) else UNDEF
             fields = init.data if init.kind == "obj" else {} if init == UNDEF else {"...": UNKNOWN}
@@ -1438,7 +1518,8 @@ class TypeScriptReader:
             is_login = any(_LOGIN_URL.search(str(x)) for x in lits)
             login = is_login if prop == "redirect" else code in (401, 403)
             if prop == "next" or login or not self.ctx.framework.is_handler:
-                return Val("resp", None if prop == "next" else login)
+                out_login = None if prop == "next" else login
+                return Val("resp", out_login, at=self.here if out_login is True else "")
             return Val("resp", False if self.failed(code) else "ok")
         codes.update(x for x in lits if type(x) is int)
         if _ERROR.search(name) and (prop == "new" or codes):
@@ -1448,7 +1529,8 @@ class TypeScriptReader:
         if name == "URL" and args:
             return args[0]
         if name.split(".")[-1] == "abort" and codes:
-            raise _Exit("throw", Val("err", bool(codes & {401, 403})))
+            is_login = bool(codes & {401, 403})
+            raise _Exit("throw", Val("err", is_login, at=self.here if is_login else ""))
         vals: list[Val] = []
         pending = deque([obj, *args] if obj else args)
         while pending:
@@ -2219,6 +2301,7 @@ def resolve_guards(
     files: list[str] = []
     pairs: list[tuple[str, str | None]] = []
     syms: list[str] = []
+    evidences: list[str] = []
     stubs: list[str] = []
     states: list[dict[str, Val]] = [{}]  # what ``c.set`` holds, for each way to get this far
     for g in guards:
@@ -2226,6 +2309,7 @@ def resolve_guards(
         reads = False
         hidden: set[str] | None = None
         blind = False
+        guard_refusals: list[str] = []
         after: dict[str, dict[str, Val]] = {}
         for given in states:
             # A guard learns only the path answers from the route: same answers, same result.
@@ -2235,15 +2319,24 @@ def resolve_guards(
             )
             if (hit := next(same, None)) is None:
                 ctx = _ResolveContext(resolve_name, framework, route, given=given)
-                hit = (ctx.asked, _run_guard(g, ctx, reader), ctx.left, ctx.files_read)
+                hit = (
+                    ctx.asked,
+                    _run_guard(g, ctx, reader),
+                    ctx.left,
+                    ctx.files_read,
+                    ctx.refusals,
+                )
                 old.append(hit)
-            _, got, left, read = hit
+            _, got, left, read, refusals = hit
             outs |= got[0]
             reads |= got[1]
             hidden = hidden if got[3] is None else (hidden or set()) | got[3]
             blind |= got[4]
             after |= left
             files += read
+            for ref in refusals:
+                if ref not in guard_refusals:
+                    guard_refusals.append(ref)
             if got[2]:
                 stubs.append(g.symbol or g.name)
         if hono and (hidden is not None or len(after) > MAX_STATES):
@@ -2270,7 +2363,8 @@ def resolve_guards(
         else:
             pairs.append((_as.AUTH_STATUS_PROTECTED, None))
             syms.append(g.symbol or g.name)
+            evidences.append(guard_refusals[0] if guard_refusals else "")
     status, reason = _as.combine_auth_status_pairs(pairs or [(_as.AUTH_STATUS_PUBLIC, None)])
     return AuthResolutionResult(
-        status, reason, syms, list(dict.fromkeys(files)), stubs, states != [{}]
+        status, reason, syms, list(dict.fromkeys(files)), stubs, states != [{}], evidences
     )

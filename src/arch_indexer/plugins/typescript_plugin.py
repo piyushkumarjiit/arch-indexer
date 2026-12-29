@@ -1809,6 +1809,7 @@ def _extract_nestjs_routes(
                 )
                 auth_symbols = list(dict.fromkeys(class_auth + method_auth))
                 auth_json = json.dumps(auth_symbols)
+                auth_evidence_json = json.dumps([""] * len(auth_symbols)) if auth_symbols else None
                 if cls_proven or m_proven:
                     auth_status = AUTH_STATUS_PROTECTED
                     auth_status_reason: str | None = None
@@ -1863,6 +1864,7 @@ def _extract_nestjs_routes(
                                     "line": line,
                                     "symbol_fqname": fqname,
                                     "auth_symbols_json": auth_json,
+                                    "auth_evidence": auth_evidence_json,
                                     "auth_status": auth_status,
                                     "auth_status_reason": auth_status_reason,
                                 }
@@ -5864,7 +5866,10 @@ def _apply_express_login(
         status, reason = AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_UNRESOLVED_GUARD
     ep["auth_status"], ep["auth_status_reason"] = status, reason
     symbols = login.auth_symbols if status == AUTH_STATUS_PROTECTED else []
+    evidence = login.auth_evidence if status == AUTH_STATUS_PROTECTED else []
     ep["auth_symbols_json"] = json.dumps(symbols)
+    if evidence:
+        ep["auth_evidence"] = json.dumps(evidence)
 
 
 def _apply_express_mount_prefixes(
@@ -6510,6 +6515,7 @@ class _HonoApps:
                     "auth_status": r.get("auth_status", AUTH_STATUS_NOT_DETERMINED),
                     "auth_status_reason": r.get("auth_status_reason"),
                     "auth_symbols_json": r.get("auth_symbols_json", "[]"),
+                    "auth_evidence": r.get("auth_evidence"),
                     "_stubs": r.get("_stubs", []),
                     "method": r.get("method"),
                     "verified": bool(r.get("_hono_verified", False)),
@@ -7809,6 +7815,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 ):
                     ep["auth_status"] = AUTH_STATUS_PROTECTED
                     ep["auth_symbols_json"] = json.dumps(hooks)
+                    ep["auth_evidence"] = json.dumps([""] * len(hooks))
 
         for ep in entrypoints:
             if (handler := ep.pop("_next_handler", None)) is not None:
@@ -7821,6 +7828,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 ep["auth_status"], ep["auth_status_reason"] = status, reason
                 if status == AUTH_STATUS_PROTECTED:
                     ep["auth_symbols_json"] = json.dumps(login.auth_symbols)
+                    ep["auth_evidence"] = json.dumps(login.auth_evidence)
 
         entrypoints.extend(
             _extract_package_json_bins(

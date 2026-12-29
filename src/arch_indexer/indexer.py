@@ -640,9 +640,17 @@ def _query_impacted_files(
     added_fqs: set[str],
     *,
     http_route_config_changed: bool,
+    changed_fqs: set[str] | None = None,
+    reindexed_paths: set[str] | None = None,
 ) -> set[str]:
     """Find previously indexed files whose references/unresolved refs depend on changed fqnames."""
-    if not removed_fqs and not added_fqs and not http_route_config_changed:
+    if (
+        not removed_fqs
+        and not added_fqs
+        and not http_route_config_changed
+        and not changed_fqs
+        and not reindexed_paths
+    ):
         return set()
     impacted: set[str] = set()
     with IndexStore(db_path, read_only=True) as store:
@@ -675,6 +683,37 @@ def _query_impacted_files(
                 impacted.update(row[0] for row in rows)
         if http_route_config_changed:
             impacted.update(list_entrypoint_files(store.conn, kind="http"))
+        if changed_fqs:
+            fq_list = sorted(changed_fqs)
+            for chunk_start in range(0, len(fq_list), 500):
+                batch = fq_list[chunk_start : chunk_start + 500]
+                placeholders = ", ".join("?" for _ in batch)
+                rows = store.conn.execute(
+                    f"SELECT DISTINCT ep.file_path FROM entrypoints ep "
+                    f'JOIN "references" r ON r.file_path = ep.file_path '
+                    f"WHERE r.symbol_fqname IN ({placeholders})",
+                    batch,
+                ).fetchall()
+                impacted.update(row[0] for row in rows)
+        if reindexed_paths:
+            ep_cols = {
+                row[1] for row in store.conn.execute('PRAGMA table_info("entrypoints")').fetchall()
+            }
+            if "auth_evidence" in ep_cols:
+                ev_rows = store.conn.execute(
+                    "SELECT DISTINCT file_path, auth_evidence FROM entrypoints "
+                    "WHERE auth_evidence IS NOT NULL AND auth_evidence != ''"
+                ).fetchall()
+                for ep_fp, raw_ev in ev_rows:
+                    try:
+                        items = json.loads(raw_ev) if raw_ev.startswith("[") else [raw_ev]
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(items, list) and any(
+                        isinstance(it, str) and it.rsplit(":", 1)[0] in reindexed_paths
+                        for it in items
+                    ):
+                        impacted.add(ep_fp)
     return impacted
 
 
@@ -812,6 +851,7 @@ def _promote_impacted_dependents(
         if prev_files[rel].get("language") in ("python", "typescript"):
             http_route_config_changed = True
 
+    changed_fqs: set[str] = set()
     for plan in plans:
         if plan.action == "skip":
             continue
@@ -828,6 +868,7 @@ def _promote_impacted_dependents(
             new_fqs = new_by_file.get(rel, set())
             removed_fqs.update(old_fqs - new_fqs)
             added_fqs.update(new_fqs - old_fqs)
+            changed_fqs.update(old_fqs | new_fqs)
             if plan.plugin.name == "python":
                 try:
                     raw = plan.path_by_rel[rel].read_bytes()
@@ -841,6 +882,8 @@ def _promote_impacted_dependents(
         removed_fqs,
         added_fqs,
         http_route_config_changed=http_route_config_changed,
+        changed_fqs=changed_fqs,
+        reindexed_paths=reindexed_paths,
     )
     impacted |= _django_rest_route_files(
         db_path,
