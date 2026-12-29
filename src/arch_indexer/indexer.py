@@ -909,7 +909,12 @@ def _promote_impacted_dependents(
     prev_files: dict[str, dict[str, Any]],
     prev_symbols: dict[str, list[dict[str, Any]]],
 ) -> None:
-    """Promote unchanged units/files that reference removed or newly added symbols."""
+    """Promote unchanged units/files impacted by this run's changes.
+
+    That covers files referencing removed or newly added symbols, entrypoint
+    source/target pairs, and importers in any unit of a file whose ``api_hash``
+    changed, followed transitively until no new file is promoted.
+    """
     removed_fqs: set[str] = set()
     added_fqs: set[str] = set()
     reindexed_paths: set[str] = set()
