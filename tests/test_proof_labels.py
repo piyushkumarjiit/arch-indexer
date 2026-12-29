@@ -12,6 +12,7 @@ from arch_indexer.core.auth_status import (
     AUTH_STATUS_NOT_DETERMINED,
     AUTH_STATUS_PROTECTED,
     AUTH_STATUS_PUBLIC,
+    combine_auth_status_pairs,
 )
 from arch_indexer.core.proof import login_proof, route_proof
 from arch_indexer.core.store import IndexStore
@@ -19,6 +20,7 @@ from arch_indexer.indexer import run_index
 from arch_indexer.inventory import build_inventory
 from arch_indexer.mcp.handlers import ReadOnlyMcpHandlers
 from arch_indexer.mcp.server import McpStdioServer
+from arch_indexer.plugins.scip_routes import _propagate_inherited_routes
 from arch_indexer.query import query_entrypoints
 
 
@@ -251,6 +253,99 @@ def test_nestjs_public_says_no_guard_decorator_found(tmp_path: Path) -> None:
         assert raw["auth_status_reason"] == AUTH_REASON_NO_GUARD_DECORATOR
     finally:
         store.close()
+
+
+def test_inherited_public_nestjs_route_preserves_no_guard_decorator_found() -> None:
+    assert combine_auth_status_pairs(
+        [(AUTH_STATUS_PUBLIC, AUTH_REASON_NO_GUARD_DECORATOR), (AUTH_STATUS_PUBLIC, None)]
+    ) == (AUTH_STATUS_PUBLIC, AUTH_REASON_NO_GUARD_DECORATOR)
+    assert combine_auth_status_pairs(
+        [(AUTH_STATUS_PUBLIC, AUTH_REASON_NO_GUARD_DECORATOR), (AUTH_STATUS_PROTECTED, None)]
+    ) == (AUTH_STATUS_PROTECTED, None)
+    assert combine_auth_status_pairs(
+        [
+            (AUTH_STATUS_PUBLIC, AUTH_REASON_NO_GUARD_DECORATOR),
+            (AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_UNRESOLVED_GUARD),
+        ]
+    ) == (AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_UNRESOLVED_GUARD)
+
+    entrypoints = [
+        {
+            "kind": "http",
+            "name": "BaseCtrl.list",
+            "method": "GET",
+            "route_or_trigger": "/items",
+            "file_path": "base.ts",
+            "line": 10,
+            "symbol_fqname": "base.BaseCtrl.list",
+            "auth_symbols_json": "[]",
+            "auth_status": AUTH_STATUS_PUBLIC,
+            "auth_status_reason": AUTH_REASON_NO_GUARD_DECORATOR,
+        },
+        {
+            "kind": "http",
+            "name": "OverrideChild.list",
+            "method": "GET",
+            "route_or_trigger": "/items",
+            "file_path": "override_child.ts",
+            "line": 5,
+            "symbol_fqname": "override_child.OverrideChild.list",
+            "auth_symbols_json": "[]",
+            "auth_status": AUTH_STATUS_PUBLIC,
+            "auth_status_reason": None,
+        },
+    ]
+    symbols = [
+        {
+            "fqname": "base.BaseCtrl.list",
+            "name": "list",
+            "kind": "method",
+            "file_path": "base.ts",
+            "start_line": 10,
+            "end_line": 12,
+            "start_col": 2,
+        },
+        {
+            "fqname": "override_child.OverrideChild.list",
+            "name": "list",
+            "kind": "method",
+            "file_path": "override_child.ts",
+            "start_line": 5,
+            "end_line": 7,
+            "start_col": 2,
+        },
+        {
+            "fqname": "new_child.NewChild.list",
+            "name": "list",
+            "kind": "method",
+            "file_path": "new_child.ts",
+            "start_line": 5,
+            "end_line": 7,
+            "start_col": 2,
+        },
+    ]
+    relations = [
+        {
+            "source_fqname": "override_child.OverrideChild",
+            "target_fqname": "base.BaseCtrl",
+            "kind": "extends",
+            "file_path": "override_child.ts",
+            "line": 1,
+        },
+        {
+            "source_fqname": "new_child.NewChild",
+            "target_fqname": "base.BaseCtrl",
+            "kind": "extends",
+            "file_path": "new_child.ts",
+            "line": 1,
+        },
+    ]
+    result = _propagate_inherited_routes(entrypoints, symbols, relations)
+    by_file = {r["file_path"]: r for r in result}
+    for fp in ("base.ts", "override_child.ts", "new_child.ts"):
+        assert by_file[fp]["auth_status"] == AUTH_STATUS_PUBLIC
+        assert by_file[fp]["auth_status_reason"] == AUTH_REASON_NO_GUARD_DECORATOR
+        assert login_proof(by_file[fp], "typescript") == "rule:typescript.login no_guard_decorator_found"
 
 
 def test_go_gin_echo_chi_without_middleware_say_unresolved_guard(tmp_path: Path) -> None:

@@ -100,11 +100,16 @@ def combine_auth_status_pairs(
     """Combine ``(status, reason)`` pairs using the canonical status precedence."""
     pair_list = list(pairs)
     combined = combine_auth_statuses(status for status, _ in pair_list)
-    if combined != AUTH_STATUS_NOT_DETERMINED:
+    if combined == AUTH_STATUS_NOT_DETERMINED:
+        for status, reason in pair_list:
+            if status == AUTH_STATUS_NOT_DETERMINED and reason in VALID_AUTH_STATUS_REASONS:
+                return combined, reason
         return combined, None
-    for status, reason in pair_list:
-        if status == AUTH_STATUS_NOT_DETERMINED and reason in VALID_AUTH_STATUS_REASONS:
-            return combined, reason
+    if combined == AUTH_STATUS_PUBLIC:
+        for status, reason in pair_list:
+            if status == AUTH_STATUS_PUBLIC and reason == AUTH_REASON_NO_GUARD_DECORATOR:
+                return combined, reason
+        return combined, None
     return combined, None
 
 
