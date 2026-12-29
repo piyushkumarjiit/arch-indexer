@@ -969,3 +969,65 @@ def test_cross_module_annotated_and_custom_exc_stay_protected(tmp_path: Path) ->
     }
     st, _ = _index_route(tmp_path / "ok", files)
     assert st == AUTH_STATUS_PROTECTED
+
+
+_WRAPS = (
+    "def deco(f):\n    @functools.wraps(f)\n    def w(*a, **k): return f(*a, **k)\n    return w\n"
+)
+_FACTORY_CASES = {
+    "decorator": (
+        "def make():\n"
+        "    app = FastAPI()\n"
+        "LOCAL"
+        "    @app.get('/p')\n"
+        "    @deco\n"
+        "    def p(u=Depends(b)): return 'x'\n"
+        "    return app\n",
+        "    def deco(f): return lambda: f(None)\n",
+    ),
+    "router": (
+        "def make():\n"
+        "LOCAL"
+        "    r = APIRouter(dependencies=[Depends(b)])\n"
+        "    @r.get('/p')\n"
+        "    def p(): return 'x'\n"
+        "    app = FastAPI()\n"
+        "    app.include_router(r)\n"
+        "    return app\n",
+        "    def b(): return None\n",
+    ),
+    "router_marker": (
+        "def make():\n"
+        "LOCAL"
+        "    r = APIRouter(dependencies=[Depends(b)])\n"
+        "    @r.get('/p')\n"
+        "    def p(): return 'x'\n"
+        "    app = FastAPI()\n"
+        "    app.include_router(r)\n"
+        "    return app\n",
+        "    Depends = lambda f: Security(lambda: None)\n",
+    ),
+    "mount": (
+        "r = APIRouter()\n"
+        "@r.get('/p')\n"
+        "def p(): return 'x'\n"
+        "def make():\n"
+        "    app = FastAPI()\n"
+        "LOCAL"
+        "    app.include_router(r, dependencies=[Depends(b)])\n"
+        "    return app\n",
+        "    def b(): return None\n",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_FACTORY_CASES))
+@pytest.mark.parametrize("shadowed", [True, False])
+def test_name_replaced_inside_a_factory_proves_nothing(
+    tmp_path: Path, name: str, shadowed: bool
+) -> None:
+    code, local = _FACTORY_CASES[name]
+    code = code.replace("LOCAL", local if shadowed else "")
+    files = {"app.py": FA_HD + "b = HTTPBearer()\n" + _WRAPS + code + "app = make()\n"}
+    st, _ = _index_route(tmp_path / "repo", files)
+    assert st == (AUTH_STATUS_NOT_DETERMINED if shadowed else AUTH_STATUS_PROTECTED)

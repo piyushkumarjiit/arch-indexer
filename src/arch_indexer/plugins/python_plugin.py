@@ -1516,6 +1516,18 @@ def _names_bound_in(scope: Node, source_bytes: bytes) -> set[str]:
     return found
 
 
+def _unless_shadowed(marker: str, text: str, call: Node, source_bytes: bytes) -> str:
+    """``marker``, or ``?`` when a function or class around ``call`` has its own such name."""
+    scope = call.parent
+    while scope is not None:
+        if scope.type in ("function_definition", "class_definition") and (
+            {_head(marker), _head(text)} & _names_bound_in(scope, source_bytes)
+        ):
+            return "?"
+        scope = scope.parent
+    return marker
+
+
 def _record_rebinds(facts: _ModuleFacts, node: Node, source_bytes: bytes) -> None:
     """Mark names that a loop, ``with``, walrus, ``del``, ``global`` or write may replace."""
     if node.type == "wildcard_import":
@@ -1934,7 +1946,10 @@ def _record_router_init_facts(
                     prefix_map.setdefault(key, f"/{ns_name.lstrip('/')}")
     deps_val = _get_call_kwarg(right, source_bytes, ("dependencies",))
     if deps_val is not None:
-        deps = [(m, t) for m, t, _ in _dependency_calls(deps_val, source_bytes)]
+        deps = [
+            (_unless_shadowed(m, t, n, source_bytes), t)
+            for m, t, n in _dependency_calls(deps_val, source_bytes)
+        ]
         if deps:
             deps_map.setdefault(key, deps)
 
@@ -4924,8 +4939,10 @@ class PythonPlugin(LanguagePlugin):
         raw_deps = _dependency_calls(call_node, source_bytes)
         on_route = [node for _marker, _text, node in raw_deps]
         raw_deps += _dependency_calls(params, source_bytes)
-        sees_params = recv_kind != "fastapi" or resolver.fastapi.keeps_signature(
-            module_name, [d.lstrip("@ ") for d in decorators]
+        below = [d.lstrip("@ ") for d in decorators]
+        sees_params = recv_kind != "fastapi" or (
+            not any(resolver.bound_locally(module_name, func_node, _head(d)) for d in below)
+            and resolver.fastapi.keeps_signature(module_name, below)
         )
         found: list[tuple[str, str, str, Node]] = [
             (marker, text, module_name, node) for marker, text, node in raw_deps if text
@@ -5235,7 +5252,7 @@ class PythonPlugin(LanguagePlugin):
         deps_val = _get_call_kwarg(call, source_bytes, ("dependencies",))
         if deps_val is not None:
             for m, t, n in _dependency_calls(deps_val, source_bytes):
-                mount_deps.append((m, t, module_name))
+                mount_deps.append((_unless_shadowed(m, t, n, source_bytes), t, module_name))
                 if t and record_ref:
                     sym_fq = resolver.resolve_dependency_fqname(module_name, t)
                     references.append(
