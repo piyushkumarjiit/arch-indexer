@@ -2677,6 +2677,7 @@ class GoPlugin(LanguagePlugin):
             )
 
         fresh_roots: set[NodeId] = set()
+        non_root_struct_fields: set[NodeId] = set()
         fns: list[tuple[str, str, Node, bytes, str, dict[str, str], dict[str, str], bool]] = []
         ret_types: dict[str, str] = {}
         # A login wrapped round one server proves nothing for a router another server may serve.
@@ -2940,8 +2941,7 @@ class GoPlugin(LanguagePlugin):
                         txt = text(n, src)
                         nid: NodeId = (rel_path, fq, txt)
                         if (
-                            nid not in fresh_roots
-                            and (
+                            (
                                 sf := _struct_field_router_info(
                                     txt,
                                     ltypes,
@@ -2954,7 +2954,7 @@ class GoPlugin(LanguagePlugin):
                             is not None
                             and not sf[1]
                         ):
-                            graph.mark_unknown_parent(nid)
+                            non_root_struct_fields.add(nid)
                         return nid
                     return (rel_path, fq, text(n, src))  # a package variable
 
@@ -3370,6 +3370,16 @@ class GoPlugin(LanguagePlugin):
                                 prefix_known=mount_known,
                                 order_pos=node.start_byte,
                             )
+                        elif handler.type == "selector_expression" and (
+                            h_nid := router_of(handler)
+                        ) is not None:
+                            graph.add_mount(
+                                up,
+                                h_nid,
+                                prefix=mount_p,
+                                prefix_known=mount_known,
+                                order_pos=node.start_byte,
+                            )
                         elif (t := callee(handler, src, mod, imports, ltypes)) in fn_fqs:
                             deferred_mounts.append((up, t, mount_p, mount_known, node.start_byte))
                     elif (target := callee(node, src, mod, imports, ltypes)) in router_params:
@@ -3419,6 +3429,11 @@ class GoPlugin(LanguagePlugin):
             for tgt in factory_targets(t):
                 graph.add_mount(up_nid, tgt, prefix=mp, prefix_known=mk, order_pos=pos)
 
+        fresh_roots.difference_update({nid for nid in fresh_roots if graph.has_incoming(nid)})
+        for nid in non_root_struct_fields:
+            if nid not in fresh_roots and not graph.has_incoming(nid):
+                graph.mark_unknown_parent(nid)
+
         fresh_root_factories: set[str] = {
             fn_fq
             for fn_fq, rets in returned_router.items()
@@ -3432,7 +3447,7 @@ class GoPlugin(LanguagePlugin):
             mounted = False
             is_fresh_root = False
             for tgt in returned_router.get(t, ()):
-                if tgt in has_parent:
+                if tgt in has_parent or graph.has_incoming(tgt):
                     if ambiguous:
                         graph.mark_unknown_parent(key_nid)
                     else:
@@ -5292,11 +5307,7 @@ class GoPlugin(LanguagePlugin):
                             or (
                                 op_embeds is not None
                                 and not op_embeds
-                                and not any(
-                                    _is_router_type(ftype)
-                                    for (sfq, _), ftype in struct_fields.items()
-                                    if sfq == op_ret
-                                )
+                                and not any(sfq == op_ret for sfq, _ in struct_fields)
                             )
                         )
                     )

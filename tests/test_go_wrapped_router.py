@@ -406,3 +406,88 @@ def test_traced_interface_and_root_router_factories_stay_exact(
     )
     assert eps
     assert all(ep["confidence"] == "exact" for ep in eps)
+
+
+def test_mounted_fresh_root_factory_and_struct_field_never_emit_unprefixed_exact(
+    tmp_path: Path,
+) -> None:
+    """Fresh routers that are mounted under a prefix never report unprefixed routes as exact."""
+    sub_eps = _index_go(
+        tmp_path,
+        "mounted_fresh_factory",
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": (
+                "package main\n"
+                "import (\n"
+                '\t"net/http"\n'
+                '\t"github.com/go-chi/chi/v5"\n'
+                ")\n"
+                "var root = chi.NewRouter()\n"
+                "func h(w http.ResponseWriter, r *http.Request) {}\n"
+                "func sub() chi.Router {\n"
+                "\tr := chi.NewRouter()\n"
+                '\troot.Mount("/api", r)\n'
+                "\treturn r\n"
+                "}\n"
+                'func main() {\n\tsub().Get("/x", h)\n}\n'
+            ),
+        },
+    )
+    assert len(sub_eps) == 1
+    assert sub_eps[0]["confidence"] == "partial"
+
+    field_eps = _index_go(
+        tmp_path,
+        "mounted_struct_field",
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": (
+                "package main\n"
+                "import (\n"
+                '\t"net/http"\n'
+                '\t"github.com/go-chi/chi/v5"\n'
+                ")\n"
+                "type Server struct{ r chi.Router }\n"
+                "var root = chi.NewRouter()\n"
+                "func h(w http.ResponseWriter, r *http.Request) {}\n"
+                "func main() {\n"
+                "\ts := &Server{r: chi.NewRouter()}\n"
+                '\troot.Mount("/api", s.r)\n'
+                '\ts.r.Get("/x", h)\n'
+                "}\n"
+            ),
+        },
+    )
+    assert len(field_eps) == 1
+    assert field_eps[0]["route_or_trigger"] == "/api/x"
+
+
+def test_own_zero_arg_factory_with_non_router_field_is_partial(tmp_path: Path) -> None:
+    """A project router struct with any field (such as a string prefix) stays partial."""
+    eps = _index_go(
+        tmp_path,
+        "own_factory_prefix_field",
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "routes/routes.go": (
+                "package routes\n"
+                "type Router struct{ prefix string }\n"
+                'func NewRouter() *Router { return &Router{prefix: "/api"} }\n'
+                "func (r *Router) GET(p string, h any) {}\n"
+            ),
+            "main.go": (
+                "package main\n"
+                "import (\n"
+                '\t"example.com/app/routes"\n'
+                '\t"github.com/gin-gonic/gin"\n'
+                ")\n"
+                "func ok(c *gin.Context) {}\n"
+                "func main() {\n"
+                '\troutes.NewRouter().GET("/ok", ok)\n'
+                "}\n"
+            ),
+        },
+    )
+    assert [(ep["method"], ep["route_or_trigger"]) for ep in eps] == [("GET", "/ok")]
+    assert eps[0]["confidence"] == "partial"
