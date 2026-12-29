@@ -2587,6 +2587,7 @@ class GoPlugin(LanguagePlugin):
         own_guards: AbstractSet[str] = frozenset(),
     ) -> tuple[MountGraph[GoGuard], dict[str, str]]:
         """Build a shared ``MountGraph`` for Go routers, mounts, groups, and ordered guards."""
+
         def is_root_router_or_embed(type_text: str) -> bool:
             return _is_root_router_type(type_text) or any(
                 _is_root_router_type(b) for b in (struct_embeds or {}).get(type_text, ())

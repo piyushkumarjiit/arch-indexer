@@ -208,10 +208,7 @@ def test_honest_neighbour_routers_stay_exact(
     [
         (
             "typed_param",
-            "func reg(g *router.Group) {\n"
-            '\tg.GET("list", h)\n'
-            "}\n"
-            "func main() {}\n",
+            'func reg(g *router.Group) {\n\tg.GET("list", h)\n}\nfunc main() {}\n',
         ),
         (
             "internal_factory",
@@ -223,10 +220,7 @@ def test_honest_neighbour_routers_stay_exact(
         ),
         (
             "var_decl",
-            "func main() {\n"
-            "\tvar g *router.Group\n"
-            '\tg.GET("list", h)\n'
-            "}\n",
+            'func main() {\n\tvar g *router.Group\n\tg.GET("list", h)\n}\n',
         ),
     ],
 )
@@ -235,7 +229,7 @@ def test_wrapped_router_slashless_routes_stay_partial(
     shape: str,
     body: str,
 ) -> None:
-    """Slashless routes on typed-param, internal-factory, and var-decl wrapped routers stay partial."""
+    """Slashless routes on typed-param, factory and var-decl wrapped routers stay partial."""
     eps = _index_go(
         tmp_path,
         f"wrapped_{shape}",
