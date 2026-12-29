@@ -129,6 +129,11 @@ NEXT_EXITS = {
     "next/navigation.unauthorized": True,
     "next/navigation.forbidden": True,
 }
+_CLERK_MIDDLEWARES = {"@clerk/nextjs/server.clerkMiddleware", "@clerk/nextjs.clerkMiddleware"}
+_CLERK_MATCHERS = {
+    "@clerk/nextjs/server.createRouteMatcher",
+    "@clerk/nextjs.createRouteMatcher",
+}
 # Library wrappers that return the function they are given.
 SAME_FUNCTION = {"react.cache", "hono/factory.createMiddleware", "express-async-handler.default"}
 
@@ -173,6 +178,8 @@ class FrameworkSemantics:
     promises: bool = False
     # A NestJS guard: it answers true or false, and code that was not read proves nothing.
     nest_guard: bool = False
+    # Next.js middleware: require a verified auth primitive, never an unverified cookie/header.
+    verified_only: bool = False
 
 
 EXPRESS_SEMANTICS = FrameworkSemantics(promises=True)
@@ -180,6 +187,7 @@ FASTIFY_HOOK_SEMANTICS = FrameworkSemantics(fallthrough_reaches_handler=True)
 HONO_SEMANTICS = FrameworkSemantics(params=("c", "next"), promises=True)
 NEXT_ROUTE_SEMANTICS = FrameworkSemantics(True, ("req", "unknown"), True, True)
 NEXT_API_SEMANTICS = FrameworkSemantics(True, ("req", "res"), True, True)
+NEXT_MIDDLEWARE_SEMANTICS = FrameworkSemantics(True, ("req",), True, True, verified_only=True)
 NEST_GUARD_SEMANTICS = FrameworkSemantics(params=("nest",), promises=True, nest_guard=True)
 
 
@@ -237,6 +245,7 @@ class _ResolveContext:
     # Every question asked about the route's path, with its answer.
     asked: dict[tuple[str, Any], Val] = field(default_factory=dict)
     refusals: list[str] = field(default_factory=list)
+    verified_auth: bool = False
 
 
 @dataclass
@@ -325,6 +334,102 @@ def _one_path_test(route: str, how: str, text: Any) -> Val:
     if how in {"is", "startsWith"} and not (text.startswith(fixed) or fixed.startswith(text)):
         return Val("lit", False)
     return Val("lit", False) if how == "is" and len(text) < len(fixed) else UNKNOWN
+
+
+@lru_cache(maxsize=256)
+def _compile_next_matcher(pattern: str) -> re.Pattern[str] | None:
+    """Compile a literal Next.js/Clerk route matcher pattern, rejecting lookaheads/unsafe regex."""
+    if not pattern.startswith("/") or "(?" in pattern or "[" in pattern or "\\" in pattern:
+        return None
+    out: list[str] = ["^"]
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "(":
+            depth = 1
+            j = i + 1
+            while j < n and depth > 0:
+                if pattern[j] == "(":
+                    depth += 1
+                elif pattern[j] == ")":
+                    depth -= 1
+                j += 1
+            if depth != 0:
+                return None
+            inner = pattern[i + 1 : j - 1]
+            if inner == ".*":
+                out.append(".*")
+            elif re.fullmatch(r"[A-Za-z0-9_/-]+(?:\|[A-Za-z0-9_/-]+)*", inner):
+                out.append(f"(?:{inner})")
+            else:
+                return None
+            i = j
+        elif ch == ":" and i > 0 and pattern[i - 1] == "/":
+            m = re.match(r":([A-Za-z_][A-Za-z0-9_]*)([*+?]?)", pattern[i:])
+            if not m:
+                return None
+            mod = m.group(2)
+            out.pop()  # replace preceding '/' with modifier-aware group
+            if mod == "*":
+                out.append("(?:/.*)?")
+            elif mod == "+":
+                out.append("/.+")
+            elif mod == "?":
+                out.append("(?:/[^/]+)?")
+            else:
+                out.append("/[^/]+")
+            i += len(m.group(0))
+        elif ch in {"*", "+", "?", "{", "}", "|", "^", "$"}:
+            return None
+        else:
+            out.append(re.escape(ch))
+            i += 1
+    out.append("/?$")
+    try:
+        return re.compile("".join(out))
+    except re.error:
+        return None
+
+
+def match_next_matcher(route: str, patterns: tuple[str, ...] | list[str]) -> bool | None:
+    """Return whether ``route`` matches any literal Next.js matcher, or None if any is unsafe."""
+    if not patterns:
+        return None
+    compiled: list[re.Pattern[str]] = []
+    for pat in patterns:
+        rx = _compile_next_matcher(pat)
+        if rx is None:
+            return None
+        compiled.append(rx)
+    return any(rx.match(route) is not None for rx in compiled)
+
+
+def _literal_string_list(arg_node: Node | None) -> tuple[str, ...] | None:
+    """Return a tuple of string literals from a string or array literal AST node, else None."""
+    if arg_node is None:
+        return None
+    while arg_node.type in _WRAPPERS:
+        kids = _kids(arg_node)
+        if not kids:
+            return None
+        arg_node = kids[0]
+    if arg_node.type == "string" or (arg_node.type == "template_string" and not _kids(arg_node)):
+        return ((arg_node.text or b"").decode("utf-8", "replace")[1:-1],)
+    if arg_node.type != "array":
+        return None
+    out: list[str] = []
+    for item in _kids(arg_node):
+        while item.type in _WRAPPERS:
+            kids = _kids(item)
+            if not kids:
+                return None
+            item = kids[0]
+        if item.type == "string" or (item.type == "template_string" and not _kids(item)):
+            out.append((item.text or b"").decode("utf-8", "replace")[1:-1])
+        else:
+            return None
+    return tuple(out) if out else None
 
 
 def _kids(n: Node | None) -> list[Node]:
@@ -820,8 +925,12 @@ class TypeScriptReader:
                 return ID
             if v.kind == "req" and _UNREAD_REQ.match(path):
                 named = v.data != "headers" and norm != "?" and not _NOT_LOGIN_HEADER.search(norm)
+                if self.ctx.framework.verified_only and named:
+                    return CMP
                 return TOKEN if named else UNREAD
             return Val(v.kind, path)
+        if v == CMP and key == "value" and self.ctx.framework.verified_only:
+            return CMP
         code = {"UNAUTHORIZED": 401, "FORBIDDEN": 403}.get(key)
         return Val("lit", code) if code else SENT if v == SENT else UNKNOWN
 
@@ -991,6 +1100,7 @@ class TypeScriptReader:
         plain = plain and not (self.ctx.framework.nest_guard and root == "this")
         if plain and (found := self.session(name)) is not None:
             self.reads_identity = True
+            self.ctx.verified_auth = True
             given = self.args(_f(n, "arguments"))
             if found.kind == "promise":
                 # Without ``await`` this is a promise, which is never empty.
@@ -1071,11 +1181,28 @@ class TypeScriptReader:
                     return self.settle(lambda: self.invoke(args[0], [obj.data[1]]))
                 return obj
             raise _Exit("unresolved", UNDEF)
+        if obj and obj.kind == "clerk_auth" and prop == "protect":
+            self.ctx.verified_auth = True
+            self.reads_identity = True
+            self.seen.add("id")
+            raise _Exit("throw", Val("err", True, at=self.here))
+        if callee.kind == "clerk_auth" and not args:
+            self.ctx.verified_auth = True
+            self.reads_identity = True
+            null = Val("id", ("lit", None))
+            val = Val("obj", {"...": UNKNOWN, "userId": null, "sessionId": null, "orgId": null})
+            return Val("promise", (True, val))
+        if callee.kind == "route_matcher":
+            if self.ctx.route is None:
+                return UNKNOWN
+            matched = match_next_matcher(self.ctx.route, callee.data)
+            return Val("lit", matched) if matched is not None else UNKNOWN
         if obj and obj.kind == "supabase" and obj.data[0] == "auth":
             if prop in {"getUser", "getSession", "getClaims"}:
                 if self.session_written or not obj.data[1][0]:
                     return Val("promise", (True, UNREAD))
                 if prop == "getUser":
+                    self.ctx.verified_auth = True
                     self.reads_identity = True
                     user_null = Val("id", ("lit", None))
                     res = Val("obj", {"data": Val("obj", {"user": user_null}), "error": UNKNOWN})
@@ -1086,6 +1213,13 @@ class TypeScriptReader:
         if obj and obj.kind == "err" and prop.lower().endswith("response"):
             return Val("resp", obj.data, at=(obj.at or self.here) if obj.data is True else "")
         if target and target.kind == "library":
+            if target.symbol in _CLERK_MIDDLEWARES:
+                cb = args[0] if args and args[0].kind == "fn" else None
+                return Val("clerk_mw", cb)
+            if target.symbol in _CLERK_MATCHERS:
+                arg_kids = _kids(_f(n, "arguments"))
+                patterns = _literal_string_list(arg_kids[0]) if len(arg_kids) == 1 else None
+                return Val("route_matcher", patterns) if patterns else UNKNOWN
             if target.symbol == "@supabase/ssr.createServerClient":
                 args_node = _f(n, "arguments")
                 raw_args = (args_node.text or b"").decode("utf-8", "replace") if args_node else ""
@@ -1093,6 +1227,7 @@ class TypeScriptReader:
                     return Val("supabase", ("client", [True]))
                 return UNKNOWN
             if target.symbol in TOKEN_CHECKS and args and self.from_caller(args[0]):
+                self.ctx.verified_auth = True
                 self.seen.add("id")
                 self.reads_identity = True
                 if target.symbol != "jsonwebtoken.verify":
@@ -1360,6 +1495,15 @@ class TypeScriptReader:
                 val = replace(val, at=self.here)
             fn.data[0].append((fn.data[1], val))
             return UNDEF
+        if fn.kind == "clerk_mw":
+            if fn.data is None:
+                return UNDEF
+            return self.invoke(fn.data, [Val("clerk_auth", ""), Val("req", "")], promote)
+        if fn.kind == "route_matcher":
+            if self.ctx.route is None:
+                return UNKNOWN
+            matched = match_next_matcher(self.ctx.route, fn.data)
+            return Val("lit", matched) if matched is not None else UNKNOWN
         if fn.kind == "library":
             return self.library(fn.data.library_name or "", args)
         if fn.kind == "guard" and len(args) > 1 and args[-1].kind in {"next", "fn"}:
@@ -1432,7 +1576,11 @@ class TypeScriptReader:
             return False
         maker = _txt(_f(node, "function") or _f(node, "constructor"))
         lib = self.ctx.resolve_name(maker, fp) if re.fullmatch(r"[\w$.]+", maker) else None
-        return bool(lib and lib.kind == "library" and lib.symbol not in SAME_FUNCTION)
+        return bool(
+            lib
+            and lib.kind == "library"
+            and lib.symbol not in SAME_FUNCTION | _CLERK_MIDDLEWARES | _CLERK_MATCHERS
+        )
 
     def run(self, fn_data: Any, args: list[Val], promote: bool = False) -> Val:
         fn, scope, fp = fn_data
@@ -2350,6 +2498,7 @@ def resolve_guards(
         reads = False
         hidden: set[str] | None = None
         blind = False
+        verified_auth = False
         guard_refusals: list[str] = []
         after: dict[str, dict[str, Val]] = {}
         for given in states:
@@ -2366,13 +2515,15 @@ def resolve_guards(
                     ctx.left,
                     ctx.files_read,
                     ctx.refusals,
+                    ctx.verified_auth,
                 )
                 old.append(hit)
-            _, got, left, read, refusals = hit
+            _, got, left, read, refusals, got_verified = hit
             outs |= got[0]
             reads |= got[1]
             hidden = hidden if got[3] is None else (hidden or set()) | got[3]
             blind |= got[4]
+            verified_auth |= got_verified
             after |= left
             files += read
             for ref in refusals:
@@ -2397,7 +2548,11 @@ def resolve_guards(
             pairs.append((_as.AUTH_STATUS_PUBLIC, None))
         elif outs == {"continue"}:
             pairs.append((_as.AUTH_STATUS_OPTIONAL, None))
-        elif "refused_auth" not in outs or "unresolved" in outs:
+        elif (
+            "refused_auth" not in outs
+            or "unresolved" in outs
+            or (framework.verified_only and not verified_auth)
+        ):
             pairs.append((_as.AUTH_STATUS_NOT_DETERMINED, _as.AUTH_REASON_UNRESOLVED_GUARD))
         elif "continue" in outs:
             pairs.append((_as.AUTH_STATUS_NOT_DETERMINED, _as.AUTH_REASON_SETTING_DEPENDENT))

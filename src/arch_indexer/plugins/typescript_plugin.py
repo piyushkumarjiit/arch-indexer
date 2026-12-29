@@ -27,6 +27,7 @@ from arch_indexer.core.auth_resolver import (
     HONO_SEMANTICS,
     NEST_GUARD_SEMANTICS,
     NEXT_API_SEMANTICS,
+    NEXT_MIDDLEWARE_SEMANTICS,
     NEXT_ROUTE_SEMANTICS,
     NON_LOGIN_LIBRARIES,
     FrameworkSemantics,
@@ -35,9 +36,11 @@ from arch_indexer.core.auth_resolver import (
     ResolvedTarget,
     TypeScriptReader,
     _find_decl,
+    _literal_string_list,
     _ResolveContext,
     _root,
     _walk,
+    match_next_matcher,
     resolve_guards,
 )
 from arch_indexer.core.auth_status import (
@@ -152,6 +155,7 @@ _NEXT_PAGES_RE = re.compile(r"^(?:src/)?pages/(.+)\.(?:tsx?|jsx?|mjs|cjs)$")
 _NEXT_APP_PAGE_RE = re.compile(r"^(?:src/)?app/(?:(.+)/)?page\.(?:tsx?|jsx?|mjs|cjs)$")
 _NEXT_APP_ROUTE_RE = re.compile(r"^(?:src/)?app(?:/(.*))?/route\.(?:[tj]sx?)$")
 _NEXT_PAGES_API_RE = re.compile(r"^(?:src/)?pages/api(?:/(.*))?\.(?:[tj]sx?)$")
+_NEXT_MIDDLEWARE_RE = re.compile(r"^(?:src/)?middleware\.(?:[tj]sx?|mjs|cjs)$")
 _NEXT_EXCLUDED_SEGMENTS = frozenset({"_app", "_document", "_error", "_middleware"})
 
 
@@ -309,6 +313,70 @@ def _normalize_nextjs_route_segments(sub: str) -> list[str]:
         else:
             segs.append(seg)
     return segs
+
+
+def _nextjs_middleware_info(
+    rel_path: str,
+    root_node: Node,
+    source_bytes: bytes,
+    repo_root: Path,
+    nextjs_cache: dict[Path, Path | None] | None = None,
+) -> tuple[Path, str, str, tuple[str, ...]] | None:
+    """Return ``(project_root, rel_path, export_sym, matchers)`` for literal-matcher middleware."""
+    project_root = _nextjs_project_root(
+        repo_root, rel_path, nextjs_cache if nextjs_cache is not None else {}
+    )
+    if project_root is None:
+        return None
+    try:
+        norm = (repo_root / rel_path).resolve().relative_to(project_root).as_posix()
+    except ValueError:
+        return None
+    if not _NEXT_MIDDLEWARE_RE.match(norm):
+        return None
+
+    # Require an exported `config` object with a literal `matcher` string or string array.
+    config_exported = False
+    for child in root_node.children:
+        if child.type != "export_statement":
+            continue
+        if any(c.type == "type" for c in child.children):
+            continue
+        txt = _get_node_text(child, source_bytes)
+        if re.search(r"\bconfig\b", txt):
+            config_exported = True
+            break
+    if not config_exported:
+        return None
+
+    cfg_node = _find_decl(root_node, "config")
+    while cfg_node is not None and cfg_node.type in (
+        "parenthesized_expression",
+        "as_expression",
+        "satisfies_expression",
+    ):
+        cfg_node = next((c for c in cfg_node.named_children if c.type != "comment"), None)
+    if cfg_node is None or cfg_node.type != "object":
+        return None
+
+    matcher_val: Node | None = None
+    for prop in cfg_node.named_children:
+        if prop.type == "pair":
+            key = prop.child_by_field_name("key")
+            if key is not None and _get_node_text(key, source_bytes).strip("'\"") == "matcher":
+                matcher_val = prop.child_by_field_name("value")
+                break
+    matchers = _literal_string_list(matcher_val)
+    if not matchers or match_next_matcher("/", matchers) is None:
+        return None
+
+    if _find_decl(root_node, "middleware") is not None:
+        sym = "middleware"
+    elif _find_decl(root_node, "default") is not None:
+        sym = "default"
+    else:
+        return None
+    return project_root, rel_path, sym, matchers
 
 
 def _nextjs_app_api_routes(
@@ -7844,6 +7912,20 @@ class TypeScriptPlugin(LanguagePlugin):
                     ep["auth_symbols_json"] = json.dumps(hooks)
                     ep["auth_evidence"] = json.dumps([""] * len(hooks))
 
+        next_middlewares: dict[Path, tuple[str, str, tuple[str, ...]]] = {}
+        for rel_path, _mod, src, tree in parsed_files:
+            if not is_test_path_for_entrypoints(rel_path) and posixpath.basename(
+                rel_path
+            ).startswith("middleware."):
+                mw = _nextjs_middleware_info(rel_path, tree.root_node, src, repo_root, nextjs_cache)
+                if mw is not None:
+                    proj_root, mw_rel, mw_sym, mw_matchers = mw
+                    # Next.js prefers root middleware.* over src/middleware.* when both exist.
+                    if proj_root not in next_middlewares or not mw_rel.endswith(
+                        f"src/{posixpath.basename(mw_rel)}"
+                    ):
+                        next_middlewares[proj_root] = (mw_rel, mw_sym, mw_matchers)
+
         for ep in entrypoints:
             if (handler := ep.pop("_next_handler", None)) is not None:
                 sem = NEXT_ROUTE_SEMANTICS if ep["method"] != "ANY" else NEXT_API_SEMANTICS
@@ -7852,6 +7934,19 @@ class TypeScriptPlugin(LanguagePlugin):
                 status, reason = login.status, login.reason
                 if status == AUTH_STATUS_PUBLIC:
                     status, reason = AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_UNRESOLVED_GUARD
+                if status != AUTH_STATUS_PROTECTED and next_middlewares:
+                    proj_root = _nextjs_project_root(repo_root, ep["file_path"], nextjs_cache)
+                    if proj_root is not None and proj_root in next_middlewares:
+                        mw_rel, mw_sym, mw_matchers = next_middlewares[proj_root]
+                        if match_next_matcher(ep["route_or_trigger"], mw_matchers) is True:
+                            mw_login = resolve_guards(
+                                [GuardRef(mw_sym, mw_rel)],
+                                guard_names,
+                                NEXT_MIDDLEWARE_SEMANTICS,
+                                route=ep["route_or_trigger"],
+                            )
+                            if mw_login.status == AUTH_STATUS_PROTECTED:
+                                status, reason, login = AUTH_STATUS_PROTECTED, None, mw_login
                 ep["auth_status"], ep["auth_status_reason"] = status, reason
                 if status == AUTH_STATUS_PROTECTED:
                     ep["auth_symbols_json"] = json.dumps(login.auth_symbols)
