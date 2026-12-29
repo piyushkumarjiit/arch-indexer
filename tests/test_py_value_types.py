@@ -767,7 +767,13 @@ def test_three_function_level_conflicting_imports_stay_unlinked(tmp_path: Path) 
         "        self.dep = dep\n        self.dep += other\n",
         "        dep += other\n        self.dep = dep\n",
         "        self.dep = dep\n        del self.dep\n",
+        "        self.dep = dep\n        del self.dep, other\n",
+        "        self.dep = dep\n        del (self.dep, other)\n",
+        "        self.dep = dep\n        del [self.dep]\n",
         "        if (dep := make_b()):\n            self.dep = dep\n",
+        "        for dep in items:\n            self.dep = dep\n",
+        "        if other:\n            self.dep, _ = make_pair()\n        else:\n            self.dep = dep\n",
+        "        if other:\n            self.dep = B()\n        else:\n            self.dep = dep\n",
     ],
     ids=[
         "self_attr_tuple",
@@ -780,7 +786,13 @@ def test_three_function_level_conflicting_imports_stay_unlinked(tmp_path: Path) 
         "self_attr_augassign",
         "param_augassign",
         "self_attr_del",
+        "self_attr_del_expr_list",
+        "self_attr_del_tuple",
+        "self_attr_del_list",
         "param_walrus",
+        "param_for_loop",
+        "branch_clear_then_plain",
+        "branch_conflict_then_plain",
     ],
 )
 def test_self_attr_rebound_forms_become_unknown(tmp_path: Path, body: str) -> None:
@@ -843,3 +855,59 @@ def test_self_attr_honest_plain_and_same_type_keep_link(tmp_path: Path) -> None:
     assert res.success is True
     calls = _calls_for(res, "app/use.py")
     assert calls.count("app.types.A.run") == 2
+
+
+def test_self_attr_mutated_in_other_method_clears_link(tmp_path: Path) -> None:
+    """Mutating self.dep in another method invalidates its __init__ type."""
+    files = {
+        "app/__init__.py": "",
+        "app/types.py": _COMMON_TYPES,
+        "app/use.py": (
+            "from app.types import A, B\n"
+            "\n"
+            "class Box:\n"
+            "    def __init__(self, dep: A) -> None:\n"
+            "        self.dep = dep\n"
+            "    def swap(self) -> None:\n"
+            "        self.dep = B()\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "app/use.py")
+    assert "app.types.A.run" not in calls
+    assert "app.types.B.run" not in calls
+    assert "self.dep.run" in calls
+
+
+def test_class_body_augassign_and_module_rebind_scoping(tmp_path: Path) -> None:
+    """Class-body x += 1 does not leak to module x; module-level del x invalidates earlier fns."""
+    files = {
+        "app/__init__.py": "",
+        "app/types.py": _COMMON_TYPES,
+        "app/use.py": (
+            "from app.types import A\n"
+            "\n"
+            "x: A = A()\n"
+            "y: A = A()\n"
+            "\n"
+            "class C:\n"
+            "    x = 0\n"
+            "    x += 1\n"
+            "\n"
+            "def keep_x() -> None:\n"
+            "    x.run()\n"
+            "\n"
+            "del y\n"
+            "\n"
+            "def drop_y() -> None:\n"
+            "    y.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "app/use.py")
+    assert calls.count("app.types.A.run") == 1
+    assert "y.run" in calls
