@@ -83,6 +83,10 @@ class MountGraph(Generic[GuardT]):
         """Mark ``node_id`` as having an unreadable parent/creator."""
         self._unknown_parents.add(node_id)
 
+    def has_incoming(self, node_id: NodeId) -> bool:
+        """Return whether ``node_id`` has any incoming mount edge."""
+        return bool(self._incoming.get(node_id))
+
     def add_guard(self, node_id: NodeId, *, order_pos: int, guard: GuardT) -> None:
         """Register a guard on ``node_id`` at registration position ``order_pos``."""
         self._guards.setdefault(node_id, []).append(_GuardEntry(order_pos=order_pos, guard=guard))
