@@ -282,7 +282,8 @@ def test_indexed_outputs_match_unindexed_baseline(tmp_path: Path) -> None:
                 {"file_or_symbol": "app.svc.save_order"},
                 lambda r: (
                     r["impacted_modules"] == ["mod:api", "mod:svc"]
-                    and r["impacted_boundaries"] == expected_bounds
+                    and r["impacted_boundaries"]
+                    == [{**expected_bounds[0], "proof": "rule:boundary"}]
                 ),
             ),
             (
@@ -290,7 +291,8 @@ def test_indexed_outputs_match_unindexed_baseline(tmp_path: Path) -> None:
                 {"file_or_symbol": "src/svc/order_svc.py"},
                 lambda r: (
                     r["impacted_modules"] == ["mod:api", "mod:svc"]
-                    and r["impacted_boundaries"] == expected_bounds
+                    and r["impacted_boundaries"]
+                    == [{**expected_bounds[0], "proof": "rule:boundary"}]
                 ),
             ),
             (

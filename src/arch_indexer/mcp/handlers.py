@@ -23,6 +23,7 @@ from arch_indexer.blast_radius import (
     _collect_graph_impact as _collect_graph_impact,
 )
 from arch_indexer.core.graph_io import load_graph
+from arch_indexer.core.proof import annotate_def_proof, annotate_edge_proofs
 from arch_indexer.core.source_scope import in_scope
 from arch_indexer.core.store import IndexStore
 from arch_indexer.mcp.audit_handlers import (
@@ -352,7 +353,14 @@ class ReadOnlyMcpHandlers:
                 item["role_reason"] = ri["reason"]
             item["file_line"] = f"{d['file_path']}:{d['start_line']}"
             out.append(item)
-        return {"symbol": symbol, "found": True, "count": len(out), "definitions": out}
+        payload: dict[str, Any] = {
+            "symbol": symbol,
+            "found": True,
+            "count": len(out),
+            "definitions": out,
+        }
+        annotate_def_proof(store.conn, out, payload)
+        return payload
 
     def _handle_refs(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
         symbol = _req_str(arguments, "symbol")
@@ -477,13 +485,23 @@ class ReadOnlyMcpHandlers:
                         }
                     )
                     total += 1
-        return {
+        sliced = enriched[:limit]
+        payload: dict[str, Any] = {
             "symbol": symbol,
             "found": True,
             "total": len(enriched) if ref_roles is not None else total,
-            "returned": min(len(enriched), limit),
-            "references": enriched[:limit],
+            "returned": len(sliced),
+            "references": sliced,
         }
+        annotate_edge_proofs(
+            store.conn,
+            sliced,
+            payload,
+            file_key="file_path",
+            callee_key="symbol_fqname",
+            kind_keys=("edge_kind", "ref_kind"),
+        )
+        return payload
 
     def _handle_reach(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
         target = _req_str(arguments, "target")
@@ -528,7 +546,7 @@ class ReadOnlyMcpHandlers:
             }
             for fq in sorted(depths, key=lambda n: (depths[n], n))
         ]
-        return {
+        payload: dict[str, Any] = {
             "target": target,
             "found": True,
             "direction": direction,
@@ -537,6 +555,15 @@ class ReadOnlyMcpHandlers:
             "nodes": nodes,
             "edges": edges,
         }
+        annotate_edge_proofs(
+            store.conn,
+            edges,
+            payload,
+            file_key="file_path",
+            callee_key="callee",
+            kind_keys=("edge_kind", "kind"),
+        )
+        return payload
 
     def _handle_blast_radius(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
         target = _req_str(arguments, "file_or_symbol")

@@ -5,11 +5,21 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from arch_indexer.core.proof import (
+    apply_proof_tier,
+    def_proof,
+    edge_proof,
+    fetch_file_tiers,
+    fetch_known_symbols,
+    label,
+    route_proof,
+)
 from arch_indexer.core.source_scope import in_scope
 from arch_indexer.query import resolve_symbol
 
@@ -326,7 +336,7 @@ def _collect_graph_impact(
     for edge in candidate_edges:
         tgt = str(edge.get("target") or "")
         if tgt in bounds or tgt.startswith(_BOUNDARY_PREFIXES):
-            hits[tgt] = bounds.get(tgt, {"id": tgt})
+            hits[tgt] = dict(bounds[tgt]) if tgt in bounds else {"id": tgt}
     return sorted(mods), [hits[k] for k in sorted(hits)]
 
 
@@ -347,8 +357,9 @@ def _run_blast_radius_query(
     list[dict[str, Any]],
     list[str],
     list[dict[str, Any]],
+    list[dict[str, Any]],
 ]:
-    depths, _ = _bfs_call_edges(conn, seeds, "backward", max_depth, include_tests, max_nodes)
+    depths, edges = _bfs_call_edges(conn, seeds, "backward", max_depth, include_tests, max_nodes)
     fqs = sorted(depths)
     sym_files: dict[str, str] = {}
     if fqs:
@@ -399,7 +410,7 @@ def _run_blast_radius_query(
         }
         for fq in sorted(depths, key=lambda n: (depths[n], n))
     ]
-    return depths, impacted_symbols, eps, mods, bounds
+    return depths, impacted_symbols, eps, mods, bounds, edges
 
 
 def compute_blast_radius(
@@ -426,7 +437,7 @@ def compute_blast_radius(
         else (seed_file_set if not capped_seeds else set())
     )
 
-    depths, impacted_symbols, eps, mods, bounds = _run_blast_radius_query(
+    depths, impacted_symbols, eps, mods, bounds, _ = _run_blast_radius_query(
         conn,
         graph,
         capped_seeds,
@@ -486,7 +497,7 @@ def compute_single_target_blast_radius(
         seeds = list(res.fqnames)
         seed_files = {d["file_path"] for d in res.definitions if d.get("file_path")}
 
-    _, impacted_symbols, eps, mods, bounds = _run_blast_radius_query(
+    _, impacted_symbols, eps, mods, bounds, edges = _run_blast_radius_query(
         conn,
         graph,
         seeds,
@@ -497,7 +508,7 @@ def compute_single_target_blast_radius(
         max_nodes=max_nodes,
         graph_index=graph_index,
     )
-    return {
+    result: dict[str, Any] = {
         "target": file_or_symbol,
         "found": True,
         "kind": "file" if is_file else "symbol",
@@ -507,3 +518,105 @@ def compute_single_target_blast_radius(
         "impacted_modules": mods,
         "impacted_boundaries": bounds,
     }
+    _annotate_blast_radius_proofs(conn, result, edges=edges)
+    return result
+
+
+def _annotate_blast_radius_proofs(
+    conn: sqlite3.Connection,
+    result: dict[str, Any],
+    *,
+    edges: Sequence[Mapping[str, Any]] = (),
+) -> None:
+    impacted_symbols = result["impacted_symbols"]
+    eps = result["impacted_entrypoints"]
+    bounds = result["impacted_boundaries"]
+    file_paths = [
+        *(s.get("file_path") or "" for s in impacted_symbols),
+        *(ep.get("file_path") or "" for ep in eps),
+        *(e.get("file_path") or "" for e in edges),
+    ]
+    tiers = fetch_file_tiers(conn, file_paths)
+    known = fetch_known_symbols(
+        conn,
+        [
+            *(s.get("fqname") or "" for s in impacted_symbols),
+            *(e.get("callee") or "" for e in edges),
+        ],
+    )
+
+    compiler_parents: dict[str, list[str]] = {}
+    non_compiler_proof: dict[str, str] = {}
+    for e in edges:
+        caller = str(e.get("caller") or "")
+        callee = str(e.get("callee") or "")
+        tier, lang = tiers.get(e.get("file_path") or "", ("", ""))
+        ek = str(e.get("edge_kind") or "call")
+        ep_label = edge_proof(ek, tier, callee in known, lang)
+        if ep_label.startswith("compiler:"):
+            if callee and caller:
+                compiler_parents.setdefault(callee, []).append(caller)
+                if caller not in non_compiler_proof and callee in non_compiler_proof:
+                    non_compiler_proof[caller] = non_compiler_proof[callee]
+        elif caller and caller not in non_compiler_proof:
+            non_compiler_proof[caller] = ep_label
+
+    seed_set = {str(s) for s in result.get("seeds") or () if s}
+    compiler_reached: set[str] = set(seed_set)
+    queue = deque(sorted(seed_set))
+    while queue:
+        cur = queue.popleft()
+        for caller in compiler_parents.get(cur, ()):
+            if caller not in compiler_reached:
+                compiler_reached.add(caller)
+                queue.append(caller)
+
+    ep_rule_ids: dict[str, str | None] = {}
+    ep_ids = [str(ep["id"]) for ep in eps if ep.get("id") is not None]
+    if ep_ids and _has_table(conn, "entrypoints"):
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(entrypoints)")}
+        if "rule_id" in cols:
+            ep_rule_ids = {
+                str(r[0]): r[1]
+                for r in conn.execute(
+                    "SELECT id, rule_id FROM entrypoints "
+                    "WHERE id IN (SELECT value FROM json_each(?))",
+                    (json.dumps(ep_ids),),
+                )
+            }
+
+    rows: list[dict[str, Any]] = []
+    proofs: list[str] = []
+    for sym in impacted_symbols:
+        fq = str(sym.get("fqname") or "")
+        rows.append(sym)
+        if fq in compiler_reached:
+            tier, lang = tiers.get(sym.get("file_path") or "", ("", ""))
+            sym_kind = known.get(fq, "")
+            proofs.append(def_proof(tier, sym_kind, lang))
+        elif fq in non_compiler_proof:
+            proofs.append(non_compiler_proof[fq])
+        else:
+            proofs.append(label("unknown", "path_not_shown"))
+    for ep in eps:
+        _, lang = tiers.get(ep.get("file_path") or "", ("", ""))
+        rid = ep_rule_ids.get(str(ep.get("id") or ""))
+        rp = route_proof(
+            {"file_path": ep.get("file_path"), "line": ep.get("line"), "rule_id": rid}, lang
+        )
+        if rp is None:
+            rp = label("rule", f"{lang}.route" if lang else "route")
+        rows.append(ep)
+        proofs.append(rp)
+    for b in bounds:
+        rows.append(b)
+        proofs.append(
+            edge_proof(
+                str(b.get("boundary") or "boundary"),
+                "",
+                False,
+                "",
+                rule_id=str(b.get("rule_id") or ""),
+            )
+        )
+    apply_proof_tier(rows, proofs, result)

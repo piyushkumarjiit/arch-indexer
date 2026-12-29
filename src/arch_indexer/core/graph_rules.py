@@ -14,6 +14,7 @@ from arch_indexer.core.rule_engine import (
     load_builtin_boundary_rules,
     match_call_arg_rule,
     rule_excludes,
+    stored_rule_id,
 )
 
 BUILTIN_BOUNDARY_RULES: tuple[BoundaryRule, ...] = load_builtin_boundary_rules()
@@ -111,7 +112,7 @@ def _rule_matches_ecosystem(rule: BoundaryRule, ecosystem: str | None, lowered: 
 
 def _to_rule_tuple(r: BoundaryRule) -> tuple[str, str, str, str, str]:
     boundary = "datastore" if r.kind == "data_store" else "sink"
-    return (boundary, r.boundary_kind, r.canonical, r.label, r.id)
+    return (boundary, r.boundary_kind, r.canonical, r.label, stored_rule_id(r))
 
 
 def _pkg_rule_entry(r: BoundaryRule) -> tuple[BoundaryRule, str, tuple[str, ...], str]:

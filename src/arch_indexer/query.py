@@ -38,6 +38,7 @@ from arch_indexer.core.entrypoints import (
     get_entrypoint,
     list_entrypoints,
 )
+from arch_indexer.core.proof import annotate_def_proof, annotate_edge_proofs
 from arch_indexer.graph import _build_modules, git_head
 from arch_indexer.source_scope import filter_rows, in_scope
 
@@ -1837,9 +1838,14 @@ def run_query(
                     return 1
                 raise
             if as_json:
-                _print_json(
-                    {"query": symbol, "count": len(definitions), "definitions": definitions}
-                )
+                defs_out = [dict(d) for d in definitions]
+                payload_def: dict[str, Any] = {
+                    "query": symbol,
+                    "count": len(defs_out),
+                    "definitions": defs_out,
+                }
+                annotate_def_proof(conn, defs_out, payload_def)
+                _print_json(payload_def)
             else:
                 for definition in definitions:
                     _print_symbol_row(definition)
@@ -1898,6 +1904,14 @@ def run_query(
                 if ambiguous:
                     payload["ambiguous"] = True
                     payload["symbols"] = symbol_counts
+                annotate_edge_proofs(
+                    conn,
+                    references,
+                    payload,
+                    file_key="file_path",
+                    callee_key="symbol_fqname",
+                    kind_keys=("edge_kind", "ref_kind"),
+                )
                 if total == 0 and via:
                     payload["via"] = via
                 _print_json(payload)

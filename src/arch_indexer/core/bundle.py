@@ -290,7 +290,7 @@ def synthesize_resource_edges(
                             "file": fpath,
                             "line": line,
                             "tier": tier,
-                            "confidence": "exact",
+                            "confidence": "heuristic",
                             "evidence": [{"file": fpath, "line": line, "source": tier}],
                         }
                     )
@@ -541,7 +541,7 @@ def _build_boundaries(graph: Mapping[str, Any]) -> list[dict[str, Any]]:
             if bid in seen_ids:
                 continue
             seen_ids.add(bid)
-            rule_id = rec.get("rule_id") or f"builtin:{rec.get('kind', bcat)}"
+            rule_id = rec.get("rule_id") or None
             ev = _normalize_evidence_list(
                 rec.get("evidence"), default_source="rule", default_rule_id=rule_id
             )
@@ -554,7 +554,7 @@ def _build_boundaries(graph: Mapping[str, Any]) -> list[dict[str, Any]]:
                     "kind": rec["kind"],
                     "label": rec.get("label") or bid,
                     "rule_id": rule_id,
-                    "confidence": rec.get("confidence") or "exact",
+                    "confidence": rec.get("confidence") or "heuristic",
                     "evidence": ev[:_MAX_BOUNDARY_EVIDENCE],
                 }
             )
@@ -568,9 +568,8 @@ def _build_boundaries(graph: Mapping[str, Any]) -> list[dict[str, Any]]:
         if sc.get("source"):
             raw_ev.append(sc["source"])
         raw_ev.extend(sc.get("bound_by") or ())
-        ev = _normalize_evidence_list(
-            raw_ev, default_source="infra", default_rule_id="builtin:sidecar"
-        )
+        sc_rule_id = sc.get("rule_id") or None
+        ev = _normalize_evidence_list(raw_ev, default_source="infra", default_rule_id=sc_rule_id)
         if not ev:
             raise ValueError(f"Sidecar {bid!r} is missing required evidence")
         boundaries.append(
@@ -579,8 +578,8 @@ def _build_boundaries(graph: Mapping[str, Any]) -> list[dict[str, Any]]:
                 "boundary": "sidecar",
                 "kind": "sidecar",
                 "label": _sidecar_label(sc.get("name", bid), sc.get("image")),
-                "rule_id": "builtin:sidecar",
-                "confidence": "heuristic",
+                "rule_id": sc_rule_id,
+                "confidence": sc.get("confidence") or "heuristic",
                 "evidence": ev[:_MAX_BOUNDARY_EVIDENCE],
             }
         )
@@ -591,8 +590,8 @@ def _build_boundaries(graph: Mapping[str, Any]) -> list[dict[str, Any]]:
             continue
         seen_ids.add(bid)
         raw_ev = list(res.get("writers") or ()) + list(res.get("readers") or ())
-        rule_id = f"builtin:resource-{res.get('kind', 'path')}"
-        ev = _normalize_evidence_list(raw_ev, default_source="rule", default_rule_id=rule_id)
+        res_rule_id = res.get("rule_id") or None
+        ev = _normalize_evidence_list(raw_ev, default_source="rule", default_rule_id=res_rule_id)
         if not ev:
             raise ValueError(f"Resource {bid!r} is missing required evidence")
         boundaries.append(
@@ -601,8 +600,8 @@ def _build_boundaries(graph: Mapping[str, Any]) -> list[dict[str, Any]]:
                 "boundary": "resource",
                 "kind": res.get("kind", "path"),
                 "label": res.get("value") or bid,
-                "rule_id": rule_id,
-                "confidence": "exact",
+                "rule_id": res_rule_id,
+                "confidence": res.get("confidence") or "heuristic",
                 "evidence": ev[:_MAX_BOUNDARY_EVIDENCE],
             }
         )
@@ -801,7 +800,7 @@ def build_bundle(
             "line": int(node["line"]),
             "symbol": node.get("symbol") or "",
             "tier": node.get("tier") or "tree-sitter",
-            "confidence": node.get("confidence") or "exact",
+            "confidence": node.get("confidence") or "heuristic",
             "evidence": ev,
         }
         if node.get("metadata"):
@@ -823,7 +822,7 @@ def build_bundle(
             "file": edge.get("file") or ev[0]["file"],
             "line": int(edge.get("line") or ev[0]["line"]),
             "tier": edge.get("tier") or "tree-sitter",
-            "confidence": edge.get("confidence") or "exact",
+            "confidence": edge.get("confidence") or "heuristic",
             "evidence": ev,
         }
         if edge.get("metadata"):

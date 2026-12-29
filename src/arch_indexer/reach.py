@@ -12,6 +12,7 @@ from typing import Any
 
 from arch_indexer.callgraph import Edge, build_call_graph, load_dispatch_fanout_cap
 from arch_indexer.core.entrypoints import list_entrypoints
+from arch_indexer.core.proof import annotate_edge_proofs
 from arch_indexer.enclosing import build_caller_index, resolve_enclosing_caller
 from arch_indexer.graph import (
     _BOOTED_KINDS,
@@ -1030,6 +1031,17 @@ def query_reach(
     }
     if stale:
         payload["warnings"] = [stale]
+    unique_edges = list(
+        {id(edge): edge for chain in returned_chains for edge in chain["edges"]}.values()
+    )
+    annotate_edge_proofs(
+        conn,
+        unique_edges,
+        payload,
+        file_key="file",
+        callee_key="callee",
+        kind_keys=("kind",),
+    )
     return payload
 
 

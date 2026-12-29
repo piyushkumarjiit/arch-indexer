@@ -18,7 +18,7 @@ from arch_indexer.core.config_wiring import (
 )
 from arch_indexer.core.graph_rules import BUILTIN_BOUNDARY_RULES, BoundaryRuleIndex
 from arch_indexer.core.module_identity import REVERSE_DOMAIN_TLDS
-from arch_indexer.core.rule_engine import BoundaryRule, is_request_call
+from arch_indexer.core.rule_engine import BoundaryRule, is_request_call, stored_rule_id
 from arch_indexer.enclosing import resolve_enclosing_symbol
 
 _REVERSE_DOMAIN_TLDS = REVERSE_DOMAIN_TLDS
@@ -802,7 +802,7 @@ def _collect_boundaries(
     seen_call_arg_sites: set[tuple[str, int]] = set()
     classify = _graph_token_classifier(rules, classifier)
     active_rules = BUILTIN_BOUNDARY_RULES if rules is None else tuple(rules)
-    request_rules = {rule.id: rule for rule in active_rules if rule.request_calls}
+    request_rules = {stored_rule_id(rule): rule for rule in active_rules if rule.request_calls}
     type_import_sites = {
         (row["file_path"], int(row["line"]))
         for row in ref_rows
@@ -1087,7 +1087,7 @@ def _java_send_wrapper_candidates(
     The candidate token stays the request call so edge kinds match the direct case.
     """
     active_rules = BUILTIN_BOUNDARY_RULES if rules is None else tuple(rules)
-    request_rules = {rule.id: rule for rule in active_rules if rule.request_calls}
+    request_rules = {stored_rule_id(rule): rule for rule in active_rules if rule.request_calls}
     if not request_rules:
         return []
     classify = _graph_token_classifier(rules, classifier)
