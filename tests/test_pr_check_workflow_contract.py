@@ -200,6 +200,28 @@ def test_pr_check_workflow_passes_sarif_out_and_enforces_fail_on_after_comment(
     assert _flag_value(argv, "--json-out") == str(tmp_path / "pr-check-report.v1.json")
     assert _flag_value(argv, "--md-out") == str(tmp_path / "pr-check-comment.md")
     assert _flag_value(argv, "--fail-on") == "high"
+    assert "--prev-comment" not in argv
+
+    # When prev-comment.md exists in RUNNER_TEMP, check passes --prev-comment.
+    prev_comment = tmp_path / "prev-comment.md"
+    prev_comment.write_text("<!-- arch-indexer:pr-check:v1 -->\n", encoding="utf-8")
+    check_proc_hist = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", str(check_step["run"])],
+        env=check_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert check_proc_hist.returncode == 0, check_proc_hist.stderr
+    argv_hist = json.loads(argv_out.read_text(encoding="utf-8"))
+    assert _flag_value(argv_hist, "--prev-comment") == str(prev_comment)
+
+    fetch_idx = step_names.index("Fetch previous sticky PR comment")
+    check_idx = step_names.index("Run arch-indexer pr-check")
+    assert fetch_idx < check_idx
+    fetch_step = steps[fetch_idx]
+    assert fetch_step["continue-on-error"] is True
+    assert "<!-- arch-indexer:pr-check:v1 -->" in str(fetch_step["with"]["script"])
 
     artifact_step = next(
         s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@")

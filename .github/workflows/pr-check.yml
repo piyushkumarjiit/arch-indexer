@@ -80,6 +80,25 @@ jobs:
               "git+https://github.com/piyushkumarjiit/arch-indexer.git@${ARCH_INDEXER_REF}"
           fi
 
+      - name: Fetch previous sticky PR comment
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- arch-indexer:pr-check:v1 -->';
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              per_page: 100,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing && existing.body) {
+              fs.writeFileSync(`${process.env.RUNNER_TEMP}/prev-comment.md`, existing.body, 'utf8');
+            }
+
       - name: Run arch-indexer pr-check
         if: steps.install.outcome == 'success'
         continue-on-error: true
@@ -116,6 +135,9 @@ jobs:
           )
           if [ "$OFFLINE" = "true" ]; then
             args+=(--offline)
+          fi
+          if [ -f "$RUNNER_TEMP/prev-comment.md" ]; then
+            args+=(--prev-comment "$RUNNER_TEMP/prev-comment.md")
           fi
           while IFS= read -r rule; do
             [ -n "$rule" ] && args+=(--forbid "$rule")
