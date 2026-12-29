@@ -366,11 +366,14 @@ def annotate_edge_proofs(
     for e in edges:
         tier, lang = tiers.get(e.get(file_key) or "", ("", ""))
         ek = ""
-        for kk in kind_keys:
-            val = e.get(kk)
-            if isinstance(val, str) and val:
-                ek = val
-                break
+        if e.get("via"):
+            ek = "dispatch"
+        else:
+            for kk in kind_keys:
+                val = e.get(kk)
+                if isinstance(val, str) and val:
+                    ek = val
+                    break
         callee = e.get(callee_key) or ""
         proofs.append(edge_proof(ek, tier, callee in known, lang))
     apply_proof_tier(edges, proofs, payload)

@@ -335,7 +335,7 @@ def _collect_graph_impact(
     for edge in candidate_edges:
         tgt = str(edge.get("target") or "")
         if tgt in bounds or tgt.startswith(_BOUNDARY_PREFIXES):
-            hits[tgt] = bounds.get(tgt, {"id": tgt})
+            hits[tgt] = dict(bounds[tgt]) if tgt in bounds else {"id": tgt}
     return sorted(mods), [hits[k] for k in sorted(hits)]
 
 

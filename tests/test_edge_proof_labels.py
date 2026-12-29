@@ -419,3 +419,170 @@ def test_repo_rule_is_labelled_human_and_overrides_builtin(tmp_path: Path) -> No
     assert classified is not None
     assert classified[2] == "custom-sqlite"
     assert classified[4] == "repo:sqlite"
+
+
+def test_cli_refs_via_dispatch_in_scip_file_is_rule_not_compiler(tmp_path: Path, capsys) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cache_dir = tmp_path / "cache"
+    from arch_indexer.query import _index_db_path
+
+    db_path = _index_db_path(repo.resolve(), cache_dir)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with IndexStore(db_path) as store:
+        store.insert_unit_data(
+            files=[
+                {
+                    "path": "src/a.ts",
+                    "language": "typescript",
+                    "sha256": "1",
+                    "line_count": 20,
+                    "module": "mod:a",
+                    "tier": "scip",
+                    "ecosystem": "npm",
+                }
+            ],
+            symbols=[
+                {
+                    "fqname": "src.a.Port.run",
+                    "name": "run",
+                    "kind": "method",
+                    "file_path": "src/a.ts",
+                    "start_line": 1,
+                    "end_line": 3,
+                    "body_sha256": "s1",
+                },
+                {
+                    "fqname": "src.a.Impl.run",
+                    "name": "run",
+                    "kind": "method",
+                    "file_path": "src/a.ts",
+                    "start_line": 5,
+                    "end_line": 8,
+                    "body_sha256": "s2",
+                },
+            ],
+            references=[
+                {
+                    "symbol_fqname": "src.a.Port.run",
+                    "file_path": "src/a.ts",
+                    "line": 12,
+                    "col": 4,
+                    "ref_kind": "call",
+                }
+            ],
+        )
+        store.conn.execute(
+            "INSERT INTO symbol_relations (source_fqname, target_fqname, kind, file_path, line) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("src.a.Impl.run", "src.a.Port.run", "overrides", "src/a.ts", 5),
+        )
+        store.conn.commit()
+
+    rc = cli_main(
+        [
+            "query",
+            str(repo),
+            "refs",
+            "src.a.Impl.run",
+            "--via-dispatch",
+            "--json",
+            "--cache-dir",
+            str(cache_dir),
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["count"] == 1
+    assert payload["proof_tier"] == "rule:typescript.dispatch"
+    assert "proof" not in payload["references"][0]
+
+
+def test_blast_radius_does_not_mutate_cached_graph_index_bounds(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    cache_dir = tmp_path / "cache"
+    from arch_indexer.query import _index_db_path
+
+    db_path = _index_db_path(repo.resolve(), cache_dir)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with IndexStore(db_path) as store:
+        store.insert_unit_data(
+            files=[
+                {
+                    "path": "src/a.ts",
+                    "language": "typescript",
+                    "sha256": "1",
+                    "line_count": 20,
+                    "module": "mod:a",
+                    "tier": "scip",
+                    "ecosystem": "npm",
+                },
+                {
+                    "path": "src/b.ts",
+                    "language": "typescript",
+                    "sha256": "2",
+                    "line_count": 20,
+                    "module": "mod:b",
+                    "tier": "tree-sitter",
+                    "ecosystem": "npm",
+                },
+            ],
+            symbols=[
+                {
+                    "fqname": "src.a.fnA",
+                    "name": "fnA",
+                    "kind": "function",
+                    "file_path": "src/a.ts",
+                    "start_line": 1,
+                    "end_line": 5,
+                    "body_sha256": "s1",
+                },
+                {
+                    "fqname": "src.b.fnB",
+                    "name": "fnB",
+                    "kind": "function",
+                    "file_path": "src/b.ts",
+                    "start_line": 1,
+                    "end_line": 5,
+                    "body_sha256": "s2",
+                },
+            ],
+        )
+
+    graph = {
+        "files": [
+            {"path": "src/a.ts", "module_id": "mod:a"},
+            {"path": "src/b.ts", "module_id": "mod:b"},
+        ],
+        "nodes": [
+            {"id": "sym:a", "symbol": "src.a.fnA", "file": "src/a.ts", "module_id": "mod:a"},
+            {"id": "sym:b", "symbol": "src.b.fnB", "file": "src/b.ts", "module_id": "mod:b"},
+        ],
+        "edges": [
+            {"source": "sym:a", "target": "ds:pg", "file": "src/a.ts"},
+            {"source": "sym:b", "target": "ds:pg", "file": "src/b.ts"},
+        ],
+        "data_stores": [
+            {"id": "ds:pg", "boundary": "data_store", "rule_id": "builtin:sql.pg"},
+        ],
+    }
+    graph_path = db_path.parent / "graph.json"
+    graph_path.write_text(json.dumps(graph), encoding="utf-8")
+
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        # First call: 1 SCIP symbol (compiler:scip) + 1 boundary (rule:sql.pg) -> tie-break
+        # picks compiler:scip as proof_tier, so ds:pg gets "proof": "rule:sql.pg".
+        res_a = handlers.dispatch("blast_radius", {"file_or_symbol": "src.a.fnA"})
+        assert res_a["proof_tier"] == "compiler:scip"
+        assert res_a["impacted_boundaries"][0]["proof"] == "rule:sql.pg"
+
+        # Second call: 1 tree-sitter symbol (rule:typescript.def) + 1 boundary (rule:sql.pg).
+        # Tie-break picks rule:sql.pg as proof_tier, so ds:pg must NOT have a stale "proof" key.
+        res_b = handlers.dispatch("blast_radius", {"file_or_symbol": "src.b.fnB"})
+        assert res_b["proof_tier"] == "rule:sql.pg"
+        assert "proof" not in res_b["impacted_boundaries"][0]
+        assert "proof" not in handlers.get_graph_index().bounds["ds:pg"]
+    finally:
+        handlers.close()
