@@ -5635,25 +5635,33 @@ class PythonPlugin(LanguagePlugin):
             class_node: Node, class_fq: str, scopes: tuple[str, ...]
         ) -> dict[str, str | None]:
             attrs: dict[str, str | None] = {}
+            init_assigned: set[str] = set()
+            poisoned: set[str] = set()
             body = class_node.child_by_field_name("body")
             if body is None:
                 return attrs
 
-            def _record_self_attr(
+            def _record_init_attr(
                 attr_name: str,
                 attr_cls: str | None,
                 *,
                 is_none_literal: bool = False,
             ) -> None:
-                if is_none_literal and attrs.get(attr_name) is not None:
+                if attr_name in poisoned:
                     return
-                if attr_name in attrs:
-                    if attrs[attr_name] is None:
-                        return
-                    if attr_cls is None or attrs[attr_name] != attr_cls:
-                        attrs[attr_name] = None
-                else:
-                    attrs[attr_name] = attr_cls
+                if is_none_literal:
+                    attrs.setdefault(attr_name, None)
+                    return
+                if attr_cls is None:
+                    poisoned.add(attr_name)
+                    attrs[attr_name] = None
+                    return
+                if attr_name in init_assigned and attrs.get(attr_name) != attr_cls:
+                    poisoned.add(attr_name)
+                    attrs[attr_name] = None
+                    return
+                init_assigned.add(attr_name)
+                attrs[attr_name] = attr_cls
 
             def _non_assign_targets(wn: Node) -> tuple[list[str], int] | None:
                 if wn.type == "for_statement":
@@ -5693,7 +5701,7 @@ class PythonPlugin(LanguagePlugin):
                     if len(targets) == 1 and "." not in targets[0]:
                         cls_fq = resolve_type_class(inner.child_by_field_name("type"), scopes)
                         if cls_fq is not None:
-                            _record_self_attr(targets[0], cls_fq)
+                            attrs[targets[0]] = cls_fq
                 elif inner.type == "function_definition":
                     fn_name_n = inner.child_by_field_name("name")
                     fn_body = inner.child_by_field_name("body")
@@ -5715,7 +5723,9 @@ class PythonPlugin(LanguagePlugin):
                         for tgt in targets:
                             clean = tgt.lstrip("*")
                             if clean.startswith("self.") and clean.count(".") == 1:
-                                attrs[clean[5:]] = None
+                                attr_name = clean[5:]
+                                poisoned.add(attr_name)
+                                attrs[attr_name] = None
                             elif "." not in clean:
                                 scope.bind(clean, None, eff_byte)
 
@@ -5748,7 +5758,7 @@ class PythonPlugin(LanguagePlugin):
                                 if tgt.startswith("self.") and tgt.count(".") == 1:
                                     attr_name = tgt[5:]
                                     attr_cls = None if is_factory else cls_fq
-                                    _record_self_attr(
+                                    _record_init_attr(
                                         attr_name,
                                         attr_cls,
                                         is_none_literal=(

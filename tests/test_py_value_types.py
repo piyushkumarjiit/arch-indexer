@@ -894,3 +894,102 @@ def test_class_body_augassign_and_module_rebind_scoping(tmp_path: Path) -> None:
     calls = _calls_for(res, "app/use.py")
     assert calls.count("app.types.A.run") == 1
     assert "y.run" in calls
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_cls"),
+    [
+        ("        self.dep = None\n        self.dep = A()\n", "app.types.A.run"),
+        ("        self.dep = A()\n        self.dep = None\n", "app.types.A.run"),
+        (
+            "        if flag:\n            self.dep = None\n        else:\n            self.dep = A()\n",
+            "app.types.A.run",
+        ),
+        (
+            "        if flag:\n            self.dep = A()\n        else:\n            self.dep = None\n",
+            "app.types.A.run",
+        ),
+        ("        self.dep = None\n        self.dep = A()\n        self.dep = B()\n", None),
+        (
+            "        self.dep = None\n        self.dep, _ = make_pair()\n        self.dep = A()\n",
+            None,
+        ),
+    ],
+    ids=[
+        "none_then_typed",
+        "typed_then_none",
+        "if_none_else_typed",
+        "if_typed_else_none",
+        "none_then_typed_then_different",
+        "none_then_unpack_then_typed",
+    ],
+)
+def test_init_none_literal_placeholder_symmetry(
+    tmp_path: Path, body: str, expected_cls: str | None
+) -> None:
+    """None literal in __init__ is a placeholder, while conflicts and unpacks poison."""
+    files = {
+        "app/__init__.py": "",
+        "app/types.py": _COMMON_TYPES,
+        "app/use.py": (
+            "from app.types import A, B\n"
+            "\n"
+            "def make_pair() -> tuple[B, int]:\n"
+            "    return B(), 1\n"
+            "\n"
+            "class Box:\n"
+            "    def __init__(self, flag: bool) -> None:\n"
+            f"{body}"
+            "\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "app/use.py")
+    if expected_cls is None:
+        assert "app.types.A.run" not in calls
+        assert "app.types.B.run" not in calls
+        assert "self.dep.run" in calls
+    else:
+        assert expected_cls in calls
+
+
+def test_class_annotation_replaced_by_init_subclass_or_kept_on_none(tmp_path: Path) -> None:
+    """Class annotation is replaced by __init__ subclass value and preserved on None."""
+    files = {
+        "app/__init__.py": "",
+        "app/types.py": (
+            "class Base:\n"
+            "    def run(self) -> None:\n"
+            "        pass\n"
+            "\n"
+            "class Impl(Base):\n"
+            "    def run(self) -> None:\n"
+            "        pass\n"
+        ),
+        "app/use.py": (
+            "from typing import Optional\n"
+            "from app.types import Base, Impl\n"
+            "\n"
+            "class SubOverride:\n"
+            "    dep: Base\n"
+            "    def __init__(self) -> None:\n"
+            "        self.dep = Impl()\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+            "\n"
+            "class KeepOnNone:\n"
+            "    dep: Optional[Base] = None\n"
+            "    def __init__(self) -> None:\n"
+            "        self.dep = None\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "app/use.py")
+    assert "app.types.Impl.run" in calls
+    assert "app.types.Base.run" in calls
