@@ -49,12 +49,11 @@ def _resolve_type_fq(node: Node | None, src: bytes, mod: str, imports: dict[str,
 
 
 def _param_names(decl: Node, src: bytes) -> list[str]:
-    return [
-        txt(i, src)
-        for pd in kids(decl.child_by_field_name("parameters"))
-        for i in pd.named_children
-        if i.type == "identifier"
-    ]
+    out: list[str] = []
+    for pd in kids(decl.child_by_field_name("parameters")):
+        ids = [txt(i, src) for i in pd.named_children if i.type == "identifier"]
+        out.extend(ids or [""])
+    return out
 
 
 class Fn:
@@ -83,15 +82,68 @@ def _is_explicit_err(node: Node, s: str, err_locals: set[str]) -> bool:
     )
 
 
-def _cond_flags(cond: str) -> tuple[bool, bool]:
-    eq_nil = "==nil" in cond
+def _ident_names(node: Node | None, src: bytes) -> set[str]:
+    out: set[str] = set()
+    stack = [node]
+    while stack:
+        n = stack.pop()
+        if n is None:
+            continue
+        if n.type == "identifier":
+            out.add(txt(n, src))
+        stack.extend(n.named_children)
+    return out
+
+
+def _has_errors_is_as(node: Node | None, src: bytes) -> bool:
+    stack = [node]
+    while stack:
+        n = stack.pop()
+        if n is None:
+            continue
+        if n.type == "call_expression" and txt(n.child_by_field_name("function"), src) in (
+            "errors.Is",
+            "errors.As",
+        ):
+            return True
+        stack.extend(n.named_children)
+    return False
+
+
+def _cond_flags(cond_node: Node | None, src: bytes, err_locals: set[str]) -> tuple[bool, bool]:
+    cond = txt(cond_node, src)
+    has_is_as = _has_errors_is_as(cond_node, src)
+    eq_nil = ("==nil" in cond or "nil==" in cond) and "!=nil" not in cond and not has_is_as
+    reads_err = bool(_ident_names(cond_node, src) & err_locals)
     bad = (
         "!=nil" in cond
         or cond.startswith("!")
         or '==""' in cond
         or ("len(" in cond and ")==0" in cond)
+        or has_is_as
+        or (reads_err and not eq_nil)
     )
     return eq_nil, bad
+
+
+def _cf_assign(n: Node, src: bytes, cred_vars: set[str], err_locals: set[str]) -> None:
+    if n.type not in ("short_var_declaration", "assignment_statement"):
+        return
+    left = kids(n.child_by_field_name("left"))
+    right = kids(n.child_by_field_name("right"))
+    rhs_has_cred = any(bool(_ident_names(r, src) & cred_vars) for r in right)
+    if len(right) == 1 and right[0].type == "call_expression" and left:
+        last_nm = txt(left[-1], src)
+        if len(left) >= 2 or last_nm in err_locals:
+            cred_vars.discard(last_nm)
+            targets = left[:-1]
+        else:
+            targets = left
+    else:
+        targets = left
+    for lx in targets:
+        if lx.type == "identifier" and (nm := txt(lx, src)) != "_":
+            cred_vars.add(nm) if rhs_has_cred else cred_vars.discard(nm)
 
 
 class World:
@@ -115,10 +167,10 @@ class World:
         )
         return self.by_fq.get(fq, [])
 
-    def can_fail(self, f: Fn) -> bool:
+    def can_fail(self, f: Fn, cred_params: set[str]) -> bool:
         res = f.decl.child_by_field_name("result")
         last = kids(res)[-1] if res is not None and res.type == "parameter_list" else res
-        if last is None or not txt(last, f.src).endswith("error"):
+        if last is None or not txt(last, f.src).endswith("error") or not cred_params:
             return False
         body = f.decl.child_by_field_name("body")
         named_ret = (
@@ -131,6 +183,9 @@ class World:
             )
         )
         err_locals: set[str] = set()
+        single_call_vars: set[str] = set()
+        returned_last: set[str] = set()
+        nil_checked: set[str] = set()
         stack = [body]
         while stack:
             n = stack.pop()
@@ -144,39 +199,80 @@ class World:
                 return False
             if n.type == "func_literal" and named_ret:
                 return False
-            if n.type in ("short_var_declaration", "assignment_statement"):
+            if n.type == "return_statement":
+                vals = [v for x in n.named_children for v in kids(x)]
+                if vals and vals[-1].type == "identifier":
+                    returned_last.add(txt(vals[-1], f.src))
+            elif n.type == "if_statement":
+                cn = n.child_by_field_name("condition")
+                cs = txt(cn, f.src)
+                if "==nil" in cs or "nil==" in cs or "!=nil" in cs or _has_errors_is_as(cn, f.src):
+                    nil_checked |= _ident_names(cn, f.src)
+            elif n.type in ("short_var_declaration", "assignment_statement"):
                 left = kids(n.child_by_field_name("left"))
                 right = kids(n.child_by_field_name("right"))
                 if len(right) == 1 and right[0].type == "call_expression" and left:
                     if (nm := txt(left[-1], f.src)) != "_":
-                        err_locals.add(nm)
+                        if len(left) >= 2:
+                            if txt(right[0].child_by_field_name("function"), f.src) != "strings.CutPrefix":
+                                err_locals.add(nm)
+                        else:
+                            single_call_vars.add(nm)
                 elif any(txt(r, f.src) == "nil" for r in right):
                     for lx in left:
-                        err_locals.discard(txt(lx, f.src))
+                        nm = txt(lx, f.src)
+                        err_locals.discard(nm)
+                        single_call_vars.discard(nm)
             stack.extend(n.named_children)
-        ok, fails = self._cf_block(body, f, False, err_locals)
+        err_locals |= single_call_vars & (returned_last | nil_checked)
+        ok, fails = self._cf_block(body, f, False, False, False, err_locals, set(cred_params))
         return ok and fails
 
-    def _cf_if(self, s: Node, f: Fn, failed: bool, err_locals: set[str]) -> tuple[bool, bool, bool]:
-        eq_nil, bad = _cond_flags(txt(s.child_by_field_name("condition"), f.src))
+    def _cf_if(
+        self,
+        s: Node,
+        f: Fn,
+        failed: bool,
+        cond_ok: bool,
+        fall_ok: bool,
+        err_locals: set[str],
+        cred_vars: set[str],
+    ) -> tuple[bool, bool, bool, bool]:
+        cv = set(cred_vars)
+        if (init := s.child_by_field_name("initializer")) is not None:
+            _cf_assign(init, f.src, cv, err_locals)
+        cond_node = s.child_by_field_name("condition")
+        eq_nil, bad = _cond_flags(cond_node, f.src, err_locals)
+        has_cred = bool(_ident_names(cond_node, f.src) & cv)
         cons, alt = s.child_by_field_name("consequence"), s.child_by_field_name("alternative")
-        ok1, f1 = self._cf_block(cons, f, failed or bad, err_locals)
+        ok1, f1 = self._cf_block(cons, f, failed or bad, cond_ok or has_cred, False, err_locals, set(cv))
         if not ok1:
-            return False, False, False
+            return False, False, False, False
         f2 = False
         if alt is not None:
             if alt.type == "if_statement":
-                ok2, f2, _ = self._cf_if(alt, f, failed or eq_nil, err_locals)
+                ok2, f2, _, _ = self._cf_if(
+                    alt, f, failed or eq_nil, cond_ok or has_cred, False, err_locals, set(cv)
+                )
             else:
-                ok2, f2 = self._cf_block(alt, f, failed or eq_nil, err_locals)
+                ok2, f2 = self._cf_block(
+                    alt, f, failed or eq_nil, cond_ok or has_cred, False, err_locals, set(cv)
+                )
             if not ok2:
-                return False, False, False
+                return False, False, False, False
         cst = _steps(cons)
         ends_ret = bool(cst) and cst[-1].type == "return_statement"
-        return True, f1 or f2, eq_nil or (bad and not ends_ret)
+        return True, f1 or f2, eq_nil or (bad and not ends_ret), has_cred and ends_ret
 
     def _cf_block(
-        self, block: Node | None, f: Fn, failed: bool, err_locals: set[str]
+        self,
+        block: Node | None,
+        f: Fn,
+        failed: bool,
+        cond_ok: bool,
+        fall_ok: bool,
+        err_locals: set[str],
+        cred_vars: set[str],
     ) -> tuple[bool, bool]:
         fails = False
         for s in _steps(block):
@@ -190,17 +286,24 @@ class World:
                     if failed:
                         return False, False
                 elif _is_explicit_err(lv, ls, err_locals):
-                    fails = True
+                    if cond_ok or (fall_ok and not (lv.type == "identifier" and ls in err_locals)):
+                        fails = True
             elif s.type == "if_statement":
-                ok, f1, fall_bad = self._cf_if(s, f, failed, err_locals)
+                ok, f1, fall_bad, fall_cred = self._cf_if(
+                    s, f, failed, cond_ok, fall_ok, err_locals, cred_vars
+                )
                 if not ok:
                     return False, False
                 fails = fails or f1
                 if fall_bad:
                     failed = True
+                if fall_cred:
+                    fall_ok = True
+            else:
+                _cf_assign(s, f.src, cred_vars, err_locals)
         return True, fails
 
-    def verifies(self, call: Node, f: Fn, env: Env) -> bool:
+    def verifies(self, call: Node, f: Fn, env: Env, cred_args: list[bool]) -> bool:
         fn = txt(call.child_by_field_name("function"), f.src)
         head, dot, last = fn.rpartition(".")
         if not dot:
@@ -215,7 +318,13 @@ class World:
             decls = self.by_fq.get(f"{f.imports[head]}.{last}", [])
         else:
             return False
-        return len(decls) == 1 and self.can_fail(decls[0])
+        if len(decls) != 1:
+            return False
+        ps = _param_names(decls[0].decl, decls[0].src)
+        if len(ps) != len(cred_args):
+            return False
+        cred_params = {p for p, cr in zip(ps, cred_args, strict=True) if cr and p and p != "_"}
+        return self.can_fail(decls[0], cred_params)
 
     def _check_callee(
         self, fn_txt: str, f: Fn, args: list[Node], c: str, seen: set[tuple[str, str]], depth: int
@@ -364,8 +473,8 @@ class World:
             and len(vals) >= 2
         ):
             return [(Z, cr), (Z, cr)] if vals[0][0] == Z and vals[1][0] == E else [(U, cr), (U, cr)]
-        if cr and self.name == "bad" and self.verifies(n, f, env):
-            return [(Z, True)] * (want - 1) + [(E, True)]
+        if cr and self.name == "bad" and self.verifies(n, f, env, [v[1] for v in vals]):
+            return [(U, True)] * (want - 1) + [(E, True)]
         return (U, cr) if want == 1 else [(U, cr)] * want
 
     def enter(
@@ -377,8 +486,9 @@ class World:
         if not any(txt(a, f.src) == c for a in args):
             return None
         ds = self._resolve_fn(txt(call.child_by_field_name("function"), f.src), f, env)
+        cred_args = [self.ev(a, env, f, c)[1] for a in args]
         if len(ds) != 1 or (
-            any(self.ev(a, env, f, c)[1] for a in args) and self.verifies(call, f, env)
+            any(cred_args) and self.verifies(call, f, env, cred_args)
         ):
             return None
         return ds[0], args

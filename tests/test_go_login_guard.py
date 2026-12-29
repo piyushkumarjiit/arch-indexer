@@ -578,6 +578,51 @@ _ATTACK_PR1_CASES: dict[str, tuple[str, str]] = {
         ),
         "",
     ),
+    "27_gorm_not_found_nil_nil": (
+        'var ErrNotFound = errors.New("not found")\n'
+        "func Find(t string) (*int, error) {\n"
+        "  u, err := load(t)\n"
+        "  if errors.Is(err, ErrNotFound) { return nil, nil }\n"
+        "  if err != nil { return nil, err }\n"
+        "  return u, nil\n"
+        "}\n"
+        + _g(
+            't := c.GetHeader("Authorization")\nif t == "" {\n'
+            + _NO
+            + "}\nu, err := Find(t)\nif err != nil {\n"
+            + _NO
+            + '}\nc.Set("u", u)\nc.Next()'
+        ),
+        "",
+    ),
+    "28_ignored_err_checks_value": (
+        "func Check(t string) (int, error) {\n"
+        '  if t == "x" { return -1, errors.New("bad") }\n'
+        "  return 1, nil\n"
+        "}\n"
+        + _g(
+            't := c.GetHeader("Authorization")\nif t == "" {\n'
+            + _NO
+            + "}\nu, _ := Check(t)\nif u == 0 {\n"
+            + _NO
+            + "}\nc.Next()"
+        ),
+        "",
+    ),
+    "29_callee_only_forwards_call_err": (
+        "func Record(t string) error {\n"
+        "  _, err := store(t)\n"
+        "  return err\n"
+        "}\n"
+        + _g(
+            't := c.GetHeader("Authorization")\nif t == "" {\n'
+            + _NO
+            + "}\nerr := Record(t)\nif err != nil {\n"
+            + _NO
+            + "}\nc.Next()"
+        ),
+        "",
+    ),
 }
 
 
