@@ -75,13 +75,54 @@ from arch_indexer.plugins.base import (
 )
 from arch_indexer.plugins.py_value_types import (
     PyValueTypes,
+    _bound_targets,
     _collect_import_bindings,
+    _scope_bindings,
     py_api_signature_hash,
 )
 
 
 def _get_node_text(node: Node, source_bytes: bytes) -> str:
     return source_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
+
+
+_BUILTIN_BARE_DECORATORS = frozenset({"property", "staticmethod", "classmethod"})
+
+
+def _dotted_decorator_name(node: Node, source_bytes: bytes) -> str | None:
+    """Return dotted name for a bare ``identifier`` or ``attribute`` decorator, else None."""
+    cur: Node | None = node
+    while cur is not None and cur.type == "attribute":
+        cur = cur.child_by_field_name("object")
+    if cur is None or cur.type != "identifier":
+        return None
+    return re.sub(r"\s+", "", _get_node_text(node, source_bytes))
+
+
+def _collect_module_scope_bindings(
+    root: Node, source_bytes: bytes
+) -> tuple[dict[str, int], set[str]]:
+    """Count module-level defs/classes/assignments and collect assigned names."""
+    def_counts: dict[str, int] = {}
+    assigned_names: set[str] = set()
+    stack: list[Node] = [root]
+    while stack:
+        cur = stack.pop()
+        if cur.type in ("function_definition", "class_definition"):
+            name_node = cur.child_by_field_name("name")
+            if name_node is not None:
+                nm = _get_node_text(name_node, source_bytes).strip()
+                if nm:
+                    def_counts[nm] = def_counts.get(nm, 0) + 1
+            continue
+        for target in _bound_targets(cur):
+            if target.type == "identifier":
+                nm = _get_node_text(target, source_bytes).strip()
+                if nm:
+                    assigned_names.add(nm)
+                    def_counts[nm] = def_counts.get(nm, 0) + 1
+        stack.extend(cur.children)
+    return def_counts, assigned_names
 
 
 @dataclass(slots=True, weakref_slot=True)
@@ -5321,6 +5362,7 @@ class PythonPlugin(LanguagePlugin):
         columns = LineColumns(source_bytes)
         imported_pkgs = collect_imported_packages(root, "python", source_bytes)
         mod_import_conflicts = _collect_import_bindings(root)
+        mod_def_counts, mod_assigned_names = _collect_module_scope_bindings(root, source_bytes)
         file_imports: dict[str, str] = {}  # local_alias -> target_fqname
         file_import_conflicts: set[str] = set()
         bound_names: set[str] = set()
@@ -5346,6 +5388,7 @@ class PythonPlugin(LanguagePlugin):
 
         unit_classes = local_classes or set()
         class_attr_types: dict[str, dict[str, str | None]] = {}
+        class_body_bindings: dict[str, set[str]] = {}
 
         def is_argument_parser(fn_text: str) -> bool:
             if "." not in fn_text:
@@ -6158,6 +6201,82 @@ class PythonPlugin(LanguagePlugin):
                                             }
                                         )
 
+            elif node.type == "decorator":
+                dec_expr = next((c for c in node.named_children if c.type != "comment"), None)
+                if dec_expr is not None and dec_expr.type != "call":
+                    fn_text = _dotted_decorator_name(dec_expr, source_bytes)
+                    if (
+                        fn_text
+                        and fn_text not in _BUILTIN_BARE_DECORATORS
+                        and not fn_text.endswith(".setter")
+                    ):
+                        head = fn_text.split(".", 1)[0]
+                        uncertain = (
+                            head in mod_import_conflicts
+                            or head in file_import_conflicts
+                            or fn_text in file_import_conflicts
+                            or head in mod_assigned_names
+                            or mod_def_counts.get(head, 0) > 1
+                            or (head in bound_names and mod_def_counts.get(head, 0) > 0)
+                        )
+                        if (
+                            not uncertain
+                            and enclosing_func_fq is None
+                            and enclosing_class_fq is not None
+                            and head in class_body_bindings.get(enclosing_class_fq, ())
+                        ):
+                            uncertain = True
+                        if (
+                            not uncertain
+                            and var_scope is not None
+                            and var_scope is not module_var_scope
+                        ):
+                            if (
+                                var_scope is not None
+                                and var_scope.lookup(head, dec_expr.start_byte)[0]
+                            ):
+                                uncertain = True
+                            elif value_types is not None:
+                                scope_info = value_types._scope_info(
+                                    rel_path, root, dec_expr.start_byte
+                                )
+                                if (
+                                    head in scope_info["params"]
+                                    or scope_info["assigned_counts"].get(head, 0) > 0
+                                ):
+                                    uncertain = True
+                        if not uncertain:
+                            target_fqname = resolve_call_target(
+                                fn_text,
+                                lookup_scopes,
+                                enclosing_class_fq,
+                                var_scope,
+                                dec_expr.start_byte,
+                            )
+                            if target_fqname not in known_fqnames:
+                                res = resolver.resolve_dotted(target_fqname)
+                                if res is not None and res[0] == "internal":
+                                    cand = f"{res[1]}.{res[2]}" if res[2] else res[1]
+                                    if cand not in known_fqnames and res[2]:
+                                        hop = resolver.resolve(res[1], res[2])
+                                        if hop is not None and hop[0] == "internal":
+                                            cand = f"{hop[1]}.{hop[2]}" if hop[2] else hop[1]
+                                    if cand in known_fqnames:
+                                        target_fqname = cand
+                            if target_fqname in known_fqnames:
+                                references.append(
+                                    {
+                                        "symbol_fqname": target_fqname,
+                                        "file_path": rel_path,
+                                        "line": dec_expr.start_point[0] + 1,
+                                        "col": dec_expr.start_point[1],
+                                        "ref_kind": "call",
+                                        "ref_role": _python_ref_role(
+                                            dec_expr, source_bytes, imported_pkgs, tree_index
+                                        ),
+                                    }
+                                )
+
             # 3. Entrypoint detection
             # 3a. Decorated functions (FastAPI, Flask, click, typer). A decorator is an
             # entrypoint only when its receiver resolves to an object created by a known
@@ -6525,7 +6644,10 @@ class PythonPlugin(LanguagePlugin):
             elif node.type in ("function_definition", "class_definition"):
                 name_node = node.child_by_field_name("name")
                 if name_node is not None:
-                    child_scope = f"{scope}.{_get_node_text(name_node, source_bytes)}"
+                    def_name = _get_node_text(name_node, source_bytes)
+                    if var_scope is not None and enclosing_func_fq is not None:
+                        var_scope.bind(def_name, None, node.start_byte)
+                    child_scope = f"{scope}.{def_name}"
                     if node.type == "function_definition":
                         child_lexical_scopes = (child_scope, *lexical_scopes)
                         child_func_fq = child_scope
@@ -6578,6 +6700,10 @@ class PythonPlugin(LanguagePlugin):
                                     "auth_symbols_json": "[]",
                                 }
                             )
+                        cls_body = node.child_by_field_name("body")
+                        class_body_bindings[child_class_fq] = (
+                            set(_scope_bindings(cls_body)) if cls_body is not None else set()
+                        )
                         class_attr_types[child_class_fq] = collect_class_attrs(
                             node, child_class_fq, (child_class_fq, *lexical_scopes)
                         )
