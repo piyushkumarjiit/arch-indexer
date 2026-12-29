@@ -668,6 +668,24 @@ def test_agreeing_parents_still_give_the_type(tmp_path: Path) -> None:
     assert "m.A.run" in _calls_for(res, "app.py")
 
 
+def test_external_ancestor_before_sibling_base_keeps_attr_unresolved(tmp_path: Path) -> None:
+    """An external base on an earlier parent may bind the attr, so later bases cannot win."""
+    files = {
+        "m.py": "class Dep:\n    def run(self): pass\n",
+        "app.py": (
+            "from ext import LibMixin\n"
+            "from m import Dep\n"
+            "class A(LibMixin): pass\n"
+            "class B:\n    dep: Dep\n"
+            "class Sub(A, B): pass\n"
+            "def f(s: Sub):\n    s.dep.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    assert "m.Dep.run" not in _calls_for(res, "app.py")
+
+
 @pytest.mark.parametrize(
     ("before", "after"),
     [

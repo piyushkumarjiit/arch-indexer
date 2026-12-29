@@ -512,7 +512,7 @@ class PyValueTypes:
         return found
 
     def _may_have_attr(self, cls_fq: str, attr: str, depth: int) -> bool:
-        """Return True if a class or one of its parents in the repository binds ``attr``."""
+        """Return True if a class or any of its parents may bind ``attr``."""
         _, cls_node = self._class_node(cls_fq)
         body = cls_node.child_by_field_name("body") if cls_node is not None else None
         if body is None or depth > 8:
@@ -522,7 +522,7 @@ class PyValueTypes:
             or bool(_collect_self_attr_sets(body, attr))
             or _bound_below_class_level(body, attr)
             or any(
-                self.resolver.is_class(b) and self._may_have_attr(b, attr, depth + 1)
+                not self.resolver.is_class(b) or self._may_have_attr(b, attr, depth + 1)
                 for b in self.resolver.class_bases(cls_fq)
             )
         )
