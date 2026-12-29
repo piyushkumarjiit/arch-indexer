@@ -4350,6 +4350,10 @@ class GoPlugin(LanguagePlugin):
                                 )
                                 if router_auth is not None:
                                     router_auth.pop(pname, None)
+                            else:
+                                routers.pop(pname, None)
+                                if router_auth is not None:
+                                    router_auth.pop(pname, None)
                             if is_pb_serve_event:
                                 routers[f"{pname}.Router"] = (
                                     "pocketbase",
@@ -4572,6 +4576,7 @@ class GoPlugin(LanguagePlugin):
                                         (rel_path, enclosing_fq or "", lnode.start_byte),
                                     )
                                     router_auth.pop(lname, None)
+                                    bound_router = True
                         elif unwrapped is not None and unwrapped.type == "composite_literal":
                             tnode = unwrapped.child_by_field_name("type")
                             ttext = _unwrap_type_name(tnode, source_bytes)
@@ -4589,24 +4594,35 @@ class GoPlugin(LanguagePlugin):
                                         (rel_path, enclosing_fq or "", lnode.start_byte),
                                     )
                                     router_auth.pop(lname, None)
+                                    bound_router = True
+                        if not bound_router:
+                            routers.pop(lname, None)
+                            router_auth.pop(lname, None)
 
             elif node.type == "var_spec":
                 tnode = node.child_by_field_name("type")
                 ttext = _unwrap_type_name(tnode, source_bytes)
-                if ttext:
-                    resolved = self._resolve_type_fqname(ttext, module_name, file_imports)
-                    r_fw = router_info_from_type(ttext) or embedded_gin_fw(resolved)
-                    for sub in node.named_children:
-                        if sub.type == "identifier":
-                            vname = _get_node_text(sub, source_bytes).strip()
-                            if vname and vname != "_":
+                resolved = (
+                    self._resolve_type_fqname(ttext, module_name, file_imports) if ttext else ""
+                )
+                r_fw = (
+                    (router_info_from_type(ttext) or embedded_gin_fw(resolved)) if ttext else None
+                )
+                for sub in node.named_children:
+                    if sub.type == "identifier":
+                        vname = _get_node_text(sub, source_bytes).strip()
+                        if vname and vname != "_":
+                            if resolved:
                                 local_types[vname] = resolved
-                                if r_fw is not None:
-                                    routers[vname] = (
-                                        r_fw,
-                                        (rel_path, enclosing_fq or "", sub.start_byte),
-                                    )
-                                    router_auth.pop(vname, None)
+                            if r_fw is not None:
+                                routers[vname] = (
+                                    r_fw,
+                                    (rel_path, enclosing_fq or "", sub.start_byte),
+                                )
+                                router_auth.pop(vname, None)
+                            else:
+                                routers.pop(vname, None)
+                                router_auth.pop(vname, None)
 
             elif node.type == "composite_literal" and has_cobra:
                 tnode = node.child_by_field_name("type")

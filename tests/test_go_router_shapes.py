@@ -306,6 +306,30 @@ _ATTACK_WIRING_CASES: list[tuple[str, dict[str, str], list[str]]] = [
         ),
         ["/x"],
     ),
+    (
+        "p4_07_embed_shadow_override_short_var",
+        _gin_main(
+            '_ = r\ns := gin.New()\ns.Use(Guard())\n{\n\ts := NewServer()\n\ts.GET("/x", h)\n}\n_ = s',
+            _EMBED_SERVER + "func (s *Server) Use(m ...gin.HandlerFunc) {}\n",
+        ),
+        ["/x"],
+    ),
+    (
+        "p4_08_embed_shadow_override_var_spec",
+        _gin_main(
+            '_ = r\ns := gin.New()\ns.Use(Guard())\n{\n\tvar s *Server\n\ts = NewServer()\n\ts.GET("/x", h)\n}\n_ = s',
+            _EMBED_SERVER + "func (s *Server) Use(m ...gin.HandlerFunc) {}\n",
+        ),
+        ["/x"],
+    ),
+    (
+        "p4_09_embed_shadow_override_param",
+        _gin_main(
+            '_ = r\ns := gin.New()\ns.Use(Guard())\nfn := func(s *Server) {\n\ts.GET("/x", h)\n}\n_ = fn\n_ = s',
+            _EMBED_SERVER + "func (s *Server) Use(m ...gin.HandlerFunc) {}\n",
+        ),
+        ["/x"],
+    ),
 ]
 
 
@@ -405,6 +429,15 @@ def test_open_wiring_never_protected(
                 _EMBED_SERVER,
             ),
             ["/x"],
+            [],
+        ),
+        (
+            "pos_p2_group_and_unrelated_short_var_keep_guard",
+            _gin_main(
+                'r.Use(Guard())\nv1 := r.Group("/v1")\nv1.GET("/a", h)\nerr := run()\n_ = err\nr.GET("/b", h)',
+                "func run() error { return nil }\n",
+            ),
+            ["/v1/a", "/b"],
             [],
         ),
         (
