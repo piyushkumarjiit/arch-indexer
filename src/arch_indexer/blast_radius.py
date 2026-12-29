@@ -150,7 +150,7 @@ def _bfs_single_direction(
     return depths, edges_out
 
 
-def _bfs_call_edges_with_truncated(
+def _bfs_call_edges(
     conn: sqlite3.Connection,
     seeds: Sequence[str],
     direction: str,
@@ -159,10 +159,10 @@ def _bfs_call_edges_with_truncated(
     limit: int,
     *,
     include_external: bool = True,
-) -> tuple[dict[str, int], list[dict[str, Any]], bool]:
+) -> tuple[dict[str, int], list[dict[str, Any]]]:
     base_depths = {seed: 0 for seed in sorted(set(seeds))}
     if not base_depths or not _has_table(conn, "call_edges"):
-        return base_depths, [], False
+        return base_depths, []
     dirs = ("forward", "backward") if direction == "both" else (direction,)
     depths: dict[str, int] = {}
     edges_out: list[dict[str, Any]] = []
@@ -193,29 +193,7 @@ def _bfs_call_edges_with_truncated(
             e["line"],
         )
     )
-    return depths, edges_out[:limit], len(edges_out) > limit
-
-
-def _bfs_call_edges(
-    conn: sqlite3.Connection,
-    seeds: Sequence[str],
-    direction: str,
-    max_depth: int,
-    include_tests: bool,
-    limit: int,
-    *,
-    include_external: bool = True,
-) -> tuple[dict[str, int], list[dict[str, Any]]]:
-    depths, edges, _ = _bfs_call_edges_with_truncated(
-        conn,
-        seeds,
-        direction,
-        max_depth,
-        include_tests,
-        limit,
-        include_external=include_external,
-    )
-    return depths, edges
+    return depths, edges_out[:limit]
 
 
 @dataclass(slots=True)
@@ -380,9 +358,8 @@ def _run_blast_radius_query(
     list[str],
     list[dict[str, Any]],
     list[dict[str, Any]],
-    bool,
 ]:
-    depths, edges, edges_truncated = _bfs_call_edges_with_truncated(
+    depths, edges = _bfs_call_edges(
         conn, seeds, "backward", max_depth, include_tests, max_nodes
     )
     fqs = sorted(depths)
@@ -435,7 +412,7 @@ def _run_blast_radius_query(
         }
         for fq in sorted(depths, key=lambda n: (depths[n], n))
     ]
-    return depths, impacted_symbols, eps, mods, bounds, edges, edges_truncated
+    return depths, impacted_symbols, eps, mods, bounds, edges
 
 
 def compute_blast_radius(
@@ -462,7 +439,7 @@ def compute_blast_radius(
         else (seed_file_set if not capped_seeds else set())
     )
 
-    depths, impacted_symbols, eps, mods, bounds, _, _ = _run_blast_radius_query(
+    depths, impacted_symbols, eps, mods, bounds, _ = _run_blast_radius_query(
         conn,
         graph,
         capped_seeds,
@@ -522,7 +499,7 @@ def compute_single_target_blast_radius(
         seeds = list(res.fqnames)
         seed_files = {d["file_path"] for d in res.definitions if d.get("file_path")}
 
-    _, impacted_symbols, eps, mods, bounds, edges, _ = _run_blast_radius_query(
+    _, impacted_symbols, eps, mods, bounds, edges = _run_blast_radius_query(
         conn,
         graph,
         seeds,
