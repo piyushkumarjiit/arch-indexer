@@ -53,6 +53,7 @@ from arch_indexer.core.django_orm import OrmBinding, resolve_django_orm_rhs
 from arch_indexer.core.django_views import class_logins
 from arch_indexer.core.drf_permissions import DrfReader
 from arch_indexer.core.drf_views import PATCHES, Cls, Given
+from arch_indexer.core.fastapi_login import FastApiLogins
 from arch_indexer.core.flask_hooks import HookReader
 from arch_indexer.core.outer_decorators import OuterReader
 from arch_indexer.core.receiver_types import python_target_names, unwrap_python_type
@@ -263,22 +264,19 @@ _FLASK_RESTX_RESOURCE_TARGETS = frozenset(
     }
 )
 
-# FastAPI security scheme classes; ``Depends(x)`` is auth only when ``x`` resolves to one.
-FASTAPI_SECURITY_SCHEMES = frozenset(
+DEPENDENCY_MARKERS = frozenset({"Depends", "Security"})
+# Code that may leave out the dependency inside it.
+_MAYBE = frozenset(
     {
-        "SecurityBase",
-        "OAuth2PasswordBearer",
-        "OAuth2AuthorizationCodeBearer",
-        "HTTPBearer",
-        "HTTPBasic",
-        "HTTPDigest",
-        "APIKeyHeader",
-        "APIKeyQuery",
-        "APIKeyCookie",
-        "OpenIdConnect",
+        "conditional_expression",
+        "boolean_operator",
+        "lambda",
+        "list_comprehension",
+        "generator_expression",
+        "set_comprehension",
+        "dictionary_comprehension",
     }
 )
-DEPENDENCY_MARKERS = frozenset({"Depends", "Security"})
 MAX_RESOLVE_DEPTH = 8
 
 
@@ -1274,22 +1272,24 @@ def _dependency_calls(node: Node | None, source_bytes: bytes) -> list[tuple[str,
     """Find FastAPI ``Depends(x)``/``Security(x)`` calls under a node.
 
     Returns ``(marker, dependency_text, call_node)``; ``dependency_text`` is empty for
-    ``Depends()`` with no explicit dependency.
+    ``Depends()`` with no explicit dependency. ``marker`` is ``?`` when it may not apply.
     """
     found: list[tuple[str, str, Node]] = []
     if node is None:
         return found
-    stack = [node]
+    stack = [(node, False)]
     while stack:
-        current = stack.pop()
+        current, maybe = stack.pop()
+        maybe = maybe or current.type in _MAYBE
         if current.type == "call":
             fn = current.child_by_field_name("function")
             marker = _get_node_text(fn, source_bytes).rsplit(".", 1)[-1] if fn else ""
             if marker in DEPENDENCY_MARKERS:
+                marker = "?" if maybe else marker
                 arg = _first_argument(current, source_bytes, "dependency")
                 text = _get_node_text(arg, source_bytes).strip() if arg is not None else ""
                 found.append((marker, text, current))
-        stack.extend(reversed(current.children))
+        stack.extend((c, maybe) for c in reversed(current.children))
     found.sort(key=lambda item: item[2].start_byte)
     return found
 
@@ -2434,7 +2434,6 @@ class _Resolver:
         self.root_cache = root_cache
         self.paths = {r["module"]: r["path"] for r in file_records if r.get("module")}
         self.cache: dict[str, _ModuleFacts | None] = {}
-        self.auth_cache: dict[tuple[str, str], bool] = {}
         self.mounts: dict[_Target, list[_MountRecord]] = {}
         self._base_cache: dict[str, list[str]] = {}
         self._return_type_cache: dict[str, tuple[bool, str] | None] = {}
@@ -3345,29 +3344,6 @@ class _Resolver:
             for prefixes, deps in self.get_effective_prefixes_and_deps(target)
         ]
 
-    def is_security_scheme_class(
-        self, target: _Target | None, seen: frozenset[tuple[str, str]] = frozenset()
-    ) -> bool:
-        if target is None:
-            return False
-        if target[0] == "external":
-            parts = target[1].split(".")
-            return parts[0] == "fastapi" and parts[-1] in FASTAPI_SECURITY_SCHEMES
-        if target[0] != "internal":
-            return False
-        key = (target[1], target[2])
-        if key in seen:
-            return False
-        facts = self.facts(target[1])
-        if facts is None:
-            return False
-        bases = facts.classes.get(target[2], [])
-        for base in bases:
-            base_target = self.resolve(target[1], base)
-            if self.is_security_scheme_class(base_target, seen | {key}):
-                return True
-        return False
-
     def is_django_command_class(
         self,
         module: str,
@@ -3417,24 +3393,6 @@ class _Resolver:
             ):
                 return True
         return False
-
-    def is_security_scheme(self, module: str, text: str) -> bool:
-        """Whether ``text`` is a FastAPI security scheme instance: an inline
-        ``OAuth2PasswordBearer(...)`` / subclass call or a variable assigned from one."""
-        if "(" in text:
-            callee_text = text.split("(", 1)[0].strip()
-            target = self.resolve(module, callee_text)
-            return self.is_security_scheme_class(target)
-        target = self.resolve(module, text)
-        if target is None:
-            return False
-        if target[0] == "internal":
-            facts = self.facts(target[1])
-            callee = facts.variables.get(target[2]) if facts is not None else None
-            if bool(callee):
-                callee_name = callee.split("(", 1)[0].strip() if "(" in callee else callee
-                return self.is_security_scheme_class(self.resolve(target[1], callee_name))
-        return self.is_security_scheme_class(target)
 
     def resolve_dependency_fqname(self, module: str, text: str) -> str:
         """Resolve a dependency expression (stripping call arguments) to an fqname."""
@@ -3531,37 +3489,24 @@ class _Resolver:
             found.extend(self.alias_dependencies(module, name))
         return found
 
-    def is_auth_dependency(
-        self,
-        module: str,
-        text: str,
-        path: frozenset[tuple[str, str]] = frozenset(),
-    ) -> bool:
-        """``Depends(x)`` is auth when ``x`` is a security scheme, or a function whose
-        ``Depends``/``Security`` chain reaches one. Names are never used as evidence."""
-        if self.is_security_scheme(module, text):
-            return True
-        target = self.resolve(module, text)
-        if target is None or target[0] != "internal":
-            return False
-        key = (target[1], target[2])
-        cached = self.auth_cache.get(key)
-        if cached is not None:
-            return cached
-        # ``path`` holds the functions on the current chain only, so a cycle stops.
-        if key in path:
-            return False
-        facts = self.facts(target[1])
-        function = facts.functions.get(target[2]) if facts is not None else None
-        if function is None:
-            return False
-        result = any(
-            marker == "Security" or self.is_auth_dependency(where, dep, path | {key})
-            for marker, dep, where in self.function_dependencies(target[1], function)
-        )
-        if result or not path:
-            self.auth_cache[key] = result
-        return result
+    def parameter_dependencies(self, module: str, param: Node) -> list[tuple[str, str, str]]:
+        """What one parameter depends on, as :meth:`function_dependencies` gives it."""
+        facts = self.facts(module)
+        source = facts.source_bytes if facts else b""
+        found = [(marker, text, module) for marker, text, _ in _dependency_calls(param, source)]
+        node = param.child_by_field_name("type")
+        name = re.sub(r"\s+", "", _get_node_text(node, source)) if node is not None else ""
+        return found + self.alias_dependencies(module, name)
+
+    @cached_property
+    def fastapi(self) -> FastApiLogins:
+        """The FastAPI login dependencies of the whole project."""
+        found = {m: self.facts(m) for m, path in self.paths.items() if not is_test_path(path)}
+        return FastApiLogins(self, {m: f.source_bytes for m, f in found.items() if f})
+
+    def is_auth_dependency(self, module: str, marker: str, text: str) -> bool:
+        """Whether ``Depends(x)`` or ``Security(x)`` surely refuses a caller with no login."""
+        return self.fastapi.marker(module, marker) and self.fastapi.refuses(module, text)
 
     def classify_fastapi_dependency(
         self,
@@ -3590,7 +3535,9 @@ class _Resolver:
         function = facts.functions.get(target[2]) if facts is not None else None
         if function is None or function.reads_auth_signals:
             return AUTH_REASON_UNRESOLVED_GUARD
-        for _marker, dep, where in self.function_dependencies(target[1], function):
+        for marker, dep, where in self.function_dependencies(target[1], function):
+            if marker != "Depends":
+                return AUTH_REASON_UNRESOLVED_GUARD
             sub_reason = self.classify_fastapi_dependency(where, dep, path | {key})
             if sub_reason is not None:
                 return sub_reason
@@ -4939,9 +4886,18 @@ class PythonPlugin(LanguagePlugin):
         # ``APIRouter(dependencies=[...])`` and ``include_router(..., dependencies=[...])``).
         # Each direct dependency is persisted as a ``call`` reference; auth is resolved.
         base_auth_symbols: list[str] = []
+        # A decorator above ``@app.route`` wraps a function the route never calls.
+        if call_node is not None:
+            route_text = _get_node_text(call_node, source_bytes).strip()
+            while decorators and decorators[0].lstrip("@ ").strip() != route_text:
+                decorators = decorators[1:]
+            decorators = decorators[1:]
         params = func_node.child_by_field_name("parameters")
-        raw_deps = _dependency_calls(call_node, source_bytes) + _dependency_calls(
-            params, source_bytes
+        raw_deps = _dependency_calls(call_node, source_bytes)
+        on_route = [node for _marker, _text, node in raw_deps]
+        raw_deps += _dependency_calls(params, source_bytes)
+        sees_params = recv_kind != "fastapi" or resolver.fastapi.keeps_signature(
+            module_name, [d.lstrip("@ ") for d in decorators]
         )
         found: list[tuple[str, str, str, Node]] = [
             (marker, text, module_name, node) for marker, text, node in raw_deps if text
@@ -4969,16 +4925,13 @@ class PythonPlugin(LanguagePlugin):
                     }
                 )
             if (
-                marker == "Security" or resolver.is_auth_dependency(where, text)
-            ) and text not in base_auth_symbols:
+                text not in base_auth_symbols
+                and (sees_params or anchor in on_route)
+                and not resolver.bound_locally(where, func_node, _head(text))
+                and resolver.is_auth_dependency(where, marker, text)
+            ):
                 base_auth_symbols.append(text)
 
-        # A decorator above ``@app.route`` wraps a function the route never calls.
-        if call_node is not None:
-            route_text = _get_node_text(call_node, source_bytes).strip()
-            while decorators and decorators[0].lstrip("@ ").strip() != route_text:
-                decorators = decorators[1:]
-            decorators = decorators[1:]
         guards = [d.lstrip("@ ") for d in decorators]
         flask = recv_kind in ("flask", "flask_restx_api", "flask_restx_ns")
         sure = list(
@@ -5008,11 +4961,15 @@ class PythonPlugin(LanguagePlugin):
         seen_routes: set[tuple[str, tuple[str, ...]]] = set()
         for route_path, router_deps in route_variants:
             auth_symbols = list(base_auth_symbols)
-            for marker, text, where in router_deps:
+            deps_cancelled = recv_kind == "fastapi" and resolver.fastapi.deps_mutated(
+                module_name, receiver
+            )
+            effective_router_deps = [] if deps_cancelled else router_deps
+            for marker, text, where in effective_router_deps:
                 if (
                     text
-                    and (marker == "Security" or resolver.is_auth_dependency(where, text))
                     and text not in auth_symbols
+                    and resolver.is_auth_dependency(where, marker, text)
                 ):
                     auth_symbols.append(text)
 
@@ -5022,8 +4979,15 @@ class PythonPlugin(LanguagePlugin):
             seen_routes.add(route_key)
             auth_status: str | None = None
             auth_status_reason: str | None = None
+            # ``Security(f)`` says that ``f`` is meant as a login check, not that it is one.
+            meant = [text for m, text, _w, _a in found if m == "Security"]
+            meant += [text for m, text, _w in effective_router_deps if m == "Security" and text]
             if auth_symbols:
                 auth_status = AUTH_STATUS_PROTECTED
+            elif meant:
+                auth_symbols = list(dict.fromkeys(meant))
+                auth_status = AUTH_STATUS_NOT_DETERMINED
+                auth_status_reason = AUTH_REASON_UNRESOLVED_GUARD
             elif signed_in:
                 auth_status = AUTH_STATUS_NOT_DETERMINED
                 auth_status_reason = AUTH_REASON_UNRESOLVED_GUARD
@@ -5040,13 +5004,16 @@ class PythonPlugin(LanguagePlugin):
                     if h_fn is not None
                     else _node_reads_auth_signals(func_node, source_bytes)
                 )
-                unread = reads_signals or bool(guards)
+                unread = reads_signals or bool(guards) or (deps_cancelled and bool(router_deps))
                 reason: str | None = AUTH_REASON_UNRESOLVED_GUARD if unread else None
                 if reason is None:
                     all_deps = (
-                        [(text, where) for _m, text, where, _a in found]
+                        [(text if m == "Depends" else "", where) for m, text, where, _a in found]
                         + [(text, module_name) for _m, text, _n in raw_deps if not text]
-                        + [(text, where) for _m, text, where in router_deps]
+                        + [
+                            (text if m == "Depends" else "", where)
+                            for m, text, where in effective_router_deps
+                        ]
                     )
                     for dep_text, dep_where in all_deps:
                         reason = resolver.classify_fastapi_dependency(dep_where, dep_text)
