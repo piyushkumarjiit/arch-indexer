@@ -350,7 +350,8 @@ def test_own_zero_arg_factory_wrapping_a_router_field_is_partial(tmp_path: Path)
             "chi_router_factory",
             'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
             "func h(w http.ResponseWriter, r *http.Request) {}\n"
-            'func NewRouter(cfg string) chi.Router {\n\tr := chi.NewRouter()\n\tr.Get("/in", h)\n\treturn r\n}\n'
+            "func NewRouter(cfg string) chi.Router {\n\tr := chi.NewRouter()\n"
+            '\tr.Get("/in", h)\n\treturn r\n}\n'
             'func main() {\n\tr := NewRouter("cfg")\n\tr.Get("/x", h)\n}\n',
         ),
         (
@@ -502,7 +503,8 @@ def test_own_zero_arg_factory_with_non_router_field_is_partial(tmp_path: Path) -
             "type Server struct{ r chi.Router }\n"
             "var root = chi.NewRouter()\n"
             "func h(w http.ResponseWriter, r *http.Request) {}\n"
-            'func New() *Server {\n\ts := &Server{r: chi.NewRouter()}\n\ts.r.Get("/x", h)\n\treturn s\n}\n'
+            "func New() *Server {\n\ts := &Server{r: chi.NewRouter()}\n"
+            '\ts.r.Get("/x", h)\n\treturn s\n}\n'
             'func main() {\n\ts := New()\n\troot.Mount("/api", s.r)\n}\n',
         ),
         (
@@ -521,7 +523,130 @@ def test_own_zero_arg_factory_with_non_router_field_is_partial(tmp_path: Path) -
             "var root = chi.NewRouter()\n"
             "func h(w http.ResponseWriter, r *http.Request) {}\n"
             'func mountIt(s *Server) { root.Mount("/api", s.r) }\n'
-            'func main() {\n\ts := &Server{r: chi.NewRouter()}\n\tmountIt(s)\n\ts.r.Get("/x", h)\n}\n',
+            "func main() {\n\ts := &Server{r: chi.NewRouter()}\n"
+            '\tmountIt(s)\n\ts.r.Get("/x", h)\n}\n',
+        ),
+        (
+            "r7_map_store",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct{ r chi.Router }\n"
+            "var root = chi.NewRouter()\n"
+            "var reg = map[string]*Server{}\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            "func build() {\n\ts := &Server{r: chi.NewRouter()}\n"
+            '\ts.r.Get("/x", h)\n\treg["a"] = s\n}\n'
+            'func main() {\n\tbuild()\n\troot.Mount("/api", reg["a"].r)\n}\n',
+        ),
+        (
+            "r7_slice_store",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct{ r chi.Router }\n"
+            "var root = chi.NewRouter()\n"
+            "var reg = make([]*Server, 1)\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            "func build() {\n\ts := &Server{r: chi.NewRouter()}\n"
+            '\ts.r.Get("/x", h)\n\treg[0] = s\n}\n'
+            'func main() {\n\tbuild()\n\troot.Mount("/api", reg[0].r)\n}\n',
+        ),
+        (
+            "r7_pointer_deref_store",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct{ r chi.Router }\n"
+            "var root = chi.NewRouter()\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            "func build(out *Server) {\n\ts := Server{r: chi.NewRouter()}\n"
+            '\ts.r.Get("/x", h)\n\t*out = s\n}\n'
+            'func main() {\n\tvar s Server\n\tbuild(&s)\n\troot.Mount("/api", s.r)\n}\n',
+        ),
+        (
+            "r7_channel_send",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct{ r chi.Router }\n"
+            "var root = chi.NewRouter()\n"
+            "var ch = make(chan *Server, 1)\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            "func build() {\n\ts := &Server{r: chi.NewRouter()}\n"
+            '\ts.r.Get("/x", h)\n\tch <- s\n}\n'
+            'func main() {\n\tbuild()\n\ts := <-ch\n\troot.Mount("/api", s.r)\n}\n',
+        ),
+        (
+            "local_alias_then_return",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct{ r chi.Router }\n"
+            "var root = chi.NewRouter()\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            "func New() *Server {\n\ts := &Server{r: chi.NewRouter()}\n"
+            '\ts.r.Get("/x", h)\n\tt := s\n\treturn t\n}\n'
+            'func main() {\n\ts := New()\n\troot.Mount("/api", s.r)\n}\n',
+        ),
+        (
+            "return_router_field_directly",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct{ r chi.Router }\n"
+            "var root = chi.NewRouter()\n"
+            "var reg = map[string]chi.Router{}\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            "func build() chi.Router {\n\ts := &Server{r: chi.NewRouter()}\n"
+            '\ts.r.Get("/x", h)\n\treturn s.r\n}\n'
+            'func main() {\n\treg["a"] = build()\n\troot.Mount("/api", reg["a"])\n}\n',
+        ),
+        (
+            "closure_capture",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct{ r chi.Router }\n"
+            "var root = chi.NewRouter()\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            "func build() func() *Server {\n\ts := &Server{r: chi.NewRouter()}\n"
+            '\ts.r.Get("/x", h)\n\treturn func() *Server { return s }\n}\n'
+            'func main() {\n\tfn := build()\n\troot.Mount("/api", fn().r)\n}\n',
+        ),
+        (
+            "project_method_call_on_struct",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct{ r chi.Router }\n"
+            "var root = chi.NewRouter()\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            'func (s *Server) attach() { root.Mount("/api", s.r) }\n'
+            "func main() {\n\ts := &Server{r: chi.NewRouter()}\n"
+            '\ts.r.Get("/x", h)\n\ts.attach()\n}\n',
+        ),
+        (
+            "address_of_router_field",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct{ r chi.Router }\n"
+            "var root = chi.NewRouter()\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            'func main() {\n\ts := &Server{r: chi.NewRouter()}\n\ts.r.Get("/x", h)\n'
+            '\tp := &s.r\n\troot.Mount("/api", *p)\n}\n',
+        ),
+        (
+            "concrete_root_field_in_escaping_struct",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct{ r *chi.Mux }\n"
+            "var root = chi.NewRouter()\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            "func New() *Server {\n\ts := &Server{r: chi.NewRouter()}\n"
+            '\ts.r.Get("/x", h)\n\treturn s\n}\n'
+            'func main() {\n\ts := New()\n\troot.Mount("/api", s.r)\n}\n',
+        ),
+        (
+            "local_router_aliased_into_struct_then_mounted",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct{ r chi.Router }\n"
+            "var root = chi.NewRouter()\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            "func main() {\n\tr := chi.NewRouter()\n\ts := &Server{r: r}\n"
+            '\troot.Mount("/api", r)\n\ts.r.Get("/x", h)\n}\n',
+        ),
+        (
+            "field_reassigned_after_construction",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct{ r chi.Router }\n"
+            "var root = chi.NewRouter()\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            'func sub() chi.Router { g := chi.NewRouter(); root.Mount("/api", g); return g }\n'
+            "func main() {\n\ts := &Server{r: chi.NewRouter()}\n"
+            '\ts.r = sub()\n\ts.r.Get("/x", h)\n}\n',
         ),
     ],
 )
@@ -530,7 +655,7 @@ def test_escaping_struct_router_is_partial(
     name: str,
     code: str,
 ) -> None:
-    """Routers held in a struct that escapes its building function stay partial."""
+    """Routers held in a struct with any non-harmless use stay partial."""
     eps = _index_go(
         tmp_path,
         name,
@@ -541,3 +666,38 @@ def test_escaping_struct_router_is_partial(
     )
     assert [(ep["method"], ep["route_or_trigger"]) for ep in eps] == [("GET", "/x")]
     assert eps[0]["confidence"] == "partial"
+
+
+@pytest.mark.parametrize(
+    ("name", "code"),
+    [
+        (
+            "struct_field_served_by_net_http",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct{ r chi.Router }\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            'func main() {\n\ts := &Server{r: chi.NewRouter()}\n\ts.r.Get("/x", h)\n'
+            '\thttp.ListenAndServe(":8080", s.r)\n}\n',
+        ),
+        (
+            "embedded_struct_served_by_net_http",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type App struct{ chi.Router }\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            'func main() {\n\ta := &App{chi.NewRouter()}\n\ta.Get("/x", h)\n'
+            '\thttp.ListenAndServe(":8080", a)\n}\n',
+        ),
+    ],
+)
+def test_harmless_struct_serve_stays_exact(tmp_path: Path, name: str, code: str) -> None:
+    """Struct routers used only for route registration and net/http serving stay exact."""
+    eps = _index_go(
+        tmp_path,
+        name,
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": code,
+        },
+    )
+    assert [(ep["method"], ep["route_or_trigger"]) for ep in eps] == [("GET", "/x")]
+    assert eps[0]["confidence"] == "exact"
