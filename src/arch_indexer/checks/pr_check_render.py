@@ -247,8 +247,9 @@ def format_pr_check_markdown(report: Mapping[str, Any]) -> str:
     ]
     sensitive_areas = [str(a) for a in (report.get("sensitive_areas") or ()) if a]
 
-    if report.get("status") == "no_code_changes" or (
-        not active and not entrypoints and not coverage_warnings and not sensitive_areas
+    if not sensitive_areas and (
+        report.get("status") == "no_code_changes"
+        or (not active and not entrypoints and not coverage_warnings)
     ):
         return (
             f"{_STICKY_MARKER}\n"

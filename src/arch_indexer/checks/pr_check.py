@@ -38,6 +38,7 @@ from arch_indexer.core.auth_status import (
 )
 from arch_indexer.core.config import RepoCachePaths
 from arch_indexer.core.entrypoints import list_entrypoints
+from arch_indexer.core.parts import _slugify_part
 from arch_indexer.core.rule_engine import REPO_CONFIG_NAME, load_rule_overrides
 from arch_indexer.core.source_scope import in_scope, is_test_path, matches_any_glob
 from arch_indexer.core.store import IndexStore
@@ -946,6 +947,32 @@ def _graph_file_to_mod(graph: Mapping[str, Any]) -> dict[str, str]:
     }
 
 
+def _match_sensitive_paths(
+    sensitive_paths: Sequence[str],
+    touched_files: set[str],
+    reached_files: set[str] | frozenset[str] = frozenset(),
+) -> dict[str, str]:
+    hits: dict[str, str] = {}
+    for pattern in sensitive_paths:
+        if any(matches_any_glob(f, (pattern,)) for f in touched_files):
+            hits[pattern] = "changed"
+        elif any(matches_any_glob(f, (pattern,)) for f in reached_files):
+            hits.setdefault(pattern, "reached")
+    return hits
+
+
+def _register_parts_lookup(part_lookup: dict[str, str], parts: Any) -> None:
+    if not isinstance(parts, (list, tuple)):
+        return
+    for part in parts:
+        if isinstance(part, Mapping) and part.get("id"):
+            pid = str(part["id"])
+            part_lookup[pid] = pid
+            part_lookup[pid.removeprefix("part:")] = pid
+            if part.get("name"):
+                part_lookup[str(part["name"])] = pid
+
+
 def _collect_sensitive_areas(
     *,
     pr_opts: Any,
@@ -975,12 +1002,7 @@ def _collect_sensitive_areas(
         if isinstance(item, Mapping) and item.get("file_path")
     }
 
-    hits: dict[str, str] = {}
-    for pattern in pr_opts.sensitive_paths:
-        if any(matches_any_glob(f, (pattern,)) for f in touched_files):
-            hits[pattern] = "changed"
-        elif any(matches_any_glob(f, (pattern,)) for f in reached_files):
-            hits.setdefault(pattern, "reached")
+    hits = _match_sensitive_paths(pr_opts.sensitive_paths, touched_files, reached_files)
 
     if pr_opts.sensitive_parts:
         head_m2p = _resolve_mod_to_part(repo, head_docs, head_graph, repo_cfg)
@@ -989,15 +1011,19 @@ def _collect_sensitive_areas(
         for pid in (*head_m2p.values(), *base_m2p.values()):
             part_lookup[pid] = pid
             part_lookup[pid.removeprefix("part:")] = pid
-        for part in (*head_graph.get("parts", ()), *base_graph.get("parts", ())):
-            if isinstance(part, Mapping) and part.get("id"):
-                pid = str(part["id"])
-                part_lookup[pid] = pid
-                part_lookup[pid.removeprefix("part:")] = pid
-                if part.get("name"):
-                    part_lookup[str(part["name"])] = pid
+        _register_parts_lookup(part_lookup, head_graph.get("parts"))
+        _register_parts_lookup(part_lookup, base_graph.get("parts"))
+        for docs_root in (head_docs, base_docs):
+            ov_path = docs_root / "arch" / "overview.json"
+            if ov_path.is_file():
+                ov = json.loads(ov_path.read_text(encoding="utf-8"))
+                if isinstance(ov, Mapping):
+                    _register_parts_lookup(part_lookup, ov.get("parts"))
         for pname, _ in (*repo_cfg.part_overrides, *base_cfg.part_overrides):
-            part_lookup.setdefault(pname, f"part:{pname}")
+            slug_id = f"part:{_slugify_part(pname)}"
+            part_lookup.setdefault(slug_id, slug_id)
+            part_lookup.setdefault(slug_id.removeprefix("part:"), slug_id)
+            part_lookup.setdefault(pname, slug_id)
 
         head_f2m = _graph_file_to_mod(head_graph)
         base_f2m = _graph_file_to_mod(base_graph)
@@ -1098,6 +1124,11 @@ def run_pr_check(
     if not any(
         _is_code_or_config_file(p, repo, docs_dir, base_sha=base_sha) for p in changed_files
     ):
+        repo_cfg = load_rule_overrides(repo)
+        touched_files = set(changed_files) | set(rename_map.keys())
+        sensitive_hits = _match_sensitive_paths(
+            repo_cfg.pr_check_options.sensitive_paths, touched_files
+        )
         return {
             **base_payload,
             "status": "no_code_changes",
@@ -1133,7 +1164,7 @@ def run_pr_check(
             },
             "limitations": [],
             "coverage_diagnostics": [],
-            "sensitive_areas": [],
+            "sensitive_areas": [f"{label} ({how})" for label, how in sensitive_hits.items()],
         }
 
     with tempfile.TemporaryDirectory(prefix="arch-pr-check-") as tmp:
@@ -1308,22 +1339,22 @@ def run_pr_check(
         findings.extend(login_findings)
         findings.extend(_collect_new_boundary_findings(base_graph, head_graph))
 
-    pr_opts = repo_cfg.pr_check_options
-    sensitive_areas = _collect_sensitive_areas(
-        pr_opts=pr_opts,
-        changed_files=changed_files,
-        rename_map=rename_map,
-        head_br=head_br,
-        del_br=del_br,
-        repo=repo,
-        head_docs=head_docs,
-        head_graph=head_graph,
-        repo_cfg=repo_cfg,
-        base_dir=base_dir,
-        base_docs=base_docs,
-        base_graph=base_graph,
-        base_cfg=base_cfg,
-    )
+        pr_opts = repo_cfg.pr_check_options
+        sensitive_areas = _collect_sensitive_areas(
+            pr_opts=pr_opts,
+            changed_files=changed_files,
+            rename_map=rename_map,
+            head_br=head_br,
+            del_br=del_br,
+            repo=repo,
+            head_docs=head_docs,
+            head_graph=head_graph,
+            repo_cfg=repo_cfg,
+            base_dir=base_dir,
+            base_docs=base_docs,
+            base_graph=base_graph,
+            base_cfg=base_cfg,
+        )
     _apply_suppressions(
         findings,
         pr_opts.ignore_categories,

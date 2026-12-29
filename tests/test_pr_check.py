@@ -1218,3 +1218,71 @@ def test_sensitive_parts_and_config_validation(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="sensitive_parts"):
         load_rule_overrides(bad_repo)
+
+
+def test_sensitive_parts_slugified_override_and_overview_name(tmp_path: Path) -> None:
+    repo = _init_repo(
+        tmp_path,
+        {
+            ".arch-indexer.toml": (
+                '[parts."Auth_Service"]\npaths = ["auth/**"]\n'
+                '[pr_check]\nsensitive_parts = ["Auth_Service"]\n'
+            ),
+            "auth/__init__.py": "",
+            "auth/login.py": "def do_login():\n    return 1\n",
+            "docs/arch/overview.json": json.dumps(
+                {
+                    "parts": [
+                        {
+                            "id": "part:auth-service",
+                            "name": "Auth Service",
+                            "group_ids": ["mod:auth"],
+                        }
+                    ],
+                    "groups": [{"id": "mod:auth", "part_id": "part:auth-service"}],
+                }
+            ),
+        },
+    )
+    _commit_files(
+        repo,
+        {"auth/login.py": "def do_login():\n    return 2\n"},
+        "edit auth_service",
+    )
+    res = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True)
+    assert res["sensitive_areas"] == ["Auth_Service (changed)"]
+
+    _commit_files(
+        repo,
+        {
+            ".arch-indexer.toml": (
+                '[parts."Auth_Service"]\npaths = ["auth/**"]\n'
+                '[pr_check]\nsensitive_parts = ["Auth Service"]\n'
+            ),
+            "auth/login.py": "def do_login():\n    return 3\n",
+        },
+        "match by overview part name",
+    )
+    res_name = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True)
+    assert res_name["sensitive_areas"] == ["Auth Service (changed)"]
+
+
+def test_sensitive_paths_on_no_code_changes_pr(tmp_path: Path) -> None:
+    repo = _init_repo(
+        tmp_path,
+        {
+            ".arch-indexer.toml": '[pr_check]\nsensitive_paths = ["certs/**"]\n',
+            "certs/server.pem": "CERT-V1\n",
+            "app.py": "def main():\n    return 1\n",
+        },
+    )
+    _commit_files(repo, {"certs/server.pem": "CERT-V2\n"}, "rotate cert only")
+    res = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True)
+    assert res["status"] == "no_code_changes"
+    assert res["sensitive_areas"] == ["certs/** (changed)"]
+
+    _git(repo, "mv", "certs/server.pem", "notes/server.pem")
+    _git(repo, "commit", "-m", "move cert out")
+    moved = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True)
+    assert moved["status"] == "no_code_changes"
+    assert moved["sensitive_areas"] == ["certs/** (changed)"]

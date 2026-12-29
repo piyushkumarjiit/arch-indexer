@@ -563,6 +563,14 @@ def test_pr_check_render_sensitive_areas_and_escaping() -> None:
     md_areas = format_pr_check_markdown(report_with_areas)
     assert "Sensitive areas touched: `auth/**` (changed), `billing\\|core` (reached)" in md_areas
 
+    no_code_areas = {
+        **base_report,
+        "status": "no_code_changes",
+        "sensitive_areas": ["certs/** (changed)"],
+    }
+    md_no_code = format_pr_check_markdown(no_code_areas)
+    assert "Sensitive areas touched: `certs/**` (changed)" in md_no_code
+
 
 def test_pr_check_cli_sensitive_areas_advisory_with_fail_on_all(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
