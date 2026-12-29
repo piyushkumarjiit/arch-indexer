@@ -2015,6 +2015,7 @@ def run_index(
                         "auth_symbols_json": ep.get("auth_symbols_json", "[]"),
                         "auth_status": ep.get("auth_status"),
                         "auth_status_reason": ep.get("auth_status_reason"),
+                        "auth_evidence": ep.get("auth_evidence"),
                         "confidence": ep.get("confidence", "exact"),
                         "rule_id": ep.get("rule_id"),
                     }

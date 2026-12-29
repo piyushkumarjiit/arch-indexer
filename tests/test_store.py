@@ -116,6 +116,7 @@ def test_schema_creation_and_column_names(tmp_path: Path):
         "rule_id",
         "auth_status",
         "auth_status_reason",
+        "auth_evidence",
     ]
 
     # Verify column names for infra_artifacts

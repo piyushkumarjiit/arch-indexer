@@ -261,8 +261,13 @@ def _entrypoint_dict(
     module: str | None = None,
     symbol_line: int | None = None,
     allow_anonymous_routes: set[tuple[str, str, str]] | None = None,
+    lang: str = "",
+    guard_at: str = "",
 ) -> dict[str, Any]:
-    return {
+    from arch_indexer.core.proof import login_proof, route_proof
+
+    login_status = resolve_route_auth_status(row, allow_anonymous_routes=allow_anonymous_routes)
+    item: dict[str, Any] = {
         "id": row["id"],
         "kind": row["kind"],
         "name": row["name"],
@@ -273,25 +278,40 @@ def _entrypoint_dict(
         "symbol_line": symbol_line if symbol_line is not None else row["line"],
         "symbol_fqname": row["symbol_fqname"],
         "auth_symbols": _json_list(row["auth_symbols_json"]),
-        "login_status": resolve_route_auth_status(
-            row, allow_anonymous_routes=allow_anonymous_routes
-        ),
+        "login_status": login_status,
         "confidence": row.get("confidence"),
         "module": module,
     }
+    if str(row["kind"] or "").strip().lower() == "http":
+        item["login_proof"] = login_proof(
+            {**row, "login_status": login_status},
+            lang,
+            guard_at=guard_at,
+        )
+    rp = route_proof(row, lang)
+    if rp is not None:
+        item["route_proof"] = rp
+    return item
 
 
 def _enrich_entrypoint_rows(
     conn: sqlite3.Connection, rows: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
+    from arch_indexer.core.proof import decorator_guard_lines
+
     if not rows:
         return []
     allow_anon_routes = load_allow_anonymous_routes(conn)
+    guard_lines = decorator_guard_lines(conn, rows)
     modules_by_file: dict[str, str | None] = {}
+    langs_by_file: dict[str, str] = {}
     sym_lines: dict[tuple[str, str], int] = {}
     for file_path in dict.fromkeys(r["file_path"] for r in rows):
-        file_row = conn.execute("SELECT module FROM files WHERE path = ?", (file_path,)).fetchone()
+        file_row = conn.execute(
+            "SELECT module, language FROM files WHERE path = ?", (file_path,)
+        ).fetchone()
         modules_by_file[file_path] = file_row["module"] if file_row is not None else None
+        langs_by_file[file_path] = str(file_row["language"] or "") if file_row is not None else ""
         for sym_row in conn.execute(
             "SELECT fqname, MIN(start_line) AS min_line FROM symbols "
             "WHERE file_path = ? GROUP BY fqname",
@@ -308,6 +328,8 @@ def _enrich_entrypoint_rows(
                 else None
             ),
             allow_anonymous_routes=allow_anon_routes,
+            lang=langs_by_file.get(row["file_path"], ""),
+            guard_at=guard_lines.get(row.get("id"), ""),
         )
         for row in rows
     ]

@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 
 from arch_indexer.core.auth_status import (
-    AUTH_STATUS_NOT_DETERMINED,
     combine_auth_status_pairs,
     resolve_route_auth_status,
 )
@@ -286,6 +285,11 @@ def _propagate_inherited_routes(
             dedup_keys.add(dkey)
 
             base_status = _effective_auth_status(ep)
+            inherited_reason = (
+                combine_auth_status_pairs([(base_status, ep.get("auth_status_reason"))])[1]
+                if base_status is not None
+                else None
+            )
             new_ep: dict[str, Any] = {
                 "kind": ep["kind"],
                 "name": impl_sym.get("name") or ep.get("name", ""),
@@ -296,11 +300,7 @@ def _propagate_inherited_routes(
                 "symbol_fqname": impl_fq,
                 "auth_symbols_json": json.dumps(base_auth),
                 "auth_status": base_status,
-                "auth_status_reason": (
-                    ep.get("auth_status_reason")
-                    if base_status == AUTH_STATUS_NOT_DETERMINED
-                    else None
-                ),
+                "auth_status_reason": inherited_reason,
                 "confidence": "exact",
                 "rule_id": "scip:inherited_route",
             }

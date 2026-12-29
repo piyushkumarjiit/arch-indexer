@@ -1192,11 +1192,14 @@ def _go_runs_always(call: Node) -> bool:
 
 
 def _go_auth_status_and_reason(
-    auth_syms: list[str], proven_syms: list[str]
+    auth_syms: list[str],
+    proven_syms: list[str],
+    *,
+    framework: str | None = None,
 ) -> tuple[str, str | None]:
     if proven_syms:
         return AUTH_STATUS_PROTECTED, None
-    if auth_syms:
+    if auth_syms or framework in ("gin", "echo", "chi"):
         return AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_UNRESOLVED_GUARD
     return AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_FRAMEWORK_NOT_READ
 
@@ -4422,7 +4425,7 @@ class GoPlugin(LanguagePlugin):
             )
             if chain is None:
                 return
-            _, base_nid, inline_pfx, inline_known, base_auth, base_proven = chain
+            fw, base_nid, inline_pfx, inline_known, base_auth, base_proven = chain
             line, col = call_node.start_point[0] + 1, call_node.start_point[1]
             for e in helper.entries:
                 if e.cond is not None:
@@ -4493,7 +4496,7 @@ class GoPlugin(LanguagePlugin):
                                 if m not in ep_proven_syms:
                                     ep_proven_syms.append(m)
                             ep_auth_status, ep_auth_reason = _go_auth_status_and_reason(
-                                ep_auth_syms, ep_proven_syms
+                                ep_auth_syms, ep_proven_syms, framework=fw
                             )
                             conf = "exact"
                         for method in methods:
@@ -5148,7 +5151,9 @@ class GoPlugin(LanguagePlugin):
                     if p_item not in proven_syms:
                         proven_syms.append(p_item)
                 auth_syms += [p for p in proven_syms if p not in auth_syms]
-                ep_auth_status, ep_auth_reason = _go_auth_status_and_reason(auth_syms, proven_syms)
+                ep_auth_status, ep_auth_reason = _go_auth_status_and_reason(
+                    auth_syms, proven_syms, framework=kind
+                )
                 conf = "exact"
             for method in methods:
                 add_ep(

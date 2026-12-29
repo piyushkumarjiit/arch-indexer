@@ -92,6 +92,15 @@ def _load_file_modules(conn: sqlite3.Connection) -> dict[str, str]:
     }
 
 
+def _load_file_languages(conn: sqlite3.Connection) -> dict[str, str]:
+    if not _has_table(conn, "files"):
+        return {}
+    return {
+        str(r["path"]): str(r["language"])
+        for r in conn.execute("SELECT path, language FROM files WHERE language IS NOT NULL")
+    }
+
+
 def _load_symbol_files(conn: sqlite3.Connection) -> dict[str, str]:
     if not _has_table(conn, "symbols"):
         return {}
@@ -146,12 +155,16 @@ def build_inventory(
     kinds = _parse_kind_filter(kind)
     ds_filter = datastore.strip() if isinstance(datastore, str) and datastore.strip() else None
 
+    from arch_indexer.core.proof import decorator_guard_lines, login_proof, route_proof
+
     rows = (
         list_entrypoints(conn, order_by="file_path, line, kind, name")
         if _has_table(conn, "entrypoints")
         else []
     )
     file_modules = _load_file_modules(conn)
+    file_languages = _load_file_languages(conn)
+    guard_lines = decorator_guard_lines(conn, rows)
     sym_files = _load_symbol_files(conn)
     taint_counts = _load_dataflow_counts(conn)
     allow_anon_routes = _load_allow_anonymous_routes(conn)
@@ -217,30 +230,40 @@ def build_inventory(
             continue
 
         module_id = file_modules.get(file_path) or gidx.files_to_module.get(file_path)
-        matched.append(
-            {
-                "id": ep_id,
-                "kind": ep_kind,
-                "method": method,
-                "route_or_trigger": route_or_trigger,
-                "file_path": file_path,
-                "line": line,
-                "file_line": f"{file_path}:{line}",
-                "symbol_fqname": sym_fq,
-                "module_id": module_id,
-                "confidence": row.get("confidence"),
-                "rule_id": row.get("rule_id"),
-                "auth_symbols": auth_symbols,
-                "authenticated": authenticated,
-                "unprotected_mutating": unprotected_mutating,
-                "login_status": login_status,
-                "data_stores": data_stores,
-                "external_sinks": external_sinks,
-                "sidecars": sidecars,
-                "shared_resources": shared_resources,
-                "dataflow_taint_count": taint_counts.get(ep_id, 0),
-            }
-        )
+        lang = file_languages.get(file_path, "")
+        guard_at = guard_lines.get(row.get("id"), "")
+        item_dict: dict[str, Any] = {
+            "id": ep_id,
+            "kind": ep_kind,
+            "method": method,
+            "route_or_trigger": route_or_trigger,
+            "file_path": file_path,
+            "line": line,
+            "file_line": f"{file_path}:{line}",
+            "symbol_fqname": sym_fq,
+            "module_id": module_id,
+            "confidence": row.get("confidence"),
+            "rule_id": row.get("rule_id"),
+            "auth_symbols": auth_symbols,
+            "authenticated": authenticated,
+            "unprotected_mutating": unprotected_mutating,
+            "login_status": login_status,
+            "data_stores": data_stores,
+            "external_sinks": external_sinks,
+            "sidecars": sidecars,
+            "shared_resources": shared_resources,
+            "dataflow_taint_count": taint_counts.get(ep_id, 0),
+        }
+        if ep_kind == "http":
+            item_dict["login_proof"] = login_proof(
+                {**row, "login_status": login_status},
+                lang,
+                guard_at=guard_at,
+            )
+        rp = route_proof(row, lang)
+        if rp is not None:
+            item_dict["route_proof"] = rp
+        matched.append(item_dict)
 
     matched.sort(key=lambda r: (r["route_or_trigger"], r["method"], r["file_path"], r["line"]))
 
