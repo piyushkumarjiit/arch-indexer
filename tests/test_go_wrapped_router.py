@@ -201,3 +201,118 @@ def test_honest_neighbour_routers_stay_exact(
     assert len(eps) == 1
     assert eps[0]["route_or_trigger"] == "/ping"
     assert eps[0]["confidence"] == "exact"
+
+
+@pytest.mark.parametrize(
+    ("shape", "body"),
+    [
+        (
+            "typed_param",
+            "func reg(g *router.Group) {\n"
+            '\tg.GET("list", h)\n'
+            "}\n"
+            "func main() {}\n",
+        ),
+        (
+            "internal_factory",
+            "func mk() *router.Group { return nil }\n"
+            "func main() {\n"
+            "\tg := mk()\n"
+            '\tg.GET("list", h)\n'
+            "}\n",
+        ),
+        (
+            "var_decl",
+            "func main() {\n"
+            "\tvar g *router.Group\n"
+            '\tg.GET("list", h)\n'
+            "}\n",
+        ),
+    ],
+)
+def test_wrapped_router_slashless_routes_stay_partial(
+    tmp_path: Path,
+    shape: str,
+    body: str,
+) -> None:
+    """Slashless routes on typed-param, internal-factory, and var-decl wrapped routers stay partial."""
+    eps = _index_go(
+        tmp_path,
+        f"wrapped_{shape}",
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": (
+                "package main\n"
+                "import (\n"
+                '\t"github.com/gin-gonic/gin"\n'
+                '\t"example.com/ext/router"\n'
+                ")\n"
+                "func h(c *gin.Context) {}\n"
+                f"{body}"
+            ),
+        },
+    )
+    assert len(eps) == 1
+    assert eps[0]["method"] == "GET"
+    assert eps[0]["route_or_trigger"] == "/list"
+    assert eps[0]["confidence"] == "partial"
+
+
+def test_proven_non_router_with_handler_arg_is_still_ignored(tmp_path: Path) -> None:
+    """Proven non-routers (logger packages, empty internal structs) do not emit slashless calls."""
+    eps = _index_go(
+        tmp_path,
+        "proven_non_router",
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": (
+                "package main\n"
+                "import (\n"
+                '\t"github.com/gin-gonic/gin"\n'
+                '\t"go.uber.org/zap"\n'
+                ")\n"
+                "type AppCtx struct{}\n"
+                "func h(c *gin.Context) {}\n"
+                "func f(ctx *AppCtx, log *zap.Logger) {\n"
+                '\tctx.Any("user", h)\n'
+                '\tlog.Any("field", h)\n'
+                "}\n"
+                "func main() {\n"
+                "\tr := gin.New()\n"
+                '\tr.GET("/ok", h)\n'
+                "}\n"
+            ),
+        },
+    )
+    assert [(ep["method"], ep["route_or_trigger"]) for ep in eps] == [("GET", "/ok")]
+
+
+def test_internal_group_factory_and_embedded_group_wrapper_are_partial(tmp_path: Path) -> None:
+    """Zero-arg group factories and untraced embedded-group wrappers never report exact."""
+    eps = _index_go(
+        tmp_path,
+        "group_factory_partial",
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": (
+                "package main\n"
+                'import "github.com/gin-gonic/gin"\n'
+                "var engine = gin.New()\n"
+                'func api() *gin.RouterGroup { return engine.Group("/api") }\n'
+                "func newRoot() *gin.Engine { return gin.New() }\n"
+                "type Group struct{ *gin.RouterGroup }\n"
+                "func newGroup(r *gin.Engine, p string) *Group { return &Group{r.Group(p)} }\n"
+                "func h(c *gin.Context) {}\n"
+                "func main() {\n"
+                '\tapi().GET("/users", h)\n'
+                '\tnewRoot().GET("/health", h)\n'
+                '\tg := newGroup(engine, "/admin")\n'
+                '\tg.GET("/items", h)\n'
+                "}\n"
+            ),
+        },
+    )
+    by_route = {ep["route_or_trigger"]: ep for ep in eps}
+    assert by_route["/users"]["confidence"] == "partial"
+    assert by_route["/items"]["confidence"] == "partial"
+    assert by_route["/health"]["confidence"] == "exact"

@@ -1287,6 +1287,19 @@ def _is_router_type(
     return None
 
 
+_NON_ROUTER_PACKAGES = (
+    "go.uber.org/zap",
+    "github.com/rs/zerolog",
+    "log/slog",
+    "github.com/sirupsen/logrus",
+)
+
+
+def _is_root_router_type(type_text: str) -> bool:
+    norm = re.sub(r"/v\d+\.", ".", type_text).lower()
+    return any(k in norm for k in ("gin.engine", "echo.echo", "chi.mux", "http.servemux"))
+
+
 def _struct_field_router_info(
     expr_text: str,
     local_types: dict[str, str],
@@ -1311,8 +1324,7 @@ def _struct_field_router_info(
     )
     if fw is None:
         return None
-    ftype_norm = re.sub(r"/v\d+\.", ".", ftype).lower()
-    is_root = any(k in ftype_norm for k in ("gin.engine", "echo.echo", "chi.mux", "http.servemux"))
+    is_root = _is_root_router_type(ftype)
     return fw, is_root
 
 
@@ -2378,6 +2390,7 @@ class GoPlugin(LanguagePlugin):
                         continue
                     sname = _get_node_text(tname_node, source_bytes).strip()
                     struct_fq = f"{module_name}.{sname}" if module_name else sname
+                    struct_embeds.setdefault(struct_fq, [])
                     flist = next(
                         (c for c in type_node.named_children if c.type == "field_declaration_list"),
                         None,
@@ -2574,6 +2587,11 @@ class GoPlugin(LanguagePlugin):
         own_guards: AbstractSet[str] = frozenset(),
     ) -> tuple[MountGraph[GoGuard], dict[str, str]]:
         """Build a shared ``MountGraph`` for Go routers, mounts, groups, and ordered guards."""
+        def is_root_router_or_embed(type_text: str) -> bool:
+            return _is_root_router_type(type_text) or any(
+                _is_root_router_type(b) for b in (struct_embeds or {}).get(type_text, ())
+            )
+
         fns: list[tuple[str, str, Node, bytes, str, dict[str, str], dict[str, str], bool]] = []
         ret_types: dict[str, str] = {}
         # A login wrapped round one server proves nothing for a router another server may serve.
@@ -2965,9 +2983,14 @@ class GoPlugin(LanguagePlugin):
                             if ttxt := _unwrap_type_name(
                                 unwrapped.child_by_field_name("type"), src
                             ):
-                                ltypes[text(ln, src)] = self._resolve_type_fqname(
-                                    ttxt, mod, imports
-                                )
+                                lit_fq = self._resolve_type_fqname(ttxt, mod, imports)
+                                ltypes[text(ln, src)] = lit_fq
+                                if (
+                                    alias_of is None
+                                    and key not in has_parent
+                                    and not is_root_router_or_embed(lit_fq)
+                                ):
+                                    graph.mark_unknown_parent(key)
                         elif rn is not None and (t := callee(rn, src, mod, imports, ltypes)):
                             ltypes[text(ln, src)] = ret_types.get(t, t)
                             if t in fn_fqs:
@@ -3251,18 +3274,22 @@ class GoPlugin(LanguagePlugin):
 
         for key_nid, t in deferred_ret_binds:
             ambiguous = non_nil_returns[t] != 1 or len(returned_router.get(t, ())) != 1
+            mounted = False
             for tgt in returned_router.get(t, ()):
                 if tgt in has_parent:
                     if ambiguous:
                         graph.mark_unknown_parent(key_nid)
                     else:
                         graph.add_mount(tgt, key_nid, order_pos=sys.maxsize)
+                    mounted = True
                     continue
                 # A fresh router has no address of its own: ``key_nid`` is that same router.
                 for g in graph.guards_on(tgt):
                     if ambiguous or (t, tgt) in heuristic_ret:
                         g = tuple((m, False) for m, _ in g)
                     graph.add_guard(key_nid, order_pos=0, guard=g)
+            if not mounted and not is_root_router_or_embed(ret_types.get(t, "")):
+                graph.mark_unknown_parent(key_nid)
 
         return graph, ret_types
 
@@ -4351,6 +4378,13 @@ class GoPlugin(LanguagePlugin):
                 return "pocketbase"
             return None
 
+        def is_proven_non_router_type(resolved_type: str) -> bool:
+            if not resolved_type:
+                return False
+            if any(pkg in resolved_type for pkg in _NON_ROUTER_PACKAGES):
+                return True
+            return resolved_type in struct_embeds and not struct_embeds[resolved_type]
+
         def seed_param_types(
             params_node: Node | None,
             local_types: dict[str, str],
@@ -4393,7 +4427,11 @@ class GoPlugin(LanguagePlugin):
                                     router_auth.pop(pname, None)
                             else:
                                 routers.pop(pname, None)
-                                if non_router_vars is not None and not is_pb_serve_event:
+                                if (
+                                    non_router_vars is not None
+                                    and not is_pb_serve_event
+                                    and is_proven_non_router_type(resolved_type)
+                                ):
                                     non_router_vars.add(pname)
                                 if router_auth is not None:
                                     router_auth.pop(pname, None)
@@ -4627,16 +4665,8 @@ class GoPlugin(LanguagePlugin):
                                     non_router_vars.discard(lname)
                                     bound_router = True
                                 elif not bound_router and (
-                                    fq in ret_types
-                                    or any(
-                                        pkg in fq
-                                        for pkg in (
-                                            "go.uber.org/zap",
-                                            "github.com/rs/zerolog",
-                                            "log/slog",
-                                            "github.com/sirupsen/logrus",
-                                        )
-                                    )
+                                    is_proven_non_router_type(resolved_ret)
+                                    or any(pkg in fq for pkg in _NON_ROUTER_PACKAGES)
                                 ):
                                     non_router_vars.add(lname)
                         elif unwrapped is not None and unwrapped.type == "composite_literal":
@@ -4658,7 +4688,7 @@ class GoPlugin(LanguagePlugin):
                                     router_auth.pop(lname, None)
                                     non_router_vars.discard(lname)
                                     bound_router = True
-                                elif not bound_router:
+                                elif not bound_router and is_proven_non_router_type(resolved_lit):
                                     non_router_vars.add(lname)
                         if not bound_router:
                             routers.pop(lname, None)
@@ -4691,7 +4721,7 @@ class GoPlugin(LanguagePlugin):
                             else:
                                 routers.pop(vname, None)
                                 router_auth.pop(vname, None)
-                                if ttext:
+                                if ttext and is_proven_non_router_type(resolved):
                                     non_router_vars.add(vname)
 
             elif node.type == "composite_literal" and has_cobra:
@@ -4943,6 +4973,8 @@ class GoPlugin(LanguagePlugin):
                             known_fqnames=known_fqnames,
                             non_router_vars=non_router_vars,
                             resolve_fn_node=resolve_fn_node,
+                            ret_types=ret_types,
+                            struct_embeds=struct_embeds,
                             add_ep=add_ep,
                         )
 
@@ -5062,6 +5094,8 @@ class GoPlugin(LanguagePlugin):
         known_fqnames: set[str] | frozenset[str] = frozenset(),
         non_router_vars: AbstractSet[str] = frozenset(),
         resolve_fn_node: Any = None,
+        ret_types: dict[str, str] | None = None,
+        struct_embeds: dict[str, list[str]] | None = None,
         add_ep: Any,
     ) -> None:
         if not args:
@@ -5092,7 +5126,18 @@ class GoPlugin(LanguagePlugin):
                 op_fn = operand.child_by_field_name("function")
                 if op_fn is not None:
                     op_fq, op_int = resolve_fn_node(op_fn, local_types, recv_struct_fq)
-                    is_internal_zero_arg_factory = op_int and op_fq in known_fqnames
+                    op_ret = (ret_types or {}).get(op_fq, "")
+                    is_internal_zero_arg_factory = (
+                        op_int
+                        and op_fq in known_fqnames
+                        and (
+                            _is_root_router_type(op_ret)
+                            or any(
+                                _is_root_router_type(b)
+                                for b in (struct_embeds or {}).get(op_ret, ())
+                            )
+                        )
+                    )
             fw, node_id, inline_pfx = "", None, ""
             inline_known = is_net_http_pkg or is_internal_zero_arg_factory
             base_mw, base_pmw = [], []
