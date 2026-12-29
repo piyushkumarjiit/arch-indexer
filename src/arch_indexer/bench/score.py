@@ -376,6 +376,8 @@ def _canonical_candidates(canonical: str) -> frozenset[str]:
     if c.startswith("ext:"):
         host = c[4:]
         return frozenset({c, f"ext:host:{host}", host})
+    if c.startswith("svc:"):
+        return frozenset({c, "http", "ext:http"})
     return frozenset({c, c.replace("_", "-")})
 
 
@@ -596,19 +598,32 @@ def _extract_boundaries(
     }
     out: list[tuple[str, str, str]] = []
     for edge in graph.get("edges", ()):
-        if isinstance(edge, dict) and str(edge.get("target") or "").lower().startswith(prefix):
-            tgt = str(edge["target"]).lower()
+        if not isinstance(edge, dict):
+            continue
+        tgt = str(edge.get("target") or "").lower()
+        if tgt.startswith(prefix):
             canon = tgt[len(prefix) :] if not tgt.startswith("ext:host:") else tgt
-            nmod, nfile = nmap.get(str(edge.get("source") or ""), ("", ""))
-            fp = _norm_file(edge.get("file")) or nfile
-            out.append((canon, fp, f2m.get(fp, "") or nmod))
+        elif (
+            prefix == "ext:"
+            and tgt.startswith("svc:")
+            and str(edge.get("kind") or "").lower() == "http_request"
+            and not str(edge.get("source") or "").lower().startswith("file:")
+        ):
+            canon = "http"
+        else:
+            continue
+        nmod, nfile = nmap.get(str(edge.get("source") or ""), ("", ""))
+        fp = _norm_file(edge.get("file")) or nfile
+        out.append((canon, fp, f2m.get(fp, "") or nmod))
     located = {(c, f) for c, f, _ in out}
     for gk in graph_keys:
         for rec in graph.get(gk, ()):
             if not isinstance(rec, dict):
                 continue
             canon = str(rec.get("canonical") or rec.get("id") or "").lower()
-            if canon.startswith(prefix) and not canon.startswith("ext:host:"):
+            if prefix == "ext:" and canon.startswith("svc:"):
+                canon = "http"
+            elif canon.startswith(prefix) and not canon.startswith("ext:host:"):
                 canon = canon[len(prefix) :]
             for ev in rec.get("evidence") or ():
                 path, _, line = str(ev).rpartition(":")
@@ -618,16 +633,41 @@ def _extract_boundaries(
     return out
 
 
+def _extract_leaves_system_stores(graph: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """Extract ``data_stores`` entries that also carry ``leaves_system=True``."""
+    f2m = {
+        _norm_file(f.get("path")): _norm_mod(f.get("module_id"))
+        for f in graph.get("files", ())
+        if isinstance(f, dict)
+    }
+    out: list[tuple[str, str, str]] = []
+    for rec in graph.get("data_stores", ()):
+        if not isinstance(rec, dict) or rec.get("leaves_system") is not True:
+            continue
+        canon = str(rec.get("canonical") or rec.get("id") or "").lower()
+        if canon.startswith("ds:"):
+            canon = canon[3:]
+        for ev in rec.get("evidence") or ():
+            path, _, line = str(ev).rpartition(":")
+            fp = _norm_file(path if path and line.isdigit() else str(ev))
+            if fp:
+                out.append((canon, fp, f2m.get(fp, "")))
+    return out
+
+
 def _score_boundaries(
     key_items: list[dict[str, Any]],
     emitted: list[tuple[str, str, str]],
     *,
     f2m: dict[str, str],
     exhaustive: bool,
+    dual_emitted: list[tuple[str, str, str]] = (),
+    dual_ignore_fp_items: list[dict[str, Any]] = (),
 ) -> dict[str, Any]:
     filtered = [i for i in key_items if _in_scope(i)]
     out_of_scope = [i for i in key_items if not _in_scope(i)]
-    distinct = set(emitted)
+    distinct = set(emitted) | set(dual_emitted)
+    dual_only = set(dual_emitted) - set(emitted)
 
     def _matches(i: dict[str, Any], ec: str, ef: str, em: str) -> bool:
         kf = _norm_file(i.get("file"))
@@ -644,6 +684,7 @@ def _score_boundaries(
             if (e[1] or e[2])
             and not _is_example_path(e[1])
             and not any(_matches(i, *e) for i in (*filtered, *out_of_scope))
+            and not (e in dual_only and any(_matches(i, *e) for i in dual_ignore_fp_items))
         )
         if exhaustive
         else 0
@@ -1152,6 +1193,16 @@ def score_repo(
             "audit_hygiene": audit_scores,
         },
         "login_details": login_details,
+        "dual_property_scores": {
+            "external_sinks": _score_boundaries(
+                key_ext_sinks,
+                emitted_ext_sinks,
+                f2m=f2m,
+                exhaustive=ext_exhaustive,
+                dual_emitted=_extract_leaves_system_stores(graph),
+                dual_ignore_fp_items=key_data.get("data_stores", []),
+            ),
+        },
         "handler_accuracy": handler_accuracy,
         "handler_accuracy_counts": {"matched": handler_matched, "total": handler_total},
         "negative_controls": _check_neg_controls(
@@ -1178,72 +1229,78 @@ SCORE_CATEGORIES: tuple[str, ...] = (
 )
 
 
+def _compute_category_totals(
+    results: Mapping[str, Mapping[str, Any]],
+    cat: str,
+    *,
+    container_key: str = "scores",
+) -> dict[str, Any]:
+    r_tp = r_fn = p_tp = p_fp = 0
+    repo_recalls: list[tuple[str, float]] = []
+    macro_precisions: list[float] = []
+    has_recall = cat != "audit_hygiene"
+    for slug, repo in results.items():
+        scores = repo.get(container_key)
+        if not isinstance(scores, Mapping):
+            continue
+        s = scores.get(cat)
+        if not isinstance(s, Mapping):
+            continue
+        tp, fp, fn = int(s.get("tp") or 0), int(s.get("fp") or 0), int(s.get("fn") or 0)
+        r_tp += tp
+        r_fn += fn
+        if s.get("precision") is not None:
+            p_tp += tp
+            p_fp += fp
+        if has_recall and (tp + fn) > 0 and isinstance(s.get("recall"), (int, float)):
+            repo_recalls.append((str(slug), float(s["recall"])))
+        if (
+            s.get("precision") is not None
+            and isinstance(s.get("precision"), (int, float))
+            and ((tp + fn) > 0 or (tp + fp) > 0)
+        ):
+            macro_precisions.append(float(s["precision"]))
+
+    macro_recalls = [r for _, r in repo_recalls]
+    r_denom = (r_tp + r_fn) if has_recall else 0
+    micro_r = round(r_tp / r_denom, 4) if r_denom > 0 else None
+    micro_p = round(p_tp / (p_tp + p_fp), 4) if (p_tp + p_fp) > 0 else None
+    macro_r = round(sum(macro_recalls) / len(macro_recalls), 4) if macro_recalls else None
+    macro_p = round(sum(macro_precisions) / len(macro_precisions), 4) if macro_precisions else None
+    median_r = round(statistics.median(macro_recalls), 4) if macro_recalls else None
+    projects_at_90 = sum(1 for r in macro_recalls if r >= 0.90)
+    worst_pair = min(repo_recalls, key=lambda pair: (pair[1], pair[0])) if repo_recalls else None
+    fp_rate = (
+        round(p_fp / (p_tp + p_fp), 4)
+        if (p_tp + p_fp) > 0
+        else (0.0 if len(macro_precisions) > 0 else None)
+    )
+    return {
+        "tp": r_tp,
+        "fp": p_fp,
+        "fn": r_fn,
+        "micro_recall": micro_r,
+        "micro_precision": micro_p,
+        "micro_f1": _f1_score(micro_r, micro_p),
+        "macro_recall": macro_r,
+        "macro_precision": macro_p,
+        "macro_f1": _f1_score(macro_r, macro_p),
+        "median_recall": median_r,
+        "projects_at_90": projects_at_90,
+        "worst_recall": round(worst_pair[1], 4) if worst_pair else None,
+        "worst_project": worst_pair[0] if worst_pair else None,
+        "fp_rate": fp_rate,
+        "repos_scored_recall": len(macro_recalls),
+        "repos_scored_precision": len(macro_precisions),
+    }
+
+
 def compute_totals(results: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     """Compute micro and macro totals across repos, excluding empty categories from macro."""
-    categories: dict[str, dict[str, Any]] = {}
-    for cat in SCORE_CATEGORIES:
-        r_tp = r_fn = p_tp = p_fp = 0
-        repo_recalls: list[tuple[str, float]] = []
-        macro_precisions: list[float] = []
-        has_recall = cat != "audit_hygiene"
-        for slug, repo in results.items():
-            scores = repo.get("scores")
-            if not isinstance(scores, Mapping):
-                continue
-            s = scores.get(cat)
-            if not isinstance(s, Mapping):
-                continue
-            tp, fp, fn = int(s.get("tp") or 0), int(s.get("fp") or 0), int(s.get("fn") or 0)
-            r_tp += tp
-            r_fn += fn
-            if s.get("precision") is not None:
-                p_tp += tp
-                p_fp += fp
-            if has_recall and (tp + fn) > 0 and isinstance(s.get("recall"), (int, float)):
-                repo_recalls.append((str(slug), float(s["recall"])))
-            if (
-                s.get("precision") is not None
-                and isinstance(s.get("precision"), (int, float))
-                and ((tp + fn) > 0 or (tp + fp) > 0)
-            ):
-                macro_precisions.append(float(s["precision"]))
-
-        macro_recalls = [r for _, r in repo_recalls]
-        r_denom = (r_tp + r_fn) if has_recall else 0
-        micro_r = round(r_tp / r_denom, 4) if r_denom > 0 else None
-        micro_p = round(p_tp / (p_tp + p_fp), 4) if (p_tp + p_fp) > 0 else None
-        macro_r = round(sum(macro_recalls) / len(macro_recalls), 4) if macro_recalls else None
-        macro_p = (
-            round(sum(macro_precisions) / len(macro_precisions), 4) if macro_precisions else None
-        )
-        median_r = round(statistics.median(macro_recalls), 4) if macro_recalls else None
-        projects_at_90 = sum(1 for r in macro_recalls if r >= 0.90)
-        worst_pair = (
-            min(repo_recalls, key=lambda pair: (pair[1], pair[0])) if repo_recalls else None
-        )
-        fp_rate = (
-            round(p_fp / (p_tp + p_fp), 4)
-            if (p_tp + p_fp) > 0
-            else (0.0 if len(macro_precisions) > 0 else None)
-        )
-        categories[cat] = {
-            "tp": r_tp,
-            "fp": p_fp,
-            "fn": r_fn,
-            "micro_recall": micro_r,
-            "micro_precision": micro_p,
-            "micro_f1": _f1_score(micro_r, micro_p),
-            "macro_recall": macro_r,
-            "macro_precision": macro_p,
-            "macro_f1": _f1_score(macro_r, macro_p),
-            "median_recall": median_r,
-            "projects_at_90": projects_at_90,
-            "worst_recall": round(worst_pair[1], 4) if worst_pair else None,
-            "worst_project": worst_pair[0] if worst_pair else None,
-            "fp_rate": fp_rate,
-            "repos_scored_recall": len(macro_recalls),
-            "repos_scored_precision": len(macro_precisions),
-        }
+    categories = {cat: _compute_category_totals(results, cat) for cat in SCORE_CATEGORIES}
+    dual_ext = _compute_category_totals(
+        results, "external_sinks", container_key="dual_property_scores"
+    )
 
     h_matched = h_total = 0
     macro_ha: list[float] = []
@@ -1287,6 +1344,7 @@ def compute_totals(results: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
 
     return {
         "categories": categories,
+        "dual_property": {"external_sinks": dual_ext},
         "handler_accuracy": {
             "matched": h_matched,
             "total": h_total,
@@ -1380,33 +1438,39 @@ def format_login_summary(payload: Mapping[str, Any]) -> str:
     return "Login summary:\n" + "\n".join(lines)
 
 
+def _format_category_line(label: str, c: Mapping[str, Any]) -> str | None:
+    if c.get("median_recall") is None and c.get("fp_rate") is None:
+        return None
+    med = f"{float(c['median_recall']) * 100:.1f}%" if c.get("median_recall") is not None else "-"
+    at90 = int(c.get("projects_at_90") or 0)
+    total_r = int(c.get("repos_scored_recall") or 0)
+    worst_p = c.get("worst_project") or "-"
+    worst_r = f"{float(c['worst_recall']) * 100:.1f}%" if c.get("worst_recall") is not None else "-"
+    fp_part = ""
+    if c.get("fp_rate") is not None:
+        fp_part = f", fp={int(c.get('fp') or 0)} ({float(c['fp_rate']) * 100:.1f}%)"
+    return f"  {label}: median={med}, >=90%={at90}/{total_r}, worst={worst_p} ({worst_r}){fp_part}"
+
+
 def format_totals_summary(payload: Mapping[str, Any]) -> str:
     """Format per-category median, >=90% count, worst project, and exhaustive FP rate."""
-    cats = (payload.get("totals") or {}).get("categories")
+    totals = payload.get("totals") or {}
+    cats = totals.get("categories")
     if not isinstance(cats, Mapping):
         return ""
+    dual_ext = (totals.get("dual_property") or {}).get("external_sinks")
     lines: list[str] = []
     for cat in SCORE_CATEGORIES:
         c = cats.get(cat)
         if not isinstance(c, Mapping):
             continue
-        if c.get("median_recall") is None and c.get("fp_rate") is None:
-            continue
-        med = (
-            f"{float(c['median_recall']) * 100:.1f}%" if c.get("median_recall") is not None else "-"
-        )
-        at90 = int(c.get("projects_at_90") or 0)
-        total_r = int(c.get("repos_scored_recall") or 0)
-        worst_p = c.get("worst_project") or "-"
-        worst_r = (
-            f"{float(c['worst_recall']) * 100:.1f}%" if c.get("worst_recall") is not None else "-"
-        )
-        fp_part = ""
-        if c.get("fp_rate") is not None:
-            fp_part = f", fp={int(c.get('fp') or 0)} ({float(c['fp_rate']) * 100:.1f}%)"
-        lines.append(
-            f"  {cat}: median={med}, >=90%={at90}/{total_r}, worst={worst_p} ({worst_r}){fp_part}"
-        )
+        line = _format_category_line(cat, c)
+        if line is not None:
+            lines.append(line)
+        if cat == "external_sinks" and isinstance(dual_ext, Mapping):
+            dual_line = _format_category_line("external_sinks (with leaves_system)", dual_ext)
+            if dual_line is not None:
+                lines.append(dual_line)
     if not lines:
         return ""
     return "Per-project summary:\n" + "\n".join(lines)

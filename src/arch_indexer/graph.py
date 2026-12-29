@@ -29,9 +29,11 @@ from arch_indexer.core.boundaries import (  # noqa: F401
     _external_root,
     _extract_vector_tables_from_sql,
     _graph_token_classifier,
+    _is_shadowed_fetch_call,
     _java_send_wrapper_candidates,
     _propagate_configured_sql_dialect,
     _repository_stores,
+    boundary_properties,
     collect_call_arg_site_overrides,
 )
 from arch_indexer.core.config_wiring import (
@@ -45,6 +47,7 @@ from arch_indexer.core.dispatch_events import resolve_event_job_and_sidecar_disp
 from arch_indexer.core.graph_io import git_head, load_graph  # noqa: F401
 from arch_indexer.core.http_wrappers import (  # noqa: F401
     _analyze_http_wrappers,
+    _extract_local_var_rhs,
     _http_wrappers,
     _unquote_arg,
 )
@@ -264,13 +267,13 @@ _BACKEND_IMPORT_ROOTS = frozenset(
 )
 
 
-def _non_frontend_files(
+def _classify_frontend_backend_files(
     file_rows: list[dict[str, Any]],
     entrypoint_rows: list[dict[str, Any]],
     fact_rows: list[dict[str, Any]],
     repo: Path,
-) -> set[str]:
-    """Return relative file paths that belong to non-frontend (server/backend) units."""
+) -> tuple[set[str], set[str]]:
+    """Return ``(non_frontend_files, frontend_files)`` relative path sets."""
     http_ep_files = {
         str(ep["file_path"])
         for ep in entrypoint_rows
@@ -289,9 +292,9 @@ def _non_frontend_files(
         elif head in _BACKEND_IMPORT_ROOTS or name in _BACKEND_IMPORT_ROOTS:
             be_import_files.add(fp)
 
-    pkg_cache: dict[Path, bool] = {}
+    pkg_cache: dict[Path, tuple[bool, bool]] = {}
 
-    def _pkg_is_backend_only(rel: str) -> bool:
+    def _pkg_flags(rel: str) -> tuple[bool, bool]:
         cur = (repo / rel).parent
         while True:
             if cur in pkg_cache:
@@ -308,30 +311,107 @@ def _non_frontend_files(
                         if isinstance(pkg.get(sec), dict):
                             deps.update(str(k).lower() for k in pkg[sec])
                 be_fw = {"express", "fastify", "koa", "hono", "@nestjs/core"}
-                is_be = bool(deps & be_fw) and not bool(deps & _UI_DEPS)
-                pkg_cache[cur] = is_be
-                return is_be
+                has_ui = bool(deps & _UI_DEPS)
+                flags = (bool(deps & be_fw) and not has_ui, has_ui)
+                pkg_cache[cur] = flags
+                return flags
             if cur == repo or cur.parent == cur:
-                pkg_cache[cur] = False
-                return False
+                pkg_cache[cur] = (False, False)
+                return (False, False)
             cur = cur.parent
 
-    result: set[str] = set()
+    non_frontend: set[str] = set()
+    frontend: set[str] = set()
     for row in file_rows:
         fp = str(row.get("path") or "")
         if not fp:
             continue
         lower = fp.lower()
-        if lower.endswith(_FRONTEND_EXTS) or fp in fe_import_files:
-            continue
         segs = set(lower.split("/")[:-1])
         has_fe_dir = bool(segs & _FRONTEND_DIR_SEGS)
         has_be_dir = bool(segs & _BACKEND_DIR_SEGS)
-        if has_fe_dir and not has_be_dir:
+        is_be_pkg, has_ui_pkg = _pkg_flags(fp)
+        if (
+            lower.endswith(_FRONTEND_EXTS)
+            or fp in fe_import_files
+            or (has_fe_dir and not has_be_dir)
+        ):
+            frontend.add(fp)
+        elif fp in http_ep_files or fp in be_import_files or has_be_dir or is_be_pkg:
+            non_frontend.add(fp)
+        elif has_ui_pkg:
+            frontend.add(fp)
+    return non_frontend, frontend
+
+
+def _non_frontend_files(
+    file_rows: list[dict[str, Any]],
+    entrypoint_rows: list[dict[str, Any]],
+    fact_rows: list[dict[str, Any]],
+    repo: Path,
+) -> set[str]:
+    """Return relative file paths that belong to non-frontend (server/backend) units."""
+    return _classify_frontend_backend_files(file_rows, entrypoint_rows, fact_rows, repo)[0]
+
+
+def _relative_fetch_sites(
+    fact_rows: list[dict[str, Any]],
+    symbols_by_file: dict[str, list[dict[str, Any]]],
+    symbols_by_fqname: dict[str, dict[str, Any]],
+    literal_consts_by_file: dict[str, dict[str, str]],
+    repo: Path,
+) -> set[tuple[str, int]]:
+    """Return ``(file_path, line)`` sites where ``fetch(...)`` takes a relative URL."""
+    fetch_callees = frozenset({"fetch", "window.fetch", "globalThis.fetch", "self.fetch"})
+    file_lines_cache: dict[str, list[str]] = {}
+    sites: set[tuple[str, int]] = set()
+
+    def _is_rel(val: str | None) -> bool:
+        return bool(val and val.startswith("/") and not val.startswith("//"))
+
+    for fact in fact_rows:
+        if fact.get("kind") != "call":
             continue
-        if fp in http_ep_files or fp in be_import_files or has_be_dir or _pkg_is_backend_only(fp):
-            result.add(fp)
-    return result
+        name_text = str(fact.get("name_text") or "").strip()
+        if name_text not in fetch_callees:
+            continue
+        if name_text == "fetch" and _is_shadowed_fetch_call(fact, symbols_by_fqname):
+            continue
+        extra = _json_obj(fact.get("extra_json"))
+        params = extra.get("enclosing_params") if isinstance(extra, dict) else None
+        args = _json_list(fact.get("args_json"))
+        arg0 = next((a for a in args if isinstance(a, dict) and a.get("pos") == 0), None)
+        if not arg0:
+            continue
+        fp = str(fact.get("file_path") or "")
+        line_no = int(fact.get("line") or 0)
+        arg0_text = str(arg0.get("text") or "").strip()
+        if _is_rel(_unquote_arg(arg0_text)):
+            sites.add((fp, line_no))
+            continue
+        if arg0.get("kind") != "ref" or not arg0_text:
+            continue
+        if isinstance(params, list) and arg0_text in params:
+            continue
+        enc = _enclosing_symbol(symbols_by_file, fp, line_no)
+        start_line = enc.get("start_line") if enc else None
+        if start_line is not None:
+            if fp not in file_lines_cache:
+                try:
+                    file_lines_cache[fp] = (
+                        (repo / fp).read_text(encoding="utf-8", errors="replace").splitlines()
+                    )
+                except OSError:
+                    file_lines_cache[fp] = []
+            rhs = _extract_local_var_rhs(file_lines_cache[fp], int(start_line), line_no, arg0_text)
+            if rhs is not None:
+                if _is_rel(_unquote_arg(rhs)):
+                    sites.add((fp, line_no))
+                continue
+        const_val = literal_consts_by_file.get(fp, {}).get(arg0_text)
+        if _is_rel(const_val):
+            sites.add((fp, line_no))
+    return sites
 
 
 def _is_frontend_api_call(
@@ -1217,6 +1297,7 @@ def _collect_infra_boundaries(
         rule_id: str | None = None,
     ) -> str:
         bid = _boundary_id(boundary, canonical)
+        stores_data, leaves_system = boundary_properties(boundary, canonical, kind=kind)
         rec = boundaries.setdefault(
             bid,
             {
@@ -1226,6 +1307,8 @@ def _collect_infra_boundaries(
                 "label": label,
                 "evidence": set(),
                 "rule_ids": set(),
+                "stores_data": stores_data,
+                "leaves_system": leaves_system,
             },
         )
         rec["evidence"].add(evidence)
@@ -2671,7 +2754,12 @@ def build_graph(
         _bound_entry(row, callers_by_file, module_fq_by_file, block_fq_by_file_line)
         for row in entrypoint_rows
     ]
-    non_frontend_files = _non_frontend_files(all_file_rows, entrypoint_rows, all_fact_rows, repo)
+    non_frontend_files, frontend_files = _classify_frontend_backend_files(
+        all_file_rows, entrypoint_rows, all_fact_rows, repo
+    )
+    boundary_symbols_by_file = _symbol_index(
+        symbol_rows, [r for r in synthetic_rows if r.get("kind") == "block"]
+    )
     entrypoint_rows = [
         ep
         for ep in entrypoint_rows
@@ -2737,16 +2825,25 @@ def build_graph(
         repo=repo,
     )
     wrapper_internal_sites = {
-        site
-        for site in wrapper_analysis["wrapper_internal_sites"]
-        if site[0] not in non_frontend_files
+        site for site in wrapper_analysis["wrapper_internal_sites"] if site[0] in frontend_files
     }
-    suppressed_http_sites = {
-        (ep["file_path"], int(ep["line"]))
-        for ep in entrypoint_rows
-        if _is_frontend_api_call(ep, non_frontend_files)
-        and not _is_absolute_http_url(str(ep.get("route_or_trigger") or ""))
-    } | wrapper_internal_sites
+    relative_fetch_sites = _relative_fetch_sites(
+        all_fact_rows,
+        boundary_symbols_by_file,
+        symbols_by_fqname,
+        wrapper_analysis["literal_consts_by_file"],
+        repo,
+    )
+    suppressed_http_sites = (
+        {
+            (ep["file_path"], int(ep["line"]))
+            for ep in entrypoint_rows
+            if _is_frontend_api_call(ep, non_frontend_files)
+            and not _is_absolute_http_url(str(ep.get("route_or_trigger") or ""))
+        }
+        | wrapper_internal_sites
+        | relative_fetch_sites
+    )
     call_arg_overrides = collect_call_arg_site_overrides(
         all_fact_rows,
         rules=active_boundary_rules,
@@ -2781,7 +2878,7 @@ def build_graph(
     boundaries, boundary_candidates = _collect_boundaries(
         [*ref_rows, *fact_calls],
         unresolved_rows,
-        symbols_by_file,
+        boundary_symbols_by_file,
         symbols_by_fqname,
         rules=active_boundary_rules,
         classifier=boundary_classifier,
@@ -2823,7 +2920,7 @@ def build_graph(
     boundary_candidates.extend(
         resolve_receiver_boundary_candidates(
             all_fact_rows,
-            symbols_by_file,
+            boundary_symbols_by_file,
             repo=repo,
             rules=active_boundary_rules,
             classifier=boundary_classifier,
@@ -2853,7 +2950,7 @@ def build_graph(
             file_rows,
             all_fact_rows,
             boundary_candidates,
-            symbols_by_file,
+            boundary_symbols_by_file,
             symbols_by_fqname,
             repo=repo,
             part_names=sidecar_part_names,
@@ -2864,7 +2961,7 @@ def build_graph(
             csharp_test_dirs=csharp_test_dirs,
         )
     )
-    config_symbols_by_file = {fp: list(syms) for fp, syms in symbols_by_file.items()}
+    config_symbols_by_file = {fp: list(syms) for fp, syms in boundary_symbols_by_file.items()}
     for sym in symbol_rows:
         if sym.get("kind") == "record":
             config_symbols_by_file.setdefault(sym["file_path"], []).append(sym)
@@ -3459,11 +3556,17 @@ def build_graph(
                 continue
             if has_edges is not None and (boundary_id in incident_targets) != has_edges:
                 continue
+            canonical = str(record.get("canonical") or boundary_id.split(":", 1)[-1])
+            stores_data, leaves_system = boundary_properties(
+                which, canonical, kind=str(record.get("kind") or "")
+            )
             entry: dict[str, Any] = {
                 "id": boundary_id,
                 "kind": record["kind"],
                 "label": record["label"],
                 "evidence": sorted(record["evidence"]),
+                "stores_data": record.get("stores_data", stores_data),
+                "leaves_system": record.get("leaves_system", leaves_system),
             }
             if record.get("rule_ids"):
                 entry["rule_id"] = min(record["rule_ids"])

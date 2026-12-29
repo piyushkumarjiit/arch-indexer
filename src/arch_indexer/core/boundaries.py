@@ -123,6 +123,22 @@ def _dedup_boundary_edges(raw_edges: Iterable[dict[str, Any]]) -> list[dict[str,
     return deduped
 
 
+_DUAL_PROPERTY_KINDS: frozenset[str] = frozenset(
+    {"queue", "filesystem", "object", "object_store", "file_store"}
+)
+
+
+def boundary_properties(boundary: str, canonical: str, *, kind: str = "") -> tuple[bool, bool]:
+    """Return ``(stores_data, leaves_system)`` properties for a boundary."""
+    if boundary != "datastore":
+        return False, True
+    k = kind.strip().lower()
+    c = canonical.strip().lower()
+    if k in _DUAL_PROPERTY_KINDS and c != "filesystem":
+        return True, True
+    return True, False
+
+
 def _boundary_id(boundary: str, canonical: str) -> str:
     """Deterministic graph id for a data store or external sink."""
     return ("ds:" if boundary == "datastore" else "ext:") + canonical
@@ -136,6 +152,7 @@ def _record_boundary_evidence(
 ) -> str:
     boundary, kind, canonical, label, rule_id = classified
     target_id = _boundary_id(boundary, canonical)
+    stores_data, leaves_system = boundary_properties(boundary, canonical, kind=kind)
     record = boundaries.setdefault(
         target_id,
         {
@@ -146,6 +163,8 @@ def _record_boundary_evidence(
             "evidence": set(),
             "call_evidence": set(),
             "rule_ids": set(),
+            "stores_data": stores_data,
+            "leaves_system": leaves_system,
         },
     )
     record["evidence"].add(f"{file_path}:{line}")
@@ -729,6 +748,28 @@ def _analyze_go_new_request_sites(
     return proved_sites, suppressed_do_sites, hosts_by_site
 
 
+def _is_shadowed_fetch_call(
+    fact: dict[str, Any],
+    symbols_by_fqname: dict[str, dict[str, Any]],
+) -> bool:
+    """Return True when a bare ``fetch(...)`` call is shadowed by a local or module binding."""
+    extra = _json_dict_safe(fact.get("extra_json"))
+    params = extra.get("enclosing_params")
+    if isinstance(params, list) and "fetch" in params:
+        return True
+    name_fq = str(fact.get("name_fqname") or "")
+    sym = symbols_by_fqname.get(name_fq)
+    if sym is None:
+        return False
+    if sym.get("kind") == "method":
+        return False
+    if "." in name_fq:
+        parent = symbols_by_fqname.get(name_fq.rsplit(".", 1)[0])
+        if parent is not None and parent.get("kind") == "class":
+            return False
+    return True
+
+
 def _collect_boundaries(
     ref_rows: list[dict[str, Any]],
     unresolved_rows: list[dict[str, Any]],
@@ -766,6 +807,13 @@ def _collect_boundaries(
         (row["file_path"], int(row["line"]))
         for row in ref_rows
         if row.get("ref_kind") in ("type", "import")
+    }
+    shadowed_fetch_sites = {
+        (str(fact["file_path"]), int(fact["line"]))
+        for fact in (fact_rows or ())
+        if fact.get("kind") == "call"
+        and str(fact.get("name_text") or "").strip() == "fetch"
+        and _is_shadowed_fetch_call(fact, symbols_by_fqname)
     }
 
     def consider(
@@ -891,6 +939,8 @@ def _collect_boundaries(
             continue
         fp = row["file_path"]
         line_no = int(row["line"])
+        if fqname == "fetch" and (fp, line_no) in shadowed_fetch_sites:
+            continue
         if fp.endswith(".go") and (
             (
                 (fp, line_no) in go_suppressed_do_sites
@@ -948,6 +998,8 @@ def _collect_boundaries(
         ):
             continue
         rk = row.get("ref_kind")
+        if raw_sym == "fetch" and (fp, line_no) in shadowed_fetch_sites:
+            continue
         b_sym = row.get("boundary_symbol")
         if (
             b_sym is None
@@ -1095,6 +1147,7 @@ def _java_send_wrapper_candidates(
             (boundary, kind, canonical, label, rule_id), token = hit
             target_id = _boundary_id(boundary, canonical)
             if boundaries is not None:
+                stores_data, leaves_system = boundary_properties(boundary, canonical, kind=kind)
                 rec = boundaries.setdefault(
                     target_id,
                     {
@@ -1104,6 +1157,8 @@ def _java_send_wrapper_candidates(
                         "label": label,
                         "evidence": set(),
                         "rule_ids": set(),
+                        "stores_data": stores_data,
+                        "leaves_system": leaves_system,
                     },
                 )
                 rec["evidence"].add(f"{file_path}:{line}")
