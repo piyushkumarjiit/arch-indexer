@@ -1209,3 +1209,158 @@ def test_unreadable_file_is_reported_not_skipped(tmp_path: Path) -> None:
     text = format_report(report)
     assert "unparsed_files" in text
     assert "missing.py" in text
+
+
+def test_go_selector_calls_are_real_calls_not_mentions(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    app_src = "package p\n\nfunc main(x Svc) {\n\tx.Bar()\n}\n"
+    svc_src = "package p\n\ntype Svc struct{}\n\nfunc (Svc) Bar() {}\n"
+    app_sha = _write_repo_file(repo, "app.go", app_src)
+    svc_sha = _write_repo_file(repo, "svc.go", svc_src)
+
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[
+            _file_rec("app.go", language="go", sha256=app_sha),
+            _file_rec("svc.go", language="go", sha256=svc_sha),
+        ],
+        symbols=[
+            _sym_rec("p.main", "main", "app.go", 3, end_line=5),
+            _sym_rec("p.Svc.Bar", "Bar", "svc.go", 5, end_line=5, kind="method"),
+        ],
+        call_edges=[_edge_rec("p.main", "p.Svc.Bar", "app.go", 4)],
+        references=[_ref_rec("p.Svc.Bar", "app.go", 4, 3)],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("app.go", language="go", sha256=app_sha, tier="tree-sitter"),
+            _file_rec("svc.go", language="go", sha256=svc_sha, tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("p.main", "main", "app.go", 3, end_line=5),
+            _sym_rec("p.Svc.Bar", "Bar", "svc.go", 5, end_line=5, kind="method"),
+        ],
+    )
+
+    report = compare_indexes(a_db, b_db, repo_root=repo)
+    go = report["languages"]["go"]
+    assert go["missed"] == 1
+    assert go["mentions"] == 0
+    assert go["recall"] == 0.0
+
+
+def test_rust_field_and_generic_calls_are_real_calls_not_mentions(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    app_src = "fn main(x: Svc) {\n    x.foo();\n    g::<u8>();\n}\n"
+    lib_src = "pub struct Svc;\nimpl Svc { pub fn foo(&self) {} }\npub fn g<T>() {}\n"
+    app_sha = _write_repo_file(repo, "app.rs", app_src)
+    lib_sha = _write_repo_file(repo, "lib.rs", lib_src)
+
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[
+            _file_rec("app.rs", language="rust", sha256=app_sha),
+            _file_rec("lib.rs", language="rust", sha256=lib_sha),
+        ],
+        symbols=[
+            _sym_rec("app::main", "main", "app.rs", 1, end_line=4),
+            _sym_rec("lib::Svc::foo", "foo", "lib.rs", 2, end_line=2, kind="method"),
+            _sym_rec("lib::g", "g", "lib.rs", 3, end_line=3),
+        ],
+        call_edges=[
+            _edge_rec("app::main", "lib::Svc::foo", "app.rs", 2),
+            _edge_rec("app::main", "lib::g", "app.rs", 3),
+        ],
+        references=[
+            _ref_rec("lib::Svc::foo", "app.rs", 2, 6),
+            _ref_rec("lib::g", "app.rs", 3, 4),
+        ],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("app.rs", language="rust", sha256=app_sha, tier="tree-sitter"),
+            _file_rec("lib.rs", language="rust", sha256=lib_sha, tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("app::main", "main", "app.rs", 1, end_line=4),
+            _sym_rec("lib::Svc::foo", "foo", "lib.rs", 2, end_line=2, kind="method"),
+            _sym_rec("lib::g", "g", "lib.rs", 3, end_line=3),
+        ],
+    )
+
+    report = compare_indexes(a_db, b_db, repo_root=repo)
+    rs = report["languages"]["rust"]
+    assert rs["missed"] == 2
+    assert rs["mentions"] == 0
+    assert rs["recall"] == 0.0
+
+
+def test_csharp_invocations_and_generics_are_real_calls_not_mentions(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    app_src = (
+        "class App {\n"
+        "  void Main(Svc x) {\n"
+        "    Foo();\n"
+        "    x.Bar();\n"
+        "    M<int>();\n"
+        "    x.Gen<int>();\n"
+        "  }\n"
+        "}\n"
+    )
+    lib_src = (
+        "class Svc {\n"
+        "  public void Bar() {}\n"
+        "  public void Gen<T>() {}\n"
+        "}\n"
+    )
+    app_sha = _write_repo_file(repo, "App.cs", app_src)
+    lib_sha = _write_repo_file(repo, "Svc.cs", lib_src)
+
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[
+            _file_rec("App.cs", language="csharp", sha256=app_sha),
+            _file_rec("Svc.cs", language="csharp", sha256=lib_sha),
+        ],
+        symbols=[
+            _sym_rec("App.Main", "Main", "App.cs", 2, end_line=7, kind="method"),
+            _sym_rec("App.Foo", "Foo", "App.cs", 8, end_line=8, kind="method"),
+            _sym_rec("App.M", "M", "App.cs", 8, end_line=8, kind="method"),
+            _sym_rec("Svc.Bar", "Bar", "Svc.cs", 2, end_line=2, kind="method"),
+            _sym_rec("Svc.Gen", "Gen", "Svc.cs", 3, end_line=3, kind="method"),
+        ],
+        call_edges=[
+            _edge_rec("App.Main", "App.Foo", "App.cs", 3),
+            _edge_rec("App.Main", "Svc.Bar", "App.cs", 4),
+            _edge_rec("App.Main", "App.M", "App.cs", 5),
+            _edge_rec("App.Main", "Svc.Gen", "App.cs", 6),
+        ],
+        references=[
+            _ref_rec("App.Foo", "App.cs", 3, 4),
+            _ref_rec("Svc.Bar", "App.cs", 4, 6),
+            _ref_rec("App.M", "App.cs", 5, 4),
+            _ref_rec("Svc.Gen", "App.cs", 6, 6),
+        ],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("App.cs", language="csharp", sha256=app_sha, tier="tree-sitter"),
+            _file_rec("Svc.cs", language="csharp", sha256=lib_sha, tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("App.Main", "Main", "App.cs", 2, end_line=7, kind="method"),
+            _sym_rec("App.Foo", "Foo", "App.cs", 8, end_line=8, kind="method"),
+            _sym_rec("App.M", "M", "App.cs", 8, end_line=8, kind="method"),
+            _sym_rec("Svc.Bar", "Bar", "Svc.cs", 2, end_line=2, kind="method"),
+            _sym_rec("Svc.Gen", "Gen", "Svc.cs", 3, end_line=3, kind="method"),
+        ],
+    )
+
+    report = compare_indexes(a_db, b_db, repo_root=repo)
+    cs = report["languages"]["csharp"]
+    assert cs["missed"] == 4
+    assert cs["mentions"] == 0
+    assert cs["recall"] == 0.0

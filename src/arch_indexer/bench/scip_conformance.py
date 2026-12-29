@@ -123,6 +123,7 @@ _TERMINAL_NAME_TYPES = frozenset(
         "identifier",
         "property_identifier",
         "private_property_identifier",
+        "field_identifier",
         "type_identifier",
         "jsx_identifier",
         "super",
@@ -141,22 +142,21 @@ def _terminal_name_node(node: Node | None) -> Node | None:
             node = node.child_by_field_name("attribute")
         elif ntype == "member_expression":
             node = node.child_by_field_name("property")
-        elif ntype == "field_access":
+        elif ntype in ("field_access", "selector_expression", "field_expression"):
             node = node.child_by_field_name("field")
-        elif ntype == "scoped_identifier":
+        elif ntype in ("scoped_identifier", "member_access_expression", "qualified_name"):
             node = node.child_by_field_name("name")
-        elif ntype == "scoped_type_identifier":
+        elif ntype == "generic_function":
+            node = node.child_by_field_name("function")
+        elif ntype in ("scoped_type_identifier", "jsx_namespace_name"):
             named = [c for c in node.children if c.is_named]
             node = named[-1] if named else None
-        elif ntype == "generic_type":
+        elif ntype in ("generic_type", "generic_name", "index_expression"):
             named = [c for c in node.children if c.is_named]
             node = named[0] if named else None
         elif ntype in ("parenthesized_expression", "non_null_expression"):
             named = [c for c in node.children if c.is_named]
             node = named[0] if len(named) == 1 else None
-        elif ntype == "jsx_namespace_name":
-            named = [c for c in node.children if c.is_named]
-            node = named[-1] if named else None
         else:
             return None
     return None
@@ -170,7 +170,7 @@ def _extract_call_positions(root: Node, lines: LineColumns) -> set[tuple[int, in
         node = pending.pop()
         ntype = node.type
         target: Node | None = None
-        if ntype in ("call", "call_expression"):
+        if ntype in ("call", "call_expression", "invocation_expression"):
             target = _terminal_name_node(node.child_by_field_name("function"))
         elif ntype == "new_expression":
             target = _terminal_name_node(node.child_by_field_name("constructor"))
