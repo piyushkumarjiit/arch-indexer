@@ -6,21 +6,51 @@ from arch_indexer.core.columns import _utf8_column_index
 from arch_indexer.core.flask_hooks import HookReader
 
 
-def _slow(line: str, column: int) -> int:
-    seen = 0
-    for index, char in enumerate(line):
-        if seen >= column:
-            return index
-        seen += len(char.encode("utf-8", "surrogatepass"))
-    return len(line)
-
-
 @pytest.mark.parametrize(
-    "line", ["", "abc = f(x)", "\u00e9 = f(x)", "x = '\U0001f600' + y", "\udc80a"]
+    ("line", "column", "expected"),
+    [
+        # Empty string: negative, zero, and out-of-range offsets clamp to 0.
+        ("", -1, 0),
+        ("", 0, 0),
+        ("", 1, 0),
+        # ASCII fast-path: 1 byte per char, clamped to [0, len(line)].
+        ("abc", -2, 0),
+        ("abc", 0, 0),
+        ("abc", 1, 1),
+        ("abc", 3, 3),
+        ("abc", 4, 3),
+        # 2-byte UTF-8 'é' (bytes 1..3 in "aéb").
+        ("a\u00e9b", -1, 0),
+        ("a\u00e9b", 0, 0),
+        ("a\u00e9b", 1, 1),
+        ("a\u00e9b", 2, 2),
+        ("a\u00e9b", 3, 2),
+        ("a\u00e9b", 4, 3),
+        ("a\u00e9b", 5, 3),
+        # 4-byte UTF-8 '😀' (bytes 0..4 in "😀x").
+        ("\U0001f600x", -1, 0),
+        ("\U0001f600x", 0, 0),
+        ("\U0001f600x", 1, 1),
+        ("\U0001f600x", 2, 1),
+        ("\U0001f600x", 3, 1),
+        ("\U0001f600x", 4, 1),
+        ("\U0001f600x", 5, 2),
+        ("\U0001f600x", 10, 2),
+        # 3-byte lone surrogate under surrogatepass (bytes 0..3 in "\udc80a").
+        ("\udc80a", -1, 0),
+        ("\udc80a", 0, 0),
+        ("\udc80a", 1, 1),
+        ("\udc80a", 2, 1),
+        ("\udc80a", 3, 1),
+        ("\udc80a", 4, 2),
+        ("\udc80a", 6, 2),
+    ],
 )
-def test_column_index_is_the_same_for_ascii_and_other_lines(line: str) -> None:
-    for column in range(len(line.encode("utf-8", "surrogatepass")) + 3):
-        assert _utf8_column_index(line, column) == (_slow(line, column) if column else 0)
+def test_utf8_column_index_matches_worked_byte_offsets(
+    line: str, column: int, expected: int
+) -> None:
+    """Worked UTF-8 byte-offset examples for _utf8_column_index(line, column)."""
+    assert _utf8_column_index(line, column) == expected
 
 
 class _Counting(HookReader):
