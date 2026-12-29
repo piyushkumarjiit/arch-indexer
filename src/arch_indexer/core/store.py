@@ -112,6 +112,7 @@ TABLE_REGISTRY: dict[str, TableSpec] = {
             "fallback_reason",
             "unit_id",
             "ecosystem",
+            "api_hash",
         ),
         required_columns=frozenset({"path", "language", "sha256", "line_count", "module", "tier"}),
         upsert_mode="replace",
@@ -420,7 +421,8 @@ CREATE TABLE IF NOT EXISTS files (
     tier TEXT NOT NULL,
     fallback_reason TEXT,
     unit_id TEXT,
-    ecosystem TEXT
+    ecosystem TEXT,
+    api_hash TEXT
 );
 
 CREATE TABLE IF NOT EXISTS symbols (
@@ -715,7 +717,7 @@ class IndexStore:
     def _ensure_v2_columns(self) -> None:
         """Add additive MINOR v2 columns when opening an older v2 index.db."""
         additions = {
-            "files": [("ecosystem", "TEXT")],
+            "files": [("ecosystem", "TEXT"), ("api_hash", "TEXT")],
             "references": [("ref_role", "TEXT")],
             "entrypoints": [
                 ("auth_status", "TEXT"),
@@ -1197,7 +1199,9 @@ class IndexStore:
 
     def get_file_records(self, *, include_unit_id: bool = False) -> list[dict[str, Any]]:
         """Return every indexed file record in deterministic path order."""
-        cols = "path, language, sha256, line_count, module, tier, fallback_reason"
+        present = {row[1] for row in self.conn.execute('PRAGMA table_info("files")').fetchall()}
+        api_hash_sql = "api_hash" if "api_hash" in present else "NULL AS api_hash"
+        cols = f"path, language, sha256, line_count, module, tier, fallback_reason, {api_hash_sql}"
         if include_unit_id:
             cols += ", unit_id"
         return self.query_dicts(f"SELECT {cols} FROM files ORDER BY path")

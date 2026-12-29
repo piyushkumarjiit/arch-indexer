@@ -71,6 +71,7 @@ from arch_indexer.plugins.base import (
     IndexingTier,
     IndexResult,
     IndexUnit,
+    LanguagePlugin,
     build_fqname_prefixes,
     build_name_table,
     module_with_parents,
@@ -366,7 +367,29 @@ def _hydrated_file_record(record: dict[str, Any]) -> dict[str, Any]:
         "fallback_reason": record.get("fallback_reason"),
         "unit_id": record.get("unit_id"),
         "ecosystem": record.get("ecosystem"),
+        "api_hash": record.get("api_hash"),
     }
+
+
+def _compute_api_changed_rels(
+    plugin: LanguagePlugin,
+    path_by_rel: dict[str, Path],
+    rels: list[str],
+    prev_files: dict[str, dict[str, Any]],
+) -> list[str] | None:
+    if type(plugin).api_signature_hash is LanguagePlugin.api_signature_hash:
+        return None
+    out: list[str] = []
+    for rel in rels:
+        try:
+            data = path_by_rel[rel].read_bytes()
+        except OSError:
+            out.append(rel)
+            continue
+        new_hash = plugin.api_signature_hash(rel, data)
+        if new_hash is None or new_hash != prev_files.get(rel, {}).get("api_hash"):
+            out.append(rel)
+    return out
 
 
 def _load_previous_index(
@@ -533,7 +556,13 @@ def _build_unit_plans(
             )
         ]
         if changed_rels:
-            changed_rels = plugin.partial_reindex_paths(path_by_rel, changed_rels)
+            api_changed = _compute_api_changed_rels(plugin, path_by_rel, changed_rels, prev_files)
+            if api_changed is not None:
+                changed_rels = plugin.partial_reindex_paths(
+                    path_by_rel, changed_rels, api_changed_rels=api_changed
+                )
+            else:
+                changed_rels = plugin.partial_reindex_paths(path_by_rel, changed_rels)
             sub_unit = IndexUnit(
                 unit_id=unit.unit_id,
                 name=unit.name,
@@ -795,7 +824,17 @@ def _promote_impacted_dependents(
             ):
                 expanded = set(plan.path_by_rel)
             else:
-                expanded = set(plan.plugin.partial_reindex_paths(plan.path_by_rel, matching))
+                api_changed = _compute_api_changed_rels(
+                    plan.plugin, plan.path_by_rel, matching, prev_files
+                )
+                if api_changed is not None:
+                    expanded = set(
+                        plan.plugin.partial_reindex_paths(
+                            plan.path_by_rel, matching, api_changed_rels=api_changed
+                        )
+                    )
+                else:
+                    expanded = set(plan.plugin.partial_reindex_paths(plan.path_by_rel, matching))
             new_files = expanded - all_reindexed
             if new_files:
                 impacted.update(new_files)

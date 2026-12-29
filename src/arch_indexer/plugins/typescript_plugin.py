@@ -85,6 +85,7 @@ from arch_indexer.plugins.base import (
     ecosystem_for_language,
     relations_from_inherits_facts,
 )
+from arch_indexer.plugins.ts_value_types import TsValueTypes, ts_api_signature_hash
 
 TS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
 
@@ -3630,14 +3631,15 @@ def _resolve_symbol_ref(
             return local_fqname
         if text.split(".", 1)[0] not in bound_names and text in known_names:
             return known_names[text]
-    if case_insensitive_import and "." in text:
+    if case_insensitive_import and not shadowed and "." in text:
         head, rest = text.split(".", 1)
-        hl = head.lower()
-        for alias in sorted(file_imports, key=len, reverse=True):
-            if alias.lower() == hl and (not shadowed or alias != head):
-                cand = f"{file_imports[alias]}.{rest}"
-                if cand in known_fqnames:
-                    return cand
+        if head not in bound_names:
+            hl = head.lower()
+            for alias in sorted(file_imports, key=len, reverse=True):
+                if alias.lower() == hl:
+                    cand = f"{file_imports[alias]}.{rest}"
+                    if cand in known_fqnames:
+                        return cand
     return text
 
 
@@ -6719,8 +6721,17 @@ class TypeScriptPlugin(LanguagePlugin):
     def name(self) -> str:
         return "typescript"
 
+    def api_signature_hash(self, rel: str, data: bytes) -> str | None:
+        """Return a hash of a TypeScript file's cross-file type surface."""
+        tree = self._get_parser_for_path(rel).parse(data)
+        return ts_api_signature_hash(tree.root_node)
+
     def partial_reindex_paths(
-        self, path_by_rel: dict[str, Path], changed_rels: list[str]
+        self,
+        path_by_rel: dict[str, Path],
+        changed_rels: list[str],
+        *,
+        api_changed_rels: list[str] | None = None,
     ) -> list[str]:
         """Widen a partial re-index so NestJS routes see the unit's bootstrap config.
 
@@ -6765,6 +6776,8 @@ class TypeScriptPlugin(LanguagePlugin):
         changed_autoload = any(_is_autoload(_read(rel)) for rel in changed_rels)
         changed_fastify = any(_is_fastify_route(_read(rel)) for rel in changed_rels)
         importers = _with_importers(changed_rels, path_by_rel, _read)
+        api_rels = changed_rels if api_changed_rels is None else api_changed_rels
+        api_importers = _with_importers(api_rels, path_by_rel, _read) if api_rels else set()
         changed_express = any(_is_express(_read(rel)) for rel in importers) or (
             any(_is_express(_read(rel)) for rel in path_by_rel)
             and any(_EXPRESS_ROUTE_MARKER.search(_read(rel)) for rel in importers)
@@ -6783,8 +6796,8 @@ class TypeScriptPlugin(LanguagePlugin):
             and not changed_login
             and not fastify_files
         ):
-            return changed_rels
-        widened = set(changed_rels) | fastify_files | guarded
+            return sorted(set(changed_rels) | api_importers)
+        widened = set(changed_rels) | api_importers | fastify_files | guarded
         if changed_express or changed_login:
             widened |= importers
             hono_files = {
@@ -7028,6 +7041,8 @@ class TypeScriptPlugin(LanguagePlugin):
 
             module_name = _module_name(rel_path)
 
+            parser = self._get_parser_for_path(rel_path)
+            tree = parser.parse(source_bytes)
             file_records.append(
                 {
                     "path": rel_path,
@@ -7038,11 +7053,10 @@ class TypeScriptPlugin(LanguagePlugin):
                     "tier": IndexingTier.TIER2.value,
                     "fallback_reason": "tool_unavailable",
                     "ecosystem": ecosystem_for_language("typescript"),
+                    "api_hash": ts_api_signature_hash(tree.root_node),
                 }
             )
 
-            parser = self._get_parser_for_path(rel_path)
-            tree = parser.parse(source_bytes)
             self._collect_definitions(
                 tree.root_node,
                 source_bytes,
@@ -7642,6 +7656,15 @@ class TypeScriptPlugin(LanguagePlugin):
             _barrel_target_resolver,
         )
         express_layers = _ExpressLayers(aliases=express_export_aliases)
+        value_types = TsValueTypes(
+            _load,
+            lambda spec, cur: _resolve_ts_import(spec, cur, known_files, ts_resolver),
+            _barrel_target_resolver,
+            _module_name,
+            known_fqnames,
+            _import_specifiers,
+            _collect_scope_names,
+        )
 
         def _project_code() -> list[bytes]:
             return [
@@ -7689,6 +7712,7 @@ class TypeScriptPlugin(LanguagePlugin):
                 nest_guards=nest_guards,
                 express_layers=express_layers,
                 callable_fqnames=callable_fqnames,
+                value_types=value_types,
             )
 
         hono = _HonoApps(_ExpressLayers(semantics=HONO_SEMANTICS, hono=HonoProject()))
@@ -7858,6 +7882,7 @@ class TypeScriptPlugin(LanguagePlugin):
         nest_guards: _NestGuards | None = None,
         express_layers: _ExpressLayers | None = None,
         callable_fqnames: set[str] | None = None,
+        value_types: TsValueTypes | None = None,
     ) -> None:
         """Extract imports, call refs, Express/Fastify entrypoints, and fetch/axios callers."""
         columns = LineColumns(source_bytes)
@@ -8168,6 +8193,11 @@ class TypeScriptPlugin(LanguagePlugin):
                     cand = f"{fastify_decorated_vars[d_parts[0]]}.{d_parts[1]}"
                     if cand in known_fqnames:
                         target_fqname = cand
+
+            if value_types is not None and target_fqname not in known_fqnames and "." in fn_text:
+                vt_target = value_types.target(rel_path, fn_node)
+                if vt_target is not None:
+                    target_fqname = vt_target
 
             tok = callee_token_node(fn_node)
             references.append(

@@ -215,6 +215,10 @@ class LanguagePlugin(abc.ABC):
         """Pre-extract file and symbol records for a unit."""
         return [], []
 
+    def api_signature_hash(self, rel: str, data: bytes) -> str | None:
+        """Return a hash of a file's cross-file type surface, or None if unsupported."""
+        return None
+
     def partial_reindex_paths(
         self, path_by_rel: dict[str, Path], changed_rels: list[str]
     ) -> list[str]:
