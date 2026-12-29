@@ -359,9 +359,7 @@ def _run_blast_radius_query(
     list[dict[str, Any]],
     list[dict[str, Any]],
 ]:
-    depths, edges = _bfs_call_edges(
-        conn, seeds, "backward", max_depth, include_tests, max_nodes
-    )
+    depths, edges = _bfs_call_edges(conn, seeds, "backward", max_depth, include_tests, max_nodes)
     fqs = sorted(depths)
     sym_files: dict[str, str] = {}
     if fqs:
