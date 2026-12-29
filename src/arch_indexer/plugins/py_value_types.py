@@ -17,6 +17,18 @@ _OPTIONAL_RE = re.compile(r"^(?:typing\.)?Optional\[(.+)\]$")
 _TUPLE_RE = re.compile(r"^(?:typing\.)?[Tt]uple\[([\w.]+),.*\]$")
 _IDENT_DOTTED_RE = re.compile(r"^[\w.]+$")
 _NARROW_CALLS = frozenset({"isinstance", "issubclass", "type"})
+_TARGET_GROUPS = frozenset(
+    {
+        "tuple_pattern",
+        "list_pattern",
+        "pattern_list",
+        "list_splat_pattern",
+        "as_pattern_target",
+        "expression_list",
+        "tuple",
+        "list",
+    }
+)
 _ALLOWED_METHOD_DECOS = frozenset({"", "@staticmethod", "@classmethod"})
 
 
@@ -101,7 +113,48 @@ def _collect_top_defs(root: Node) -> dict[str, list[Node | None]]:
             nm = _text(ch.child_by_field_name("name"))
             if nm:
                 defs.setdefault(nm, []).append(ch)
+        elif ch.type != "import_statement" and ch.type != "import_from_statement":
+            for nm in _scope_bindings(ch):
+                defs.setdefault(nm, []).append(None)
     return defs
+
+
+def _target_nodes(node: Node | None) -> list[Node]:
+    """Return the names and attributes a target binds, looking inside tuples and lists."""
+    if node is None:
+        return []
+    if node.type in ("identifier", "attribute"):
+        return [node]
+    if node.type in _TARGET_GROUPS:
+        return [t for child in node.named_children for t in _target_nodes(child)]
+    return []
+
+
+def _bound_targets(node: Node) -> list[Node]:
+    """Return the targets bound by ``node`` itself: assignment, loop, ``as``, walrus or ``del``."""
+    if node.type in ("assignment", "augmented_assignment", "for_statement"):
+        return _target_nodes(node.child_by_field_name("left"))
+    if node.type == "as_pattern":
+        return _target_nodes(node.child_by_field_name("alias"))
+    if node.type == "named_expression":
+        return _target_nodes(node.child_by_field_name("name"))
+    if node.type == "delete_statement":
+        return [t for child in node.named_children for t in _target_nodes(child)]
+    return []
+
+
+def _scope_bindings(node: Node) -> list[str]:
+    """Return names bound in the scope of ``node``, not entering functions or classes."""
+    names: list[str] = []
+    stack: list[Node] = [node]
+    while stack:
+        cur = stack.pop()
+        if cur.type in ("function_definition", "class_definition"):
+            names.append(_text(cur.child_by_field_name("name")))
+            continue
+        names += [_text(t) for t in _bound_targets(cur) if t.type == "identifier"]
+        stack.extend(cur.named_children)
+    return names
 
 
 def _class_members(cls_node: Node) -> list[tuple[str, Node, str]]:
@@ -131,38 +184,39 @@ def _class_members(cls_node: Node) -> list[tuple[str, Node, str]]:
 
 
 def _collect_self_attr_sets(body: Node, attr: str) -> list[Node]:
-    """Collect assignments to ``self.<attr>`` inside a class body (skipping nested classes)."""
-    target = f"self.{attr}"
+    """Collect statements that bind ``attr`` on the instance (skipping nested classes)."""
     sets: list[Node] = []
-    stack: list[Node] = [body]
+    stack: list[tuple[Node, str]] = [(body, "self")]
     while stack:
-        node = stack.pop()
+        node, me = stack.pop()
         if node.type == "class_definition":
             continue
-        if node.type in ("assignment", "augmented_assignment"):
-            left = node.child_by_field_name("left")
-            if left is not None and _strip_ws(_text(left)) == target:
+        if node.type == "function_definition" and node.parent is not None:
+            holder = node.parent
+            if holder.type == "decorated_definition" and holder.parent is not None:
+                holder = holder.parent
+            params = node.child_by_field_name("parameters")
+            if holder == body and params is not None and params.named_children:
+                first = params.named_children[0]
+                me = _text(first if first.type == "identifier" else first.named_child(0))
+        for target in _bound_targets(node):
+            if target.type == "attribute" and _strip_ws(_text(target)) == f"{me}.{attr}":
                 sets.append(node)
-        stack.extend(node.named_children)
+        stack.extend((child, me) for child in node.named_children)
     return sets
 
 
-def _is_name_assigned(scope_node: Node, name: str) -> bool:
-    """Return True if ``name`` is assigned anywhere inside ``scope_node``."""
-    stack: list[Node] = [scope_node]
-    while stack:
-        node = stack.pop()
-        if node.type in ("function_definition", "class_definition") and node != scope_node:
+def _bound_below_class_level(body: Node, attr: str) -> bool:
+    """Return True if a class body binds ``attr`` inside ``if``, ``try``, ``for`` or a tuple."""
+    for st in body.named_children:
+        if st.type in ("function_definition", "class_definition", "decorated_definition"):
             continue
-        if node.type in ("assignment", "augmented_assignment"):
-            left = node.child_by_field_name("left")
-            if left is not None and _text(left) == name:
-                return True
-        elif node.type == "named_expression":
-            nm = node.child_by_field_name("name")
-            if nm is not None and _text(nm) == name:
-                return True
-        stack.extend(node.named_children)
+        if st.type == "expression_statement" and st.named_children:
+            left = st.named_children[0].child_by_field_name("left")
+            if left is not None and left.type == "identifier":
+                continue
+        if attr in _scope_bindings(st):
+            return True
     return False
 
 
@@ -188,27 +242,6 @@ def _param_names(fn_node: Node) -> set[str]:
             if nm is not None and nm.type == "identifier":
                 names.add(_text(nm))
     return names
-
-
-def _record_target_names(node: Node | None, counts: dict[str, int]) -> None:
-    """Increment assignment counts for identifier targets in ``node``."""
-    if node is None:
-        return
-    if node.type == "identifier":
-        nm = _text(node)
-        if nm:
-            counts[nm] = counts.get(nm, 0) + 1
-        return
-    if node.type in (
-        "tuple_pattern",
-        "list_pattern",
-        "pattern_list",
-        "as_pattern_target",
-        "list_splat_pattern",
-        "dictionary_splat_pattern",
-    ):
-        for child in node.named_children:
-            _record_target_names(child, counts)
 
 
 def _build_scope_info(scope_node: Node) -> dict[str, Any]:
@@ -241,19 +274,15 @@ def _build_scope_info(scope_node: Node) -> dict[str, Any]:
                     narrowed.add(_strip_ws(_text(arg0)))
             elif fn_name == "setattr" and args:
                 setattr_objs.add(_strip_ws(_text(args[0])))
-        elif node.type in ("assignment", "augmented_assignment"):
-            left = node.child_by_field_name("left")
-            if left is not None:
-                if left.type == "attribute":
-                    assigned_attrs.add(_strip_ws(_text(left)))
-                else:
-                    _record_target_names(left, assigned_counts)
-        elif node.type == "for_statement":
-            _record_target_names(node.child_by_field_name("left"), assigned_counts)
-        elif node.type == "as_pattern":
-            _record_target_names(node.child_by_field_name("alias"), assigned_counts)
-        elif node.type == "named_expression":
-            _record_target_names(node.child_by_field_name("name"), assigned_counts)
+        elif node.type == "match_statement":
+            for subject in node.children_by_field_name("subject"):
+                narrowed.add(_strip_ws(_text(subject)))
+        for target in _bound_targets(node):
+            name = _strip_ws(_text(target))
+            if target.type == "attribute":
+                assigned_attrs.add(name)
+            else:
+                assigned_counts[name] = assigned_counts.get(name, 0) + 1
 
         stack.extend(node.named_children)
 
@@ -408,7 +437,7 @@ class PyValueTypes:
         sets = _collect_self_attr_sets(body, attr)
         members = _class_members(cls_node)
         hits = [m for m in members if m[0] == attr]
-        if len(hits) > 1:
+        if len(hits) > 1 or _bound_below_class_level(body, attr):
             return None
         if hits:
             if sets:
@@ -443,6 +472,8 @@ class PyValueTypes:
             inside = init_fn.child_by_field_name("body")
             if (
                 len(sets) == 1
+                and sets[0].type == "assignment"
+                and _strip_ws(_text(sets[0].child_by_field_name("left"))) == f"self.{attr}"
                 and inside is not None
                 and inside.start_byte <= sets[0].start_byte < inside.end_byte
             ):
@@ -452,7 +483,7 @@ class PyValueTypes:
                 rhs = sets[0].child_by_field_name("right")
                 if rhs is not None and rhs.type == "identifier":
                     rhs_name = _text(rhs)
-                    if _is_name_assigned(inside, rhs_name):
+                    if _build_scope_info(init_fn)["assigned_counts"].get(rhs_name):
                         return None
                     params = init_fn.child_by_field_name("parameters")
                     for prm in params.named_children if params is not None else ():
@@ -466,13 +497,35 @@ class PyValueTypes:
             if sets:
                 return None
 
+        # All parents that have the attribute must agree: which one wins depends on the full
+        # method resolution order, and a parent whose type is unknown may be the winner.
+        found: str | None = None
         for base_fq in self.resolver.class_bases(cls_fq):
             if not self.resolver.is_class(base_fq):
-                return None
+                return found
             got = self.attr_type(base_fq, attr, depth + 1)
-            if got is not None:
-                return got
-        return None
+            if got is None and self._may_have_attr(base_fq, attr, depth + 1):
+                return None
+            if got is not None and found not in (None, got):
+                return None
+            found = found or got
+        return found
+
+    def _may_have_attr(self, cls_fq: str, attr: str, depth: int) -> bool:
+        """Return True if a class or one of its parents in the repository binds ``attr``."""
+        _, cls_node = self._class_node(cls_fq)
+        body = cls_node.child_by_field_name("body") if cls_node is not None else None
+        if body is None or depth > 8:
+            return True
+        return (
+            any(m[0] == attr for m in _class_members(cls_node))
+            or bool(_collect_self_attr_sets(body, attr))
+            or _bound_below_class_level(body, attr)
+            or any(
+                self.resolver.is_class(b) and self._may_have_attr(b, attr, depth + 1)
+                for b in self.resolver.class_bases(cls_fq)
+            )
+        )
 
     def _enclosing_scope(self, rel_path: str, root: Node, at_byte: int) -> Node:
         spans = self._fn_spans_cache.get(rel_path)
@@ -594,6 +647,8 @@ def _hash_class_surface(cls_node: Node, out: list[str]) -> None:
                 continue
         if node.type == "expression_statement" and node.named_children:
             node = node.named_children[0]
+        if node.type not in ("assignment", "function_definition", "class_definition"):
+            out.append(f"CB:{','.join(sorted(_scope_bindings(node)))}")
         if node.type == "assignment":
             left = _strip_ws(_text(node.child_by_field_name("left")))
             ann = _strip_ws(_text(node.child_by_field_name("type")))
@@ -625,18 +680,18 @@ def _hash_method_self_sets(body: Node, *, is_init: bool, out: list[str]) -> None
         node = stack.pop()
         if node.type == "class_definition":
             continue
-        if node.type in ("assignment", "augmented_assignment"):
-            left = node.child_by_field_name("left")
-            ltext = _strip_ws(_text(left))
-            if ltext.startswith("self.") and ltext.count(".") == 1:
-                if is_init:
+        for target in _bound_targets(node):
+            name = _strip_ws(_text(target))
+            if target.type == "attribute" and name.count(".") == 1:
+                if is_init and node.type == "assignment":
                     ann = _strip_ws(_text(node.child_by_field_name("type")))
+                    left = _strip_ws(_text(node.child_by_field_name("left")))
                     rhs = _strip_ws(_text(node.child_by_field_name("right")))
-                    sets.append(f"IS:{ltext}:{ann}:{rhs}")
+                    sets.append(f"IS:{left}:{ann}:{rhs}")
                 else:
-                    sets.append(f"MS:{ltext}")
-            elif is_init and left is not None and left.type == "identifier":
-                sets.append(f"IL:{_text(left)}")
+                    sets.append(f"MS:{node.type}:{name}")
+            elif is_init and target.type == "identifier":
+                sets.append(f"IL:{name}")
         stack.extend(node.named_children)
     if sets:
         out.extend(sorted(sets))
@@ -649,7 +704,8 @@ def py_api_signature_hash(root_node: Node) -> str:
         if ch.type in ("import_statement", "import_from_statement"):
             out.append(f"I:{_strip_ws(_text(ch))}")
             continue
-        if ch.type in ("if_statement", "try_statement"):
+        if ch.type in ("if_statement", "try_statement", "with_statement", "for_statement"):
+            out.append(f"TB:{','.join(sorted(_scope_bindings(ch)))}")
             stack = [ch]
             while stack:
                 n = stack.pop()

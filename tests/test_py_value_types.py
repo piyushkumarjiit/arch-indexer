@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from arch_indexer.config import RepoCachePaths
 from arch_indexer.core.store import IndexStore
 from arch_indexer.indexer import run_index
@@ -551,3 +553,140 @@ def test_walrus_rebind_and_pattern_target_reassignment(tmp_path: Path) -> None:
     assert calls.count("w.run") == 2
     assert "h.dep.run" in calls
     assert "s.dep.run" in calls
+
+
+_UNSAFE_VALUE_TYPE_CASES = {
+    "mro_first_base_unknown": (
+        "from m import A,B\n"
+        "def mk(): return B()\n"
+        "class P1:\n"
+        "    dep = mk()\n"
+        "class P2:\n"
+        "    dep: A\n"
+        "class H(P1,P2): pass\n"
+        "def f(h: H):\n"
+        "    h.dep.run()\n"
+    ),
+    "init_mro": (
+        "from m import A,B\n"
+        "class P1:\n"
+        "    def __init__(self, x): self.dep = x\n"
+        "class P2:\n"
+        "    dep: A\n"
+        "class H(P1,P2): pass\n"
+        "def f(h: H):\n"
+        "    h.dep.run()\n"
+    ),
+    "cond_member": (
+        "from m import A,B\n"
+        "import sys\n"
+        "class P:\n"
+        "    dep: A\n"
+        "class H(P):\n"
+        "    if sys.argv:\n"
+        "        dep = B()\n"
+        "def f(h: H):\n"
+        "    h.dep.run()\n"
+    ),
+    "other_self": (
+        "from m import A,B\n"
+        "class H:\n"
+        "    def __init__(me, d: A):\n"
+        "        me.dep = B()\n"
+        "class G(H):\n"
+        "    pass\n"
+        "class P:\n"
+        "    dep: A\n"
+        "class Z(H,P): pass\n"
+        "def f(z: Z):\n"
+        "    z.dep.run()\n"
+    ),
+    "cond_def": (
+        "from m import A,B\n"
+        "import sys\n"
+        "def mk() -> A: return A()\n"
+        "if sys.argv:\n"
+        "    def mk() -> B: return B()\n"
+        "def f():\n"
+        "    y = mk()\n"
+        "    y.run()\n"
+    ),
+    "match": (
+        "from m import A,C\n"
+        "def mk() -> A: return A()\n"
+        "def f():\n"
+        "    y = mk()\n"
+        "    match y:\n"
+        "        case C():\n"
+        "            y.run()\n"
+    ),
+    "global_del": (
+        "from m import A,B\n"
+        "class H:\n"
+        "    dep: A\n"
+        "def f(h: H, o):\n"
+        "    del h.dep\n"
+        "    o.patch(h)\n"
+        "    h.dep.run()\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_UNSAFE_VALUE_TYPE_CASES))
+def test_value_whose_type_can_change_is_never_linked(tmp_path: Path, name: str) -> None:
+    """Unclear parents, conditional members or definitions, ``match`` and ``del`` link nothing."""
+    files = {
+        "m.py": (
+            "class A:\n    def run(self): pass\n"
+            "class B:\n    def run(self): pass\n"
+            "class C(A):\n    def run(self): pass\n"
+        ),
+        "app.py": _UNSAFE_VALUE_TYPE_CASES[name],
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    runs = [c for c in _calls_for(res, "app.py") if c.endswith(".run")]
+    assert len(runs) == 1
+    assert not runs[0].startswith("m.")
+
+
+def test_agreeing_parents_still_give_the_type(tmp_path: Path) -> None:
+    """Parents that declare the same class keep the link, and an unrelated parent is ignored."""
+    files = {
+        "m.py": "class A:\n    def run(self): pass\n",
+        "app.py": (
+            "from m import A\n"
+            "class P1:\n    dep: A\n"
+            "class P2:\n    dep: A\n"
+            "class Q:\n    other = 1\n"
+            "class H(Q, P1, P2): pass\n"
+            "def f(h: H):\n    h.dep.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    assert "m.A.run" in _calls_for(res, "app.py")
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("class K:\n    dep: A\n", "class K:\n    if FLAG:\n        dep: A\n"),
+        (
+            "class K:\n    def __init__(self, d: A):\n        self.dep = d\n",
+            "class K:\n    def __init__(self, d: A):\n"
+            "        d, n = B(), 1\n        self.dep = d\n",
+        ),
+        ("def mk() -> A: ...\n", "def mk() -> A: ...\nif FLAG:\n    mk = other\n"),
+        (
+            "class K:\n    dep: A\n    def go(self): pass\n",
+            "class K:\n    dep: A\n    def go(self):\n        del self.dep\n",
+        ),
+    ],
+)
+def test_api_hash_changes_when_a_binding_becomes_unclear(before: str, after: str) -> None:
+    """Files that use the type are read again when the binding stops being certain."""
+    plugin = PythonPlugin()
+    assert plugin.api_signature_hash("k.py", before.encode()) != plugin.api_signature_hash(
+        "k.py", after.encode()
+    )
