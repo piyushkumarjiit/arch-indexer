@@ -895,7 +895,8 @@ def test_dependencies_mutation_clarification_4(tmp_path: Path) -> None:
         (
             "subclass_property_auto_error",
             _fa_app(
-                "class B(HTTPBearer):\n    @property\n    def auto_error(self): return False\nb = B()\n",
+                "class B(HTTPBearer):\n    @property\n"
+                "    def auto_error(self): return False\nb = B()\n",
                 "u=Depends(b)",
             ),
         ),
@@ -903,7 +904,8 @@ def test_dependencies_mutation_clarification_4(tmp_path: Path) -> None:
             "rebound_wraps_decorator",
             _fa_app(
                 "b = HTTPBearer()\n"
-                "def deco(fn):\n    @functools.wraps(fn)\n    def inner(*a, **k): return fn(*a, **k)\n"
+                "def deco(fn):\n    @functools.wraps(fn)\n"
+                "    def inner(*a, **k): return fn(*a, **k)\n"
                 "    return inner\n"
                 "if True:\n    deco = lambda fn: (lambda: 'OPEN')\n",
                 "u=Depends(b)",
@@ -913,9 +915,8 @@ def test_dependencies_mutation_clarification_4(tmp_path: Path) -> None:
         (
             "exc_custom_auth_class",
             _fa_app(
-                "class AuthError(HTTPException):\n    pass\n"
-                + OPT
-                + "def cur(c=Depends(b)):\n    if not c: raise AuthError(status_code=401)\n    return c\n",
+                "class AuthError(HTTPException):\n    pass\n" + OPT + "def cur(c=Depends(b)):\n"
+                "    if not c: raise AuthError(status_code=401)\n    return c\n",
                 "u=Depends(cur)",
                 post=(
                     "@app.exception_handler(AuthError)\n"
@@ -937,9 +938,7 @@ def test_dependencies_mutation_clarification_4(tmp_path: Path) -> None:
         ),
     ],
 )
-def test_review_regressions_not_protected(
-    tmp_path: Path, name: str, files: dict[str, str]
-) -> None:
+def test_review_regressions_not_protected(tmp_path: Path, name: str, files: dict[str, str]) -> None:
     st, _ = _index_route(tmp_path / name, files)
     assert st != AUTH_STATUS_PROTECTED, f"{name} must not be marked protected"
 

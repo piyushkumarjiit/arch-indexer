@@ -146,7 +146,10 @@ class FastApiLogins:
                     and p.type == "subscript"
                     and _f(p, "value") == n
                     and sp is not None
-                    and ((sp.type == "assignment" and _f(sp, "left") == p) or sp.type == "delete_statement")
+                    and (
+                        (sp.type == "assignment" and _f(sp, "left") == p)
+                        or sp.type == "delete_statement"
+                    )
                 )
                 is_mut = (
                     p is not None
@@ -281,9 +284,10 @@ class FastApiLogins:
             if target[0] == "external":
                 if _HTTP_ERROR.match(target[1]):
                     return True
-            elif target[0] == "internal":
-                if self._is_auth_exc_class(target[1], target[2], seen | {key}):
-                    return True
+            elif target[0] == "internal" and self._is_auth_exc_class(
+                target[1], target[2], seen | {key}
+            ):
+                return True
         return False
 
     def _harmless_handler_ref(self, module: str, ref: Node | None) -> bool:
@@ -644,7 +648,7 @@ class DependencyReader(PythonReader):
                 and (
                     self.logins.project.bound_locally(module, fn_node, _marker.split(".", 1)[0])
                     or self.logins.project.bound_locally(
-                        module, fn_node, re.split(r"[.(]", text, 1)[0]
+                        module, fn_node, re.split(r"[.(]", text, maxsplit=1)[0]
                     )
                 )
             ):
