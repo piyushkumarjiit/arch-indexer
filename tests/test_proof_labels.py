@@ -345,7 +345,10 @@ def test_inherited_public_nestjs_route_preserves_no_guard_decorator_found() -> N
     for fp in ("base.ts", "override_child.ts", "new_child.ts"):
         assert by_file[fp]["auth_status"] == AUTH_STATUS_PUBLIC
         assert by_file[fp]["auth_status_reason"] == AUTH_REASON_NO_GUARD_DECORATOR
-        assert login_proof(by_file[fp], "typescript") == "rule:typescript.login no_guard_decorator_found"
+        assert (
+            login_proof(by_file[fp], "typescript")
+            == "rule:typescript.login no_guard_decorator_found"
+        )
 
 
 def test_go_gin_echo_chi_without_middleware_say_unresolved_guard(tmp_path: Path) -> None:

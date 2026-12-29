@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 
 from arch_indexer.core.auth_status import (
-    AUTH_STATUS_NOT_DETERMINED,
     combine_auth_status_pairs,
     resolve_route_auth_status,
 )
