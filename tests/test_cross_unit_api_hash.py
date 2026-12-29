@@ -393,3 +393,111 @@ def test_missing_api_hash_promotes_cross_unit_importer(tmp_path: Path) -> None:
 
     assert sorted(reread_files) == ["pkg_a/models.py", "pkg_b/caller.py"]
     _assert_matches_force_full(repo)
+
+
+@pytest.mark.parametrize("case", ["type_alias", "default_import", "exported_var"])
+def test_typescript_cross_unit_non_symbol_import_promotes_caller(
+    tmp_path: Path, case: str
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "pkg_a").mkdir(parents=True)
+    (repo / "pkg_b").mkdir(parents=True)
+    (repo / "pkg_a" / "tsconfig.json").write_text("{}")
+    (repo / "pkg_b" / "tsconfig.json").write_text("{}")
+
+    models = repo / "pkg_a" / "models.ts"
+    caller = repo / "pkg_b" / "caller.ts"
+
+    if case == "type_alias":
+        models.write_text(
+            "export class Alpha { run(): void {} }\n"
+            "export class Beta { run(): void {} }\n"
+            "export type Item = Alpha;\n"
+        )
+        caller.write_text(
+            'import { Item } from "../pkg_a/models";\n'
+            "export function handle(item: Item): void {\n  item.run();\n}\n"
+        )
+        edited = (
+            "export class Alpha { run(): void {} }\n"
+            "export class Beta { run(): void {} }\n"
+            "export type Item = Beta;\n"
+        )
+    elif case == "default_import":
+        models.write_text(
+            "export class Alpha { run(): void {} }\n"
+            "export class Beta { run(): void {} }\n"
+            "export default function getItem(): Alpha { return new Alpha(); }\n"
+        )
+        caller.write_text(
+            'import fetchItem from "../pkg_a/models";\n'
+            "export function handle(): void {\n  const item = fetchItem();\n  item.run();\n}\n"
+        )
+        edited = (
+            "export class Alpha { run(): void {} }\n"
+            "export class Beta { run(): void {} }\n"
+            "export default function getItem(): Beta { return new Beta(); }\n"
+        )
+    else:  # exported_var
+        models.write_text(
+            "export class Alpha { run(): void {} }\n"
+            "export class Beta { run(): void {} }\n"
+            "export let currentItem: Alpha;\n"
+        )
+        caller.write_text(
+            'import { currentItem } from "../pkg_a/models";\n'
+            "export function handle(): void {\n  currentItem.run();\n}\n"
+        )
+        edited = (
+            "export class Alpha { run(): void {} }\n"
+            "export class Beta { run(): void {} }\n"
+            "export let currentItem: Beta;\n"
+        )
+
+    run_index(repo, tier2_only=True)
+    models.write_text(edited)
+    run_index(repo, tier2_only=True)
+    _assert_matches_force_full(repo)
+
+
+def test_python_body_edit_on_mid_still_expands_when_promoted_in_later_hop(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    for pkg in ("pkg_a", "pkg_m", "pkg_b"):
+        (repo / pkg).mkdir(parents=True)
+        (repo / pkg / "__init__.py").write_text("")
+
+    models = repo / "pkg_a" / "models.py"
+    bridge = repo / "pkg_m" / "bridge.py"
+    mid = repo / "pkg_b" / "mid.py"
+    caller = repo / "pkg_b" / "caller.py"
+
+    models.write_text(
+        "class Alpha:\n    def run(self) -> None:\n        pass\n\n"
+        "class Beta:\n    def run(self) -> None:\n        pass\n\n"
+        "class Box:\n    item: Alpha\n"
+    )
+    bridge.write_text("from pkg_a.models import Box\n\nclass BridgeBox(Box):\n    pass\n")
+    mid.write_text(
+        "from pkg_m.bridge import BridgeBox\n\n"
+        "class Wrapper(BridgeBox):\n    def helper(self) -> None:\n        pass\n"
+    )
+    caller.write_text(
+        "from .mid import *\n\ndef handle(w: Wrapper) -> None:\n    w.item.run()\n"
+    )
+
+    run_index(repo, tier2_only=True)
+
+    models.write_text(
+        "class Alpha:\n    def run(self) -> None:\n        pass\n\n"
+        "class Beta:\n    def run(self) -> None:\n        pass\n\n"
+        "class Box:\n    item: Beta\n"
+    )
+    mid.write_text(
+        "from pkg_m.bridge import BridgeBox\n\n"
+        "class Wrapper(BridgeBox):\n    def helper(self) -> None:\n        _x = 1\n"
+    )
+
+    run_index(repo, tier2_only=True)
+    _assert_matches_force_full(repo)

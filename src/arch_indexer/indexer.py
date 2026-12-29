@@ -885,6 +885,14 @@ def _query_import_dependents(
         ).fetchall()
         importers.update(row[0] for row in rows)
 
+    for m in sorted(target_mods):
+        rows = store.conn.execute(
+            'SELECT DISTINCT file_path FROM "references" '
+            "WHERE ref_kind = 'import' AND symbol_fqname >= ? AND symbol_fqname < ?",
+            (f"{m}.", f"{m}/"),
+        ).fetchall()
+        importers.update(row[0] for row in rows)
+
     if unres_imports:
         exact_set = set(exact_targets)
         mod_prefixes = tuple(f"{m}." for m in target_mods)
@@ -993,7 +1001,7 @@ def _promote_impacted_dependents(
         all_reindexed = reindexed_paths | impacted
         api_seen = set(api_changed_files)
         api_todo = set(api_changed_files)
-        prev_matching_by_plan: dict[int, list[str]] = {}
+        prev_matching_by_plan: dict[int, tuple[list[str], list[str]]] = {}
         while True:
             changed = False
             if api_todo:
@@ -1034,9 +1042,10 @@ def _promote_impacted_dependents(
                 if plan.action == "full_unit":
                     continue
                 matching = sorted(rel for rel in plan.path_by_rel if rel in all_reindexed)
-                if not matching or matching == prev_matching_by_plan.get(id(plan)):
+                cache_key = (matching, sorted(rel for rel in matching if rel in api_seen))
+                if not matching or cache_key == prev_matching_by_plan.get(id(plan)):
                     continue
-                prev_matching_by_plan[id(plan)] = matching
+                prev_matching_by_plan[id(plan)] = cache_key
                 prev_u = prev_units.get(plan.unit.unit_id)
                 api_changed: list[str] | None = None
                 if (
