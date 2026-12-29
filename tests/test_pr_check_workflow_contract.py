@@ -893,9 +893,11 @@ def test_pr_check_action_fetch_step_prev_comment_and_flag(tmp_path: Path) -> Non
         "const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;\n"
         "const script = process.env.TEST_FETCH_SCRIPT;\n"
         "const comments = JSON.parse(process.env.TEST_COMMENTS_JSON);\n"
-        "const issueNumber = process.env.TEST_ISSUE_NUMBER ? Number(process.env.TEST_ISSUE_NUMBER) : null;\n"
+        "const issueNumber = process.env.TEST_ISSUE_NUMBER"
+        " ? Number(process.env.TEST_ISSUE_NUMBER) : null;\n"
         "const failWith403 = process.env.TEST_FAIL_403 === '1';\n"
-        "const context = { repo: { owner: 'owner', repo: 'repo' }, issue: issueNumber ? { number: issueNumber } : {} };\n"
+        "const context = { repo: { owner: 'owner', repo: 'repo' },"
+        " issue: issueNumber ? { number: issueNumber } : {} };\n"
         "const github = {\n"
         "  rest: { issues: { listComments: function listComments() {} } },\n"
         "  paginate: async () => {\n"
@@ -922,7 +924,10 @@ def test_pr_check_action_fetch_step_prev_comment_and_flag(tmp_path: Path) -> Non
             "TEST_FETCH_SCRIPT": fetch_script,
             "TEST_COMMENTS_JSON": json.dumps(
                 [
-                    {"user": {"type": "User", "login": "github-actions[bot]"}, "body": _MARKER_BODY},
+                    {
+                        "user": {"type": "User", "login": "github-actions[bot]"},
+                        "body": _MARKER_BODY,
+                    },
                     {"user": {"type": "Bot", "login": "other[bot]"}, "body": _MARKER_BODY},
                 ]
             ),
