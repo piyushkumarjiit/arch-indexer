@@ -161,6 +161,7 @@ def _build_sarif_document(
     results: Sequence[dict[str, Any]],
     *,
     dynamic_rules: Mapping[str, tuple[str, str, tuple[str, ...]]] | None = None,
+    notifications: Sequence[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     dyn = dynamic_rules or {}
     sorted_results = sorted(results, key=_result_sort_key)
@@ -177,22 +178,28 @@ def _build_sarif_document(
                 "properties": {"tags": list(tags)},
             }
         )
+    run_obj: dict[str, Any] = {
+        "tool": {
+            "driver": {
+                "name": "arch-indexer",
+                "version": __version__,
+                "informationUri": ARCH_INDEXER_INFORMATION_URI,
+                "rules": rules,
+            }
+        },
+        "results": sorted_results,
+    }
+    if notifications:
+        run_obj["invocations"] = [
+            {
+                "executionSuccessful": True,
+                "toolExecutionNotifications": list(notifications),
+            }
+        ]
     return {
         "$schema": SARIF_SCHEMA,
         "version": SARIF_VERSION,
-        "runs": [
-            {
-                "tool": {
-                    "driver": {
-                        "name": "arch-indexer",
-                        "version": __version__,
-                        "informationUri": ARCH_INDEXER_INFORMATION_URI,
-                        "rules": rules,
-                    }
-                },
-                "results": sorted_results,
-            }
-        ],
+        "runs": [run_obj],
     }
 
 
@@ -270,7 +277,23 @@ def arch_report_to_sarif(report: Any) -> dict[str, Any]:
                 fingerprint_key=nid,
             )
         )
+    notifications: list[dict[str, Any]] = []
     if report.ai_audit is not None:
+        for item in report.ai_audit.get("unread_files", ()):
+            uri = normalize_sarif_uri(item.get("file"))
+            check = str(item.get("check") or "index")
+            reason = str(item.get("reason") or "unreadable")
+            phys: dict[str, Any] = {"artifactLocation": {"uri": uri}}
+            if item.get("line") is not None:
+                phys["region"] = {"startLine": _clamp_line(item.get("line"))}
+            notifications.append(
+                {
+                    "descriptor": {"id": f"UNREAD_FILE/{reason}"},
+                    "level": "warning",
+                    "message": {"text": f"{uri} ({check}: {reason})"},
+                    "locations": [{"physicalLocation": phys}],
+                }
+            )
         for secret in report.ai_audit.get("potential_secrets", ()):
             kind = str(secret.get("kind") or "unknown")
             uri = normalize_sarif_uri(secret.get("file"))
@@ -312,7 +335,7 @@ def arch_report_to_sarif(report: Any) -> dict[str, Any]:
                         fingerprint_key=f"{method}|{path}|{sym}",
                     )
                 )
-    return _build_sarif_document(results)
+    return _build_sarif_document(results, notifications=notifications)
 
 
 def format_arch_report_sarif(report: Any) -> str:

@@ -73,7 +73,7 @@ from arch_indexer.core.toolchain import (
 from arch_indexer.core.tsconfig import TsConfigResolver
 from arch_indexer.facts import extract_facts
 from arch_indexer.facts.columns import LineColumns
-from arch_indexer.facts.definitions import definition_extras
+from arch_indexer.facts.definitions import definition_extras, parse_with_error_line
 from arch_indexer.facts.extract import callee_token_node
 from arch_indexer.plugins.base import (
     FallbackSignal,
@@ -7042,20 +7042,21 @@ class TypeScriptPlugin(LanguagePlugin):
             module_name = _module_name(rel_path)
 
             parser = self._get_parser_for_path(rel_path)
-            tree = parser.parse(source_bytes)
-            file_records.append(
-                {
-                    "path": rel_path,
-                    "language": "typescript",
-                    "sha256": sha256,
-                    "line_count": line_count,
-                    "module": module_name,
-                    "tier": IndexingTier.TIER2.value,
-                    "fallback_reason": "tool_unavailable",
-                    "ecosystem": ecosystem_for_language("typescript"),
-                    "api_hash": ts_api_signature_hash(tree.root_node),
-                }
-            )
+            tree, error_line = parse_with_error_line(parser, source_bytes)
+            file_rec: dict[str, Any] = {
+                "path": rel_path,
+                "language": "typescript",
+                "sha256": sha256,
+                "line_count": line_count,
+                "module": module_name,
+                "tier": IndexingTier.TIER2.value,
+                "fallback_reason": "tool_unavailable",
+                "ecosystem": ecosystem_for_language("typescript"),
+                "api_hash": ts_api_signature_hash(tree.root_node),
+            }
+            if error_line is not None:
+                file_rec["syntax_error_line"] = error_line
+            file_records.append(file_rec)
 
             self._collect_definitions(
                 tree.root_node,

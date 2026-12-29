@@ -61,7 +61,7 @@ from arch_indexer.core.source_scope import in_scope, is_test_path
 from arch_indexer.core.toolchain import check_tool_status, get_repo_files
 from arch_indexer.facts import extract_facts
 from arch_indexer.facts.columns import LineColumns
-from arch_indexer.facts.definitions import definition_extras
+from arch_indexer.facts.definitions import definition_extras, parse_with_error_line
 from arch_indexer.plugins.base import (
     FallbackSignal,
     IndexingTier,
@@ -4094,7 +4094,10 @@ class PythonPlugin(LanguagePlugin):
         importers: dict[str, set[str]] = {}
         routed = set(changed_rels)
         for rel, path in path_by_rel.items():
-            text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+            except OSError:
+                text = ""
             if _ROUTE_MARKER_RE.search(text):
                 routed.add(rel)
             for names in _PY_IMPORT_RE.findall(text):
@@ -4287,21 +4290,22 @@ class PythonPlugin(LanguagePlugin):
             sha256 = hashlib.sha256(source_bytes).hexdigest()
 
             module_name, _, _, _ = _module_info(repo_root, rel_path, self._root_cache)
-            tree = self.parser.parse(source_bytes)
+            tree, error_line = parse_with_error_line(self.parser, source_bytes)
 
-            file_records.append(
-                {
-                    "path": rel_path,
-                    "language": "python",
-                    "sha256": sha256,
-                    "line_count": line_count,
-                    "module": module_name,
-                    "tier": IndexingTier.TIER2.value,
-                    "fallback_reason": "tool_unavailable",
-                    "ecosystem": ecosystem_for_language("python"),
-                    "api_hash": py_api_signature_hash(tree.root_node),
-                }
-            )
+            file_rec: dict[str, Any] = {
+                "path": rel_path,
+                "language": "python",
+                "sha256": sha256,
+                "line_count": line_count,
+                "module": module_name,
+                "tier": IndexingTier.TIER2.value,
+                "fallback_reason": "tool_unavailable",
+                "ecosystem": ecosystem_for_language("python"),
+                "api_hash": py_api_signature_hash(tree.root_node),
+            }
+            if error_line is not None:
+                file_rec["syntax_error_line"] = error_line
+            file_records.append(file_rec)
 
             columns = LineColumns(source_bytes)
             self._collect_definitions(

@@ -45,7 +45,7 @@ from arch_indexer.core.toolchain import (
 )
 from arch_indexer.facts import extract_facts
 from arch_indexer.facts.columns import LineColumns
-from arch_indexer.facts.definitions import definition_extras
+from arch_indexer.facts.definitions import definition_extras, parse_with_error_line
 from arch_indexer.plugins.base import (
     FallbackSignal,
     IndexingTier,
@@ -1701,25 +1701,26 @@ class GoPlugin(LanguagePlugin):
 
             sha256 = hashlib.sha256(source_bytes).hexdigest()
             line_count = len(source_bytes.splitlines())
-            tree = self.parser.parse(source_bytes)
+            tree, error_line = parse_with_error_line(self.parser, source_bytes)
             root = tree.root_node
             module_name = _module_for_go_file(
                 repo_root, rel_path, source_bytes, unit, tree_root=root
             )
             columns = LineColumns(source_bytes)
 
-            file_records.append(
-                {
-                    "path": rel_path,
-                    "language": "go",
-                    "sha256": sha256,
-                    "line_count": line_count,
-                    "module": module_name,
-                    "tier": IndexingTier.TIER2.value,
-                    "fallback_reason": "tool_unavailable",
-                    "ecosystem": ecosystem_for_language("go"),
-                }
-            )
+            file_rec: dict[str, Any] = {
+                "path": rel_path,
+                "language": "go",
+                "sha256": sha256,
+                "line_count": line_count,
+                "module": module_name,
+                "tier": IndexingTier.TIER2.value,
+                "fallback_reason": "tool_unavailable",
+                "ecosystem": ecosystem_for_language("go"),
+            }
+            if error_line is not None:
+                file_rec["syntax_error_line"] = error_line
+            file_records.append(file_rec)
 
             self._extract_file_symbols(
                 root, source_bytes, rel_path, module_name, columns, symbol_records

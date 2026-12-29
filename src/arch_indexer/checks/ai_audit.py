@@ -494,14 +494,14 @@ def _has_unproven_login_guard(ep: Mapping[str, Any]) -> bool:
 def _collect_unprotected_mutating_routes(
     conn: sqlite3.Connection | None,
     has_ep_table: bool,
-) -> tuple[list[dict[str, Any]], int, int]:
+) -> tuple[list[dict[str, Any]], int, int, int]:
     """Flag unguarded mutating HTTP routes in files where a sibling has a login check.
 
     A guard only named like a login check counts as a sign that the file uses login. Its own
     route is not flagged, because it has a guard, and it is not counted as protected.
     """
     if conn is None or not has_ep_table:
-        return [], 0, 0
+        return [], 0, 0, 0
     by_file: dict[str, list[dict[str, Any]]] = {}
     for ep in list_entrypoints(conn, kind="http"):
         fp = str(ep.get("file_path") or "")
@@ -513,6 +513,7 @@ def _collect_unprotected_mutating_routes(
     findings: list[dict[str, Any]] = []
     routes_not_determined = 0
     files_skipped_no_login = 0
+    public_mutating_without_login = 0
     for fp, eps in by_file.items():
         for ep in eps:
             if (
@@ -528,6 +529,19 @@ def _collect_unprotected_mutating_routes(
         )
         if protected_count == 0 and not any(_has_unproven_login_guard(ep) for ep in eps):
             files_skipped_no_login += 1
+            for ep in eps:
+                method = _norm_method(ep.get("method"))
+                methods = split_http_methods(method)
+                if not any(m in _MUTATING_METHODS for m in methods):
+                    continue
+                route = str(ep.get("route_or_trigger") or "")
+                if (fp, method, route) in allow_anon_routes or any(
+                    (fp, m, route) in allow_anon_routes for m in methods
+                ):
+                    continue
+                if _is_public_allowlisted_route(route):
+                    continue
+                public_mutating_without_login += 1
             continue
         for ep in eps:
             if (
@@ -558,7 +572,52 @@ def _collect_unprotected_mutating_routes(
                 }
             )
     findings.sort(key=lambda r: (r["file"], r["line"], r["method"], r["route"]))
-    return findings, routes_not_determined, files_skipped_no_login
+    return (
+        findings,
+        routes_not_determined,
+        files_skipped_no_login,
+        public_mutating_without_login,
+    )
+
+
+def _load_index_unread_files(
+    conn: sqlite3.Connection | None,
+    *,
+    include_tests: bool = False,
+) -> list[dict[str, Any]]:
+    if conn is None or not _has_table(conn, "meta"):
+        return []
+    row = conn.execute("SELECT value FROM meta WHERE key = 'unread_files_json'").fetchone()
+    if not row or not row[0]:
+        return []
+    try:
+        parsed = json.loads(str(row[0]))
+    except ValueError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in parsed:
+        if not isinstance(item, Mapping):
+            continue
+        fp = str(item.get("file") or "")
+        reason = str(item.get("reason") or "")
+        if not fp or not reason:
+            continue
+        if reason != "unreadable_dir":
+            if not in_scope(fp, include_tests=include_tests):
+                continue
+            if not include_tests and is_test_path(fp):
+                continue
+        entry: dict[str, Any] = {
+            "file": fp,
+            "check": str(item.get("check") or "index"),
+            "reason": reason,
+        }
+        if item.get("line") is not None:
+            entry["line"] = int(item["line"])
+        out.append(entry)
+    return out
 
 
 def _collect_potential_secrets(
@@ -566,12 +625,13 @@ def _collect_potential_secrets(
     repo_root: Path | None,
     *,
     include_tests: bool = False,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Scan indexed in-scope files for high-confidence secrets without leaking values."""
     if conn is None or repo_root is None or not _has_table(conn, "files"):
-        return []
+        return [], []
     rows = conn.execute("SELECT path FROM files ORDER BY path").fetchall()
     findings: list[dict[str, Any]] = []
+    unread: list[dict[str, Any]] = []
     for row in rows:
         fp = str(row[0] or "")
         if not fp or not in_scope(fp, include_tests=include_tests):
@@ -580,12 +640,19 @@ def _collect_potential_secrets(
             continue
         full_path = repo_root / fp
         try:
-            if not full_path.is_file() or full_path.stat().st_size > _SECRET_SCAN_MAX_BYTES:
+            if not full_path.is_file():
+                reason = "missing" if not full_path.exists() else "unreadable"
+                unread.append({"file": fp, "check": "secrets", "reason": reason})
+                continue
+            if full_path.stat().st_size > _SECRET_SCAN_MAX_BYTES:
+                unread.append({"file": fp, "check": "secrets", "reason": "too_large"})
                 continue
             raw_bytes = full_path.read_bytes()
         except OSError:
+            unread.append({"file": fp, "check": "secrets", "reason": "unreadable"})
             continue
         if b"\x00" in raw_bytes:
+            unread.append({"file": fp, "check": "secrets", "reason": "binary"})
             continue
         text = raw_bytes.decode("utf-8", errors="replace")
         in_pem = False
@@ -612,7 +679,7 @@ def _collect_potential_secrets(
                 }
             )
     findings.sort(key=lambda r: (r["file"], r["line"], r["kind"]))
-    return findings
+    return findings, unread
 
 
 def _evaluate_audit(
@@ -691,8 +758,23 @@ def _evaluate_audit(
         unprotected_mutating_routes,
         routes_not_determined,
         files_skipped_no_login,
+        public_mutating_without_login,
     ) = _collect_unprotected_mutating_routes(conn, has_ep_table)
-    potential_secrets = _collect_potential_secrets(conn, repo_root, include_tests=include_tests)
+    potential_secrets, secret_unread = _collect_potential_secrets(
+        conn, repo_root, include_tests=include_tests
+    )
+    index_unread = _load_index_unread_files(conn, include_tests=include_tests)
+    deduped_unread: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for item in [*index_unread, *secret_unread]:
+        key = (str(item["file"]), str(item["check"]), str(item["reason"]))
+        deduped_unread.setdefault(key, item)
+    unread_files = [deduped_unread[k] for k in sorted(deduped_unread)]
+    if conn is None:
+        not_run = ["secrets", "unprotected_routes"]
+    elif repo_root is None:
+        not_run = ["secrets"]
+    else:
+        not_run = []
     raw_diags = graph.get("coverage_diagnostics")
     coverage_diagnostics = [
         dict(d)
@@ -725,7 +807,11 @@ def _evaluate_audit(
         "unprotected_mutating_routes": unprotected_mutating_routes,
         "routes_not_determined": routes_not_determined,
         "files_skipped_no_login": files_skipped_no_login,
+        "public_mutating_routes_in_files_without_login": public_mutating_without_login,
         "potential_secrets": potential_secrets,
+        "unread_files": unread_files,
+        "files_not_checked": len({str(u["file"]) for u in unread_files}),
+        "not_run": not_run,
         "coverage_diagnostics": coverage_diagnostics,
         "limitations": limitations,
         "summary": {

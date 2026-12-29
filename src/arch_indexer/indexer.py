@@ -52,7 +52,11 @@ from arch_indexer.core.spec_openapi import (
 )
 from arch_indexer.core.spec_proto import ProtoRouteSource, discover_proto_files
 from arch_indexer.core.symbol_roles import classify_symbol_roles
-from arch_indexer.core.toolchain import is_python_config_file, repo_files_cache
+from arch_indexer.core.toolchain import (
+    get_unreadable_dirs,
+    is_python_config_file,
+    repo_files_cache,
+)
 from arch_indexer.enclosing import build_caller_index, resolve_enclosing_caller
 from arch_indexer.graph import (
     _CALLBACK_LANGUAGES,
@@ -674,6 +678,13 @@ def _query_impacted_files(
     return impacted
 
 
+def _safe_read_bytes(path: Path) -> bytes:
+    try:
+        return path.read_bytes() if path.is_file() else b""
+    except OSError:
+        return b""
+
+
 def _django_rest_route_files(db_path: Path, changed: list[Path]) -> set[str]:
     """Python route files, when a changed file may move the login rule of a Django REST view.
 
@@ -690,8 +701,9 @@ def _django_rest_route_files(db_path: Path, changed: list[Path]) -> set[str]:
             "OR raw_symbol >= 'flask' AND raw_symbol < 'flask/') LIMIT 1"
         ).fetchone()
         if not known and not any(
-            p.is_file() and any(w in p.read_bytes() for w in (b"rest_framework", b"flask"))
+            any(w in raw for w in (b"rest_framework", b"flask"))
             for p in changed
+            if (raw := _safe_read_bytes(p))
         ):
             return set()
         routes = {p for p in list_entrypoint_files(store.conn, kind="http") if p.endswith(".py")}
@@ -702,6 +714,52 @@ def _django_rest_route_files(db_path: Path, changed: list[Path]) -> set[str]:
     # The route of a ``ModelAdmin`` is written while reading the file that registers the class.
     owners = {(row[0] or "").rpartition(".")[0] for row in admin} - {""}
     return routes | _query_impacted_files(db_path, owners, set(), http_route_config_changed=False)
+
+
+def _load_unread_files(store: IndexStore) -> list[dict[str, Any]]:
+    raw = store.get_meta("unread_files_json")
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return []
+    return (
+        [dict(item) for item in parsed if isinstance(item, dict)]
+        if isinstance(parsed, list)
+        else []
+    )
+
+
+def _collect_unit_unread(
+    plan: _UnitPlan,
+    expected_paths: set[str],
+    res: IndexResult,
+    unread_out: list[dict[str, Any]],
+) -> None:
+    """Record unreadable and syntax-error files from ``res.files`` for ``plan``."""
+    read_paths = {str(f["path"]) for f in res.files}
+    for rel in sorted(expected_paths - read_paths):
+        unread_out.append({"file": rel, "check": "index", "reason": "unreadable"})
+    tier2_err_lines: dict[str, int] = {}
+    if plan.tier2_definitions is not None:
+        for f_rec in plan.tier2_definitions[0]:
+            if f_rec.get("syntax_error_line") is not None:
+                tier2_err_lines[str(f_rec["path"])] = int(f_rec["syntax_error_line"])
+    for f_rec in res.files:
+        fp = str(f_rec["path"])
+        err_line = f_rec.get("syntax_error_line")
+        if err_line is None:
+            err_line = tier2_err_lines.get(fp)
+        if err_line is not None:
+            unread_out.append(
+                {
+                    "file": fp,
+                    "check": "index",
+                    "reason": "syntax_errors",
+                    "line": int(err_line),
+                }
+            )
 
 
 def _load_entrypoint_sources(store: IndexStore) -> dict[str, list[str]]:
@@ -1324,6 +1382,7 @@ def run_index(
                     if not u.files:
                         continue
                 all_units.append((plugin, u))
+        unreadable_dirs = get_unreadable_dirs(target_repo)
     if vendor_excluded_count > 0:
         sys.stderr.write(
             f"excluded {vendor_excluded_count} file(s) under vendor/ "
@@ -1413,6 +1472,8 @@ def run_index(
                 and (prev_master.get("generated_at_commit") or "") == head_commit
                 and prev_master.get("include_tests") == include_tests
                 and prev_inputs_fp == run_inputs_fp
+                and not unreadable_dirs
+                and not json.loads(ro_store.get_meta("unread_files_json") or "[]")
                 and graph_file.is_file()
                 and (viewer == "none" or viewer_file.is_file())
                 and overview_file.is_file()
@@ -1698,7 +1759,13 @@ def run_index(
         tier2_only_units = 0
         tier2_only_files = 0
 
+        prev_unread = [] if needs_clear else _load_unread_files(store)
+        unread_files: list[dict[str, Any]] = []
+        all_repo_paths_now: set[str] = set()
+        reread_paths: set[str] = set()
+
         for idx, plan in enumerate(unit_plans):
+            all_repo_paths_now.update(plan.path_by_rel)
             if plan.action == "skip":
                 plan.tier2_definitions = None
                 plan.file_records = []
@@ -1713,6 +1780,13 @@ def run_index(
                 if plan.changed_rel_paths:
                     res = tier2_results.pop(idx, None)
                     if res is not None:
+                        expected = {
+                            rel
+                            for rel in plan.changed_rel_paths
+                            if not (plan.plugin.name == "infra" and is_python_config_file(rel))
+                        }
+                        reread_paths.update(expected)
+                        _collect_unit_unread(plan, expected, res, unread_files)
                         if plan.plugin.has_tier1_indexer and unit_reason:
                             for f in res.files:
                                 f["fallback_reason"] = unit_reason
@@ -1776,6 +1850,13 @@ def run_index(
                         )
 
                 if res is not None:
+                    expected = {
+                        rel
+                        for rel in plan.path_by_rel
+                        if not (plan.plugin.name == "infra" and is_python_config_file(rel))
+                    }
+                    reread_paths.update(expected)
+                    _collect_unit_unread(plan, expected, res, unread_files)
                     store.insert_unit_data(
                         unit_id=plan.unit.unit_id,
                         files=res.files,
@@ -1810,10 +1891,27 @@ def run_index(
             plan.file_records = []
             plan.symbol_records = []
 
+        for prev_entry in prev_unread:
+            fp = str(prev_entry.get("file") or "")
+            if (
+                prev_entry.get("reason") != "unreadable_dir"
+                and fp in all_repo_paths_now
+                and fp not in reread_paths
+            ):
+                unread_files.append(prev_entry)
+        for rel_dir in unreadable_dirs:
+            unread_files.append({"file": rel_dir, "check": "index", "reason": "unreadable_dir"})
+        deduped_unread: dict[tuple[str, str, str], dict[str, Any]] = {}
+        for entry in unread_files:
+            key = (str(entry["file"]), str(entry["check"]), str(entry["reason"]))
+            deduped_unread.setdefault(key, entry)
+        sorted_unread = [deduped_unread[k] for k in sorted(deduped_unread)]
+
         store.set_meta(
             "entrypoint_sources",
             json.dumps({k: sorted(v) for k, v in sorted(ep_sources.items()) if v}),
         )
+        store.set_meta("unread_files_json", json.dumps(sorted_unread))
         if tier2_only_units:
             sys.stderr.write(
                 f"Note: --tier2-only skipped Tier 1 for {tier2_only_units} unit(s) "

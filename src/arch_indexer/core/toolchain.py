@@ -161,11 +161,25 @@ _REPO_FILES_CACHE_TL = threading.local()
 def repo_files_cache() -> Any:
     """Cache ``get_repo_files`` results within a single indexing pass."""
     prev = getattr(_REPO_FILES_CACHE_TL, "cache", None)
+    prev_dirs = getattr(_REPO_FILES_CACHE_TL, "unread_dirs", None)
     _REPO_FILES_CACHE_TL.cache = {} if prev is None else prev
+    _REPO_FILES_CACHE_TL.unread_dirs = {} if prev_dirs is None else prev_dirs
     try:
         yield
     finally:
         _REPO_FILES_CACHE_TL.cache = prev
+        _REPO_FILES_CACHE_TL.unread_dirs = prev_dirs
+
+
+def get_unreadable_dirs(repo_path: Path | str) -> list[str]:
+    """Return sorted relative directory paths that failed ``os.walk`` in the active pass."""
+    repo = Path(repo_path).resolve()
+    unread_dirs_map: dict[Path, set[str]] | None = getattr(
+        _REPO_FILES_CACHE_TL, "unread_dirs", None
+    )
+    if unread_dirs_map is None:
+        return []
+    return sorted(unread_dirs_map.get(repo, ()))
 
 
 def get_repo_files(repo_path: Path | str, *, include_tests: bool = False) -> list[str]:
@@ -222,8 +236,22 @@ def get_repo_files(repo_path: Path | str, *, include_tests: bool = False) -> lis
                 return list(result)
 
     # Fallback to filesystem walk
+    unread_dirs_map: dict[Path, set[str]] | None = getattr(
+        _REPO_FILES_CACHE_TL, "unread_dirs", None
+    )
+
+    def _on_walk_error(err: OSError) -> None:
+        if unread_dirs_map is None or not err.filename:
+            return
+        try:
+            rel_dir = Path(err.filename).resolve().relative_to(repo).as_posix()
+        except ValueError:
+            rel_dir = str(err.filename)
+        if rel_dir and not any(part in EXCLUDED_DIR_NAMES for part in Path(rel_dir).parts):
+            unread_dirs_map.setdefault(repo, set()).add(rel_dir)
+
     files = []
-    for root, dirs, filenames in os.walk(repo):
+    for root, dirs, filenames in os.walk(repo, onerror=_on_walk_error):
         # Prune excluded directories in-place
         dirs[:] = [d for d in dirs if d not in EXCLUDED_DIR_NAMES]
         for f in filenames:

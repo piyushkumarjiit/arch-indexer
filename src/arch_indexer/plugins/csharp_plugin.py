@@ -24,7 +24,7 @@ from arch_indexer.core.config import DEFAULT_CHUNK_FILES
 from arch_indexer.core.source_scope import find_csharp_test_project_dirs, is_test_path
 from arch_indexer.core.toolchain import EXCLUDED_DIR_NAMES, get_repo_files
 from arch_indexer.facts.columns import LineColumns
-from arch_indexer.facts.definitions import definition_extras
+from arch_indexer.facts.definitions import definition_extras, parse_with_error_line
 from arch_indexer.facts.extract import extract_facts
 from arch_indexer.plugins.base import (
     FallbackSignal,
@@ -563,21 +563,22 @@ class CSharpPlugin(LanguagePlugin):
                 src = full_path.read_bytes()
             except OSError:
                 continue
-            tree = self._parser.parse(src)
+            tree, error_line = parse_with_error_line(self._parser, src)
             cols = LineColumns(src)
-            file_records.append(
-                {
-                    "path": rel_path,
-                    "language": "csharp",
-                    "sha256": hashlib.sha256(src).hexdigest(),
-                    "line_count": len(src.splitlines()),
-                    "module": _primary_namespace(tree.root_node, src, root_ns),
-                    "tier": IndexingTier.TIER2.value,
-                    "fallback_reason": "tool_unavailable",
-                    "ecosystem": ecosystem_for_language("csharp"),
-                    "is_test": is_test_path(rel_path, csharp_test_dirs=csharp_test_dirs),
-                }
-            )
+            file_rec: dict[str, Any] = {
+                "path": rel_path,
+                "language": "csharp",
+                "sha256": hashlib.sha256(src).hexdigest(),
+                "line_count": len(src.splitlines()),
+                "module": _primary_namespace(tree.root_node, src, root_ns),
+                "tier": IndexingTier.TIER2.value,
+                "fallback_reason": "tool_unavailable",
+                "ecosystem": ecosystem_for_language("csharp"),
+                "is_test": is_test_path(rel_path, csharp_test_dirs=csharp_test_dirs),
+            }
+            if error_line is not None:
+                file_rec["syntax_error_line"] = error_line
+            file_records.append(file_rec)
             for tnode, tfq, tname, _ns in _walk_types(tree.root_node, src):
                 symbol_records.append(
                     self._make_symbol(
