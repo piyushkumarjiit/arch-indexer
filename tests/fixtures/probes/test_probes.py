@@ -36,9 +36,6 @@ LOGIN_XFAILS: dict[str, str] = {
     "next-1-verifySession-null": (
         "Next.js DAL verifySession returning null not recognized (status=not_determined)"
     ),
-    "next-10-clerk-middleware": (
-        "Next.js clerkMiddleware + createRouteMatcher not propagated to route"
-    ),
     "hono-6-betterauth-var": (
         "Hono c.set('user') + c.get('user') check reads optional instead of protected"
     ),
@@ -51,7 +48,6 @@ LOGIN_XFAILS: dict[str, str] = {
 NEXT2_XFAILS: dict[str, str] = {
     "a-throw-try": "Next.js try/catch throw Error('Unauthorized') reads not_determined",
     "c-jwt-cookie": "Next.js cookies().get() + jwtVerify() reads not_determined",
-    "m-chain-map": "Next.js NextAuth middleware wrapper not propagated to route",
 }
 
 SINKS_XFAILS: dict[str, str] = {

@@ -27,6 +27,7 @@ from arch_indexer.core.auth_resolver import (
     HONO_SEMANTICS,
     NEST_GUARD_SEMANTICS,
     NEXT_API_SEMANTICS,
+    NEXT_MIDDLEWARE_SEMANTICS,
     NEXT_ROUTE_SEMANTICS,
     NON_LOGIN_LIBRARIES,
     FrameworkSemantics,
@@ -35,9 +36,11 @@ from arch_indexer.core.auth_resolver import (
     ResolvedTarget,
     TypeScriptReader,
     _find_decl,
+    _literal_string_list,
     _ResolveContext,
     _root,
     _walk,
+    match_next_matcher,
     resolve_guards,
 )
 from arch_indexer.core.auth_status import (
@@ -152,6 +155,7 @@ _NEXT_PAGES_RE = re.compile(r"^(?:src/)?pages/(.+)\.(?:tsx?|jsx?|mjs|cjs)$")
 _NEXT_APP_PAGE_RE = re.compile(r"^(?:src/)?app/(?:(.+)/)?page\.(?:tsx?|jsx?|mjs|cjs)$")
 _NEXT_APP_ROUTE_RE = re.compile(r"^(?:src/)?app(?:/(.*))?/route\.(?:[tj]sx?)$")
 _NEXT_PAGES_API_RE = re.compile(r"^(?:src/)?pages/api(?:/(.*))?\.(?:[tj]sx?)$")
+_NEXT_MIDDLEWARE_RE = re.compile(r"^(?:src/)?middleware\.(?:[tj]sx?|mjs|cjs)$")
 _NEXT_EXCLUDED_SEGMENTS = frozenset({"_app", "_document", "_error", "_middleware"})
 
 
@@ -309,6 +313,123 @@ def _normalize_nextjs_route_segments(sub: str) -> list[str]:
         else:
             segs.append(seg)
     return segs
+
+
+def _exported_top_level_decl(root_node: Node, source_bytes: bytes, sym_name: str) -> Node | None:
+    """Return the top-level declaration/value node for an exported value binding ``sym_name``."""
+    needed_locals: set[str] = set()
+    for child in root_node.children:
+        if child.type != "export_statement" or child.child_by_field_name("source") is not None:
+            continue
+        if any(c.type == "type" for c in child.children):
+            continue
+        decl = child.child_by_field_name("declaration")
+        if decl is not None:
+            if decl.type in ("lexical_declaration", "variable_declaration"):
+                for d in decl.named_children:
+                    if d.type != "variable_declarator":
+                        continue
+                    n_node = d.child_by_field_name("name")
+                    if (
+                        n_node is not None
+                        and _get_node_text(n_node, source_bytes).strip() == sym_name
+                    ):
+                        return d.child_by_field_name("value") or d
+            elif decl.type in (
+                "function_declaration",
+                "generator_function_declaration",
+                "class_declaration",
+            ):
+                n_node = decl.child_by_field_name("name")
+                if n_node is not None and _get_node_text(n_node, source_bytes).strip() == sym_name:
+                    return decl
+        for sc in child.children:
+            if sc.type != "export_clause":
+                continue
+            for sp in sc.children:
+                if sp.type != "export_specifier":
+                    continue
+                n_node = sp.child_by_field_name("name")
+                a_node = sp.child_by_field_name("alias")
+                exp_name = _get_node_text(a_node or n_node or sp, source_bytes).strip()
+                if exp_name == sym_name and n_node is not None:
+                    needed_locals.add(_get_node_text(n_node, source_bytes).strip())
+    if not needed_locals:
+        return None
+    for child in root_node.children:
+        if child.type in ("lexical_declaration", "variable_declaration"):
+            for d in child.named_children:
+                if d.type != "variable_declarator":
+                    continue
+                n_node = d.child_by_field_name("name")
+                if (
+                    n_node is not None
+                    and _get_node_text(n_node, source_bytes).strip() in needed_locals
+                ):
+                    return d.child_by_field_name("value") or d
+        elif child.type in (
+            "function_declaration",
+            "generator_function_declaration",
+            "class_declaration",
+        ):
+            n_node = child.child_by_field_name("name")
+            if n_node is not None and _get_node_text(n_node, source_bytes).strip() in needed_locals:
+                return child
+    return None
+
+
+def _nextjs_middleware_info(
+    rel_path: str,
+    root_node: Node,
+    source_bytes: bytes,
+    repo_root: Path,
+    nextjs_cache: dict[Path, Path | None] | None = None,
+) -> tuple[Path, str, str, tuple[str, ...]] | None:
+    """Return ``(project_root, rel_path, export_sym, matchers)`` for literal-matcher middleware."""
+    project_root = _nextjs_project_root(
+        repo_root, rel_path, nextjs_cache if nextjs_cache is not None else {}
+    )
+    if project_root is None:
+        return None
+    try:
+        norm = (repo_root / rel_path).resolve().relative_to(project_root).as_posix()
+    except ValueError:
+        return None
+    if not _NEXT_MIDDLEWARE_RE.match(norm):
+        return None
+
+    # Require an exported `config` object with a literal `matcher` string or string array.
+    cfg_node = _exported_top_level_decl(root_node, source_bytes, "config")
+    while cfg_node is not None and cfg_node.type in (
+        "parenthesized_expression",
+        "as_expression",
+        "satisfies_expression",
+    ):
+        cfg_node = next((c for c in cfg_node.named_children if c.type != "comment"), None)
+    if cfg_node is None or cfg_node.type != "object":
+        return None
+
+    matcher_val: Node | None = None
+    for prop in cfg_node.named_children:
+        if prop.type == "pair":
+            key = prop.child_by_field_name("key")
+            if key is not None and _get_node_text(key, source_bytes).strip("'\"") == "matcher":
+                matcher_val = prop.child_by_field_name("value")
+                break
+    matchers = _literal_string_list(matcher_val)
+    if not matchers or match_next_matcher("/", matchers) is None:
+        return None
+
+    if _exported_top_level_decl(root_node, source_bytes, "middleware") is not None:
+        sym = "middleware"
+    elif any(
+        c.type == "export_statement" and any(k.type == "default" for k in c.children)
+        for c in root_node.children
+    ):
+        sym = "default"
+    else:
+        return None
+    return project_root, rel_path, sym, matchers
 
 
 def _nextjs_app_api_routes(
@@ -7844,6 +7965,32 @@ class TypeScriptPlugin(LanguagePlugin):
                     ep["auth_symbols_json"] = json.dumps(hooks)
                     ep["auth_evidence"] = json.dumps([""] * len(hooks))
 
+        next_middlewares: dict[Path, tuple[str, str, tuple[str, ...]]] = {}
+        root_middlewares: set[Path] = set()
+        for rel_path, _mod, src, tree in parsed_files:
+            if is_test_path_for_entrypoints(rel_path) or not posixpath.basename(
+                rel_path
+            ).startswith("middleware."):
+                continue
+            proj_root = _nextjs_project_root(repo_root, rel_path, nextjs_cache)
+            if proj_root is None:
+                continue
+            try:
+                norm = (repo_root / rel_path).resolve().relative_to(proj_root).as_posix()
+            except ValueError:
+                continue
+            if not _NEXT_MIDDLEWARE_RE.match(norm):
+                continue
+            if not norm.startswith("src/"):
+                root_middlewares.add(proj_root)
+                next_middlewares.pop(proj_root, None)
+            elif proj_root in root_middlewares:
+                continue
+            mw = _nextjs_middleware_info(rel_path, tree.root_node, src, repo_root, nextjs_cache)
+            if mw is not None:
+                _, mw_rel, mw_sym, mw_matchers = mw
+                next_middlewares[proj_root] = (mw_rel, mw_sym, mw_matchers)
+
         for ep in entrypoints:
             if (handler := ep.pop("_next_handler", None)) is not None:
                 sem = NEXT_ROUTE_SEMANTICS if ep["method"] != "ANY" else NEXT_API_SEMANTICS
@@ -7852,6 +7999,19 @@ class TypeScriptPlugin(LanguagePlugin):
                 status, reason = login.status, login.reason
                 if status == AUTH_STATUS_PUBLIC:
                     status, reason = AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_UNRESOLVED_GUARD
+                if status != AUTH_STATUS_PROTECTED and next_middlewares:
+                    proj_root = _nextjs_project_root(repo_root, ep["file_path"], nextjs_cache)
+                    if proj_root is not None and proj_root in next_middlewares:
+                        mw_rel, mw_sym, mw_matchers = next_middlewares[proj_root]
+                        if match_next_matcher(ep["route_or_trigger"], mw_matchers) is True:
+                            mw_login = resolve_guards(
+                                [GuardRef(mw_sym, mw_rel)],
+                                guard_names,
+                                NEXT_MIDDLEWARE_SEMANTICS,
+                                route=ep["route_or_trigger"],
+                            )
+                            if mw_login.status == AUTH_STATUS_PROTECTED:
+                                status, reason, login = AUTH_STATUS_PROTECTED, None, mw_login
                 ep["auth_status"], ep["auth_status_reason"] = status, reason
                 if status == AUTH_STATUS_PROTECTED:
                     ep["auth_symbols_json"] = json.dumps(login.auth_symbols)
