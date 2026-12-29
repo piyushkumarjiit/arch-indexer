@@ -1,3 +1,3 @@
 type: fixed
 
-Prove Gin login middleware and one-hop forwarding factories by replaying both missing and failing credential paths across up to two helper calls (`src/arch_indexer/plugins/go_login_guard.py`), and extend `_GO_LOGIN_SET` to credential headers and `Request.AddCookie`.
+Show Gin routes as protected when their login middleware is proven to refuse both a missing login and one that golang-jwt rejects (`src/arch_indexer/plugins/go_login_guard.py`), also through one-hop factories, project error writers and a guard variable declared with `var` and set once. A check of the login's form alone proves nothing. A Go import path ending in `v1` now names the package `v1`.

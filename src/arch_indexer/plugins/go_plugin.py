@@ -311,7 +311,9 @@ def _default_pkg_ident(import_path: str) -> str:
     parts = [p for p in import_path.strip("/").split("/") if p]
     if not parts:
         return ""
-    last = parts[-2] if len(parts) > 1 and re.fullmatch(r"v\d+", parts[-1]) else parts[-1]
+    # A module's major version starts at v2; a folder named v1 is a package of that name.
+    major = len(parts) > 1 and re.fullmatch(r"v(?:[2-9]|[1-9]\d+)", parts[-1])
+    last = parts[-2] if major else parts[-1]
     return re.sub(r"\.v\d+$", "", last).replace("-", "")
 
 
@@ -692,7 +694,15 @@ def _go_mw_alias(node: Node, src: bytes) -> Node:
         for c in pd.named_children
     ):
         return node
+
+    def at_top(st: Node) -> bool:
+        blk = st.parent
+        if blk is not None and blk.type == "statement_list":
+            blk = blk.parent
+        return blk is not None and blk.parent == fn
+
     sets: list[tuple[Node, Node | None]] = []
+    declared = False  # ``var mw gin.HandlerFunc`` at the top of the function, without a value
     body = fn.child_by_field_name("body")
     stack = [body] if body is not None else []
     while stack:
@@ -736,21 +746,29 @@ def _go_mw_alias(node: Node, src: bytes) -> Node:
         elif n.type == "var_spec" and any(
             x.type == "identifier" and x.text == name for x in n.named_children
         ):
-            sets.append((n, None))
+            decl = n.parent
+            if (
+                n.child_by_field_name("value") is None
+                and decl is not None
+                and decl.type == "var_declaration"
+                and at_top(decl)
+            ):
+                declared = True
+            else:
+                sets.append((n, None))
     if len(sets) != 1:
         return node
     st, val = sets[0]
+    op = st.child_by_field_name("operator")
+    plain = declared and st.type == "assignment_statement" and op is not None and op.text == b"="
     if (
-        st.type != "short_var_declaration"
+        not (plain or st.type == "short_var_declaration")
         or val is None
         or val.type != "call_expression"
         or st.end_byte > node.start_byte
     ):
         return node
-    blk = st.parent
-    if blk is not None and blk.type == "statement_list":
-        blk = blk.parent
-    return val if blk is not None and blk.parent == fn else node
+    return val if at_top(st) else node
 
 
 def _go_steps(block: Node | None) -> list[Node]:
