@@ -221,6 +221,7 @@ class AuthResolutionResult:
     stubs: list[str] = field(default_factory=list)
     # Whether a guard stored a value (``c.set``) that a later guard may read.
     writes: bool = False
+    auth_evidence: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -235,6 +236,7 @@ class _ResolveContext:
     left: dict[str, dict[str, Val]] = field(default_factory=dict)
     # Every question asked about the route's path, with its answer.
     asked: dict[tuple[str, Any], Val] = field(default_factory=dict)
+    refusals: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -416,11 +418,14 @@ class TypeScriptReader:
             self.stack = [("", "")] * depth
             self.pos = self.in_try = 0
             self.code = self.sent = None
+            self.at = ""
             self.seen: set[str] = set()
             self.cmp_prefixes: list[tuple[bool, ...]] = []
             if (out := self.one_path(target, guard)) == "unresolved":
                 return ["unresolved"], self.reads_identity
             outs.add(out)
+            if out == "refused_auth" and self.at and self.at not in ctx.refusals:
+                ctx.refusals.append(self.at)
             if out == "continue":
                 kept = {k: _kept(v) for k, v in self.env.maps[-1].items() if k.startswith("c:")}
                 ctx.left[repr(kept)] = kept
@@ -565,9 +570,20 @@ class TypeScriptReader:
         if t in {"statement_block", "else_clause"}:
             self._block(_kids(n))
         elif t == "expression_statement":
+            was_sent = self.sent
+            prev_at = self.at
+            if not was_sent and self.fp and n is not None:
+                self.at = f"{self.fp}:{n.start_point[0] + 1}"
             self.ev(_kids(n)[0])
+            if was_sent:
+                self.at = prev_at
         elif t in {"return_statement", "throw_statement"}:
-            raise _Exit(t.split("_")[0], self.ev(_kids(n)[0]) if _kids(n) else UNDEF)
+            was_sent = self.sent
+            prev_at = self.at
+            val = self.ev(_kids(n)[0]) if _kids(n) else UNDEF
+            if not was_sent and self.fp and n is not None and self.at == prev_at:
+                self.at = f"{self.fp}:{n.start_point[0] + 1}"
+            raise _Exit(t.split("_")[0], val)
         elif t == "if_statement":
             taken = self.test(self.ev(_f(n, "condition")))
             self.stmt(_f(n, "consequence" if taken else "alternative"))
@@ -1078,6 +1094,7 @@ class TypeScriptReader:
             self.reads_identity,
             self.code,
             self.sent,
+            self.at,
         )
         try:
             return self.invoke(callee, args)
@@ -1102,6 +1119,7 @@ class TypeScriptReader:
                 self.reads_identity,
                 self.code,
                 self.sent,
+                self.at,
             ) = saved
             del self.cmp_prefixes[cmp_len:]
             return UNKNOWN
@@ -1204,7 +1222,11 @@ class TypeScriptReader:
         outer = (self.plan, self.pos, self.seen, self.cmp_prefixes)
         found: dict[str, tuple[str, Val, set[str]]] = {}
         shared = self.env.maps[-1]
-        before, sent, was_written = dict(shared), (self.code, self.sent), self.session_written
+        before, sent, was_written = (
+            dict(shared),
+            (self.code, self.sent, self.at),
+            self.session_written,
+        )
         self.plan = []
         try:
             for _ in range(MAX_PATHS):
@@ -1216,7 +1238,7 @@ class TypeScriptReader:
                 same = shared.keys() == before.keys()
                 if not same or any(shared[k] is not v for k, v in before.items()):
                     return None
-                if (self.code, self.sent, self.session_written) != (*sent, was_written):
+                if (self.code, self.sent, self.session_written) != (sent[0], sent[1], was_written):
                     return None
                 key = repr((how, val, "id" in self.seen, "cmp" in self.seen))
                 old = found.setdefault(key, (how, val, set()))
@@ -1232,7 +1254,7 @@ class TypeScriptReader:
         finally:
             shared.clear()
             shared.update(before)
-            self.code, self.sent = sent
+            self.code, self.sent, self.at = sent
             self.plan, self.pos, self.seen, self.cmp_prefixes = outer
 
     def library(self, lib: str, args: list[Val]) -> Val:
@@ -1387,7 +1409,12 @@ class TypeScriptReader:
                     val = Val(_NAMES[_txt(pat)], "") if _txt(pat) in _NAMES else val
                 self.bind(pat, val, self.fn_scope)
             if (body := _f(fn, "body")) is None or body.type != "statement_block":
-                return self.ev(body)
+                was_sent = self.sent
+                prev_at = self.at
+                got = self.ev(body)
+                if not was_sent and self.fp and body is not None and self.at == prev_at:
+                    self.at = f"{self.fp}:{body.start_point[0] + 1}"
+                return got
             self.stmt(body)
             return UNDEF
         except _Exit as left:
@@ -2219,6 +2246,7 @@ def resolve_guards(
     files: list[str] = []
     pairs: list[tuple[str, str | None]] = []
     syms: list[str] = []
+    evidences: list[str] = []
     stubs: list[str] = []
     states: list[dict[str, Val]] = [{}]  # what ``c.set`` holds, for each way to get this far
     for g in guards:
@@ -2226,6 +2254,7 @@ def resolve_guards(
         reads = False
         hidden: set[str] | None = None
         blind = False
+        guard_refusals: list[str] = []
         after: dict[str, dict[str, Val]] = {}
         for given in states:
             # A guard learns only the path answers from the route: same answers, same result.
@@ -2235,15 +2264,24 @@ def resolve_guards(
             )
             if (hit := next(same, None)) is None:
                 ctx = _ResolveContext(resolve_name, framework, route, given=given)
-                hit = (ctx.asked, _run_guard(g, ctx, reader), ctx.left, ctx.files_read)
+                hit = (
+                    ctx.asked,
+                    _run_guard(g, ctx, reader),
+                    ctx.left,
+                    ctx.files_read,
+                    ctx.refusals,
+                )
                 old.append(hit)
-            _, got, left, read = hit
+            _, got, left, read, refusals = hit
             outs |= got[0]
             reads |= got[1]
             hidden = hidden if got[3] is None else (hidden or set()) | got[3]
             blind |= got[4]
             after |= left
             files += read
+            for ref in refusals:
+                if ref not in guard_refusals:
+                    guard_refusals.append(ref)
             if got[2]:
                 stubs.append(g.symbol or g.name)
         if hono and (hidden is not None or len(after) > MAX_STATES):
@@ -2270,7 +2308,8 @@ def resolve_guards(
         else:
             pairs.append((_as.AUTH_STATUS_PROTECTED, None))
             syms.append(g.symbol or g.name)
+            evidences.append(guard_refusals[0] if guard_refusals else "")
     status, reason = _as.combine_auth_status_pairs(pairs or [(_as.AUTH_STATUS_PUBLIC, None)])
     return AuthResolutionResult(
-        status, reason, syms, list(dict.fromkeys(files)), stubs, states != [{}]
+        status, reason, syms, list(dict.fromkeys(files)), stubs, states != [{}], evidences
     )

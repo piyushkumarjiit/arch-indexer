@@ -3330,3 +3330,107 @@ def test_guard_body_false_for_anonymous_is_not_protected(body):
         "optional",
         "not_determined",
     }
+
+
+def test_refusal_line_is_the_return_line():
+    src = (
+        "export function requireAuth(req, res, next) {\n"
+        "  if (!req.user) {\n"
+        "    return res.status(401).json({ error: 'unauthorized' });\n"
+        "  }\n"
+        "  next();\n"
+        "}\n"
+    )
+    res = resolve_guards(
+        [GuardRef("requireAuth", "src/auth.ts")],
+        _make_resolver({"src/auth.ts": src}),
+        EXPRESS_SEMANTICS,
+    )
+    assert res.status == AUTH_STATUS_PROTECTED
+    assert res.auth_symbols == ["requireAuth"]
+    assert res.auth_evidence == ["src/auth.ts:3"]
+
+
+def test_refusal_in_helper_file_uses_that_file():
+    helper_src = (
+        "export function deny(res) {\n  return res.status(401).json({ error: 'nope' });\n}\n"
+    )
+    guard_src = (
+        "export function requireAuth(req, res, next) {\n"
+        "  if (!req.user) {\n"
+        "    return deny(res);\n"
+        "  }\n"
+        "  next();\n"
+        "}\n"
+    )
+    res = resolve_guards(
+        [GuardRef("requireAuth", "src/guard.ts")],
+        _make_resolver({"src/guard.ts": guard_src, "src/helper.ts": helper_src}),
+        EXPRESS_SEMANTICS,
+    )
+    assert res.status == AUTH_STATUS_PROTECTED
+    assert res.auth_symbols == ["requireAuth"]
+    assert res.auth_evidence == ["src/helper.ts:2"]
+
+
+def test_second_route_with_same_guard_keeps_line():
+    from arch_indexer.core.auth_resolver import HONO_SEMANTICS, HonoProject
+
+    guard_src = (
+        "export async function authMiddleware(c, next) {\n"
+        "  if (!c.get('user')) {\n"
+        "    return c.json({ error: 'unauthorized' }, 401);\n"
+        "  }\n"
+        "  await next();\n"
+        "}\n"
+    )
+    calls = 0
+
+    def names(n: str, f: str) -> ResolvedTarget | None:
+        nonlocal calls
+        if n == "authMiddleware":
+            calls += 1
+            return ResolvedTarget(
+                "function", file_path="src/mw.ts", source=guard_src, symbol="authMiddleware"
+            )
+        return None
+
+    hono = HonoProject()
+    g = [GuardRef("authMiddleware", "src/routes.ts")]
+    r1 = resolve_guards(g, names, HONO_SEMANTICS, route="/a", hono=hono)
+    r2 = resolve_guards(g, names, HONO_SEMANTICS, route="/b", hono=hono)
+    assert r1.status == AUTH_STATUS_PROTECTED
+    assert r2.status == AUTH_STATUS_PROTECTED
+    assert r1.auth_evidence == ["src/mw.ts:3"]
+    assert r2.auth_evidence == ["src/mw.ts:3"]
+    assert calls == 1
+
+
+def test_public_route_has_no_line():
+    src = "export function logReq(req, res, next) {\n  next();\n}\n"
+    res = resolve_guards(
+        [GuardRef("logReq", "src/log.ts")],
+        _make_resolver({"src/log.ts": src}),
+        EXPRESS_SEMANTICS,
+    )
+    assert res.status == AUTH_STATUS_PUBLIC
+    assert res.auth_symbols == []
+    assert res.auth_evidence == []
+
+
+def test_library_guard_without_line_stores_empty_string():
+    res = resolve_guards(
+        [GuardRef("jwtGuard", "src/routes.ts")],
+        _make_resolver(
+            {},
+            libraries={
+                "jwtGuard": ResolvedTarget(
+                    "library", library_name="express-jwt", file_path="", options={}
+                )
+            },
+        ),
+        EXPRESS_SEMANTICS,
+    )
+    assert res.status == AUTH_STATUS_PROTECTED
+    assert res.auth_symbols == ["jwtGuard"]
+    assert res.auth_evidence == [""]
