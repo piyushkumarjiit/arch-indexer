@@ -395,6 +395,11 @@ def _find_decl(root: Node, sym: str) -> Node | None:
 class TypeScriptReader:
     """Runs a guard once per mix of unknown answers: path outcomes, and is identity read."""
 
+    # Refusal-line state; analyze_function resets these for each path it walks.
+    here: str = ""
+    sent_at: str = ""
+    refusal_at: str = ""
+
     def analyze_function(
         self, target: ResolvedTarget, guard: GuardRef, ctx: _ResolveContext, depth: int
     ) -> tuple[list[str], bool]:
