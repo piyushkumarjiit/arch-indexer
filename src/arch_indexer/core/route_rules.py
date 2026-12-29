@@ -2031,6 +2031,7 @@ def _extract_fluent_routes_from_bytes(
         hfq = file_symbols.get(hn) if hn else None
         decs = [c for c in node.named_children if c.type == "decorator"]
         dec_texts = [_ts_text(d, source_bytes) for d in decs]
+
         def _route_dec_parts(d_node: Node) -> tuple[str, str, Node] | None:
             d_expr = d_node.named_children[0] if d_node.named_children else None
             if d_expr is None or d_expr.type != "call":
@@ -2068,13 +2069,16 @@ def _extract_fluent_routes_from_bytes(
                 else [spec]
             ) or [spec]
             # A login decorator counts only from a library, and only below the route.
-            below = list(zip(decs[i + 1 :], dec_texts[i + 1 :]))
-            # The first one that is neither a sibling route nor such a decorator may undo those below it.
+            below = list(zip(decs[i + 1 :], dec_texts[i + 1 :], strict=True))
+            # The first one that is neither a sibling route nor such a decorator
+            # may undo those below it.
             known = [
                 t
                 for dn, t in takewhile(
-                    lambda pair: _route_dec_parts(pair[0]) is not None
-                    or _library_login(pair[1], source_bytes, shadowed_roots),
+                    lambda pair: (
+                        _route_dec_parts(pair[0]) is not None
+                        or _library_login(pair[1], source_bytes, shadowed_roots)
+                    ),
                     below,
                 )
                 if _route_dec_parts(dn) is None
