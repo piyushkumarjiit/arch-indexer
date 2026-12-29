@@ -194,13 +194,8 @@ def test_review_fixes_reassignment_and_out_of_scope_shapes(tmp_path: Path) -> No
             "  v.run();\n"
             "}\n"
             "export function c15AugAssign(flag: boolean) {\n"
-            "  let v: A | null = new A();\n"
+            "  let v = new A();\n"
             "  v ||= new B();\n"
-            "  v.run();\n"
-            "}\n"
-            "export function c20AnnotatedLetReassigned() {\n"
-            "  let v: A = new A();\n"
-            "  v = new Child();\n"
             "  v.run();\n"
             "}\n"
             "export function pr2ShapesLeftOut(xs: A[], holder: { a: A }) {\n"
@@ -218,6 +213,33 @@ def test_review_fixes_reassignment_and_out_of_scope_shapes(tmp_path: Path) -> No
     assert "src.types.A.run" not in calls
     assert "src.types.B.run" not in calls
     assert "src.types.Child.run" not in calls
+
+
+def test_annotated_let_keeps_its_declared_type_after_assignment(tmp_path: Path) -> None:
+    """The TypeScript compiler narrows on assignment only when the declared type is a union."""
+    shapes = {
+        "plain": ("let v: A = new A();", "v = new Child();", "src.types.A.run"),
+        "parameter": ("", "v = new Child();", "src.types.A.run"),
+        "no_initial_value": ("let v: A;", "v = new Child();", "src.types.A.run"),
+        "nullable": ("let v: A | null = null;", "v = new Child();", "src.types.A.run"),
+        "two_classes": ("let v: A | B = new A();", "v = new B();", None),
+    }
+    files = {"src/types.ts": _COMMON_CLASSES}
+    for name, (declare, assign, _expected) in shapes.items():
+        files[f"src/{name}.ts"] = (
+            "import { A, B, Child } from './types';\n"
+            f"export function go({'v: A' if name == 'parameter' else ''}) {{\n"
+            f"  {declare}\n  {assign}\n  v.run();\n}}\n"
+        )
+    res = _index_ts_unit(tmp_path, files)
+    assert res.success is True
+    for name, (_declare, _assign, expected) in shapes.items():
+        runs = [
+            c
+            for c in _calls_for(res, f"src/{name}.ts")
+            if c.startswith("src.types.") and c.endswith(".run")
+        ]
+        assert runs == ([expected] if expected else []), name
 
 
 def test_ts_value_types_ignores_super_expression(tmp_path: Path) -> None:
@@ -394,38 +416,34 @@ def test_old_db_without_api_hash_opens_and_migrates(tmp_path: Path) -> None:
         assert "api_hash" in cols_after
 
 
-def test_reassignment_scope_for_export_var_switch_and_param(tmp_path: Path) -> None:
+def test_reassignment_scope_for_export_var_and_switch(tmp_path: Path) -> None:
     files = {
         "src/types.ts": _COMMON_CLASSES,
         "src/reassigned.ts": (
             "import { A, Child } from './types';\n"
             "function getA(): A { return new A(); }\n"
-            "export let expLet: A = getA();\n"
+            "export let expLet = getA();\n"
             "expLet = new Child();\n"
             "export function useExpLet() { expLet.run(); }\n"
-            "export let cleanExpLet: A = getA();\n"
+            "export let cleanExpLet = getA();\n"
             "export function useCleanExpLet() { cleanExpLet.run(); }\n"
-            "export var expVar: A = getA();\n"
+            "export var expVar = getA();\n"
             "expVar = new Child();\n"
             "export function useExpVar() { expVar.run(); }\n"
             "export function nestedVar(flag: boolean) {\n"
-            "  if (flag) { var v: A = getA(); v.run(); }\n"
+            "  if (flag) { var v = getA(); v.run(); }\n"
             "  v = new Child();\n"
             "}\n"
             "export function switchLet(k: number) {\n"
             "  switch (k) {\n"
             "    case 1:\n"
-            "      let s: A = new A();\n"
+            "      let s = new A();\n"
             "      s.run();\n"
             "      break;\n"
             "    case 2:\n"
             "      s = new Child();\n"
             "      break;\n"
             "  }\n"
-            "}\n"
-            "export function reassignedParam(p: A) {\n"
-            "  p = new Child();\n"
-            "  p.run();\n"
             "}\n"
         ),
     }
@@ -438,7 +456,6 @@ def test_reassignment_scope_for_export_var_switch_and_param(tmp_path: Path) -> N
     assert "expVar.run" in calls
     assert "v.run" in calls
     assert "s.run" in calls
-    assert "p.run" in calls
 
 
 def test_inherited_this_return_preserves_receiver(tmp_path: Path) -> None:
@@ -466,6 +483,14 @@ def test_inherited_this_return_preserves_receiver(tmp_path: Path) -> None:
 
 def test_multiple_bases_order_and_agreement(tmp_path: Path) -> None:
     files = {
+        "src/untyped.ts": (
+            "export class RepoA { run(): void {} }\n"
+            "export class RepoB { run(): void {} }\n"
+            "export interface HasA { dep: RepoA; }\n"
+            "export class HasUntypedB { dep = new RepoB(); }\n"
+            "export interface Both extends HasA, HasUntypedB {}\n"
+            "export function useBoth(x: Both): void { x.dep.run(); }\n"
+        ),
         "src/ifaces.ts": (
             "import { Ext } from 'external-pkg';\n"
             "export interface Root { run(): void; }\n"
@@ -499,6 +524,7 @@ def test_multiple_bases_order_and_agreement(tmp_path: Path) -> None:
     }
     res = _index_ts_unit(tmp_path, files)
     assert res.success is True
+    assert _calls_for(res, "src/untyped.ts") == ["src.untyped.RepoB", "x.dep.run"]
     assert _calls_for(res, "src/ifaces.ts") == [
         "src.ifaces.Root.run",
         "ea.run",
@@ -516,7 +542,7 @@ def test_api_hash_invalidates_on_export_let_reassignment(tmp_path: Path) -> None
     (repo / "src" / "provider.ts").write_text(
         "import { A, Child } from './types';\n"
         "function makeA(): A { return new A(); }\n"
-        "export let shared: A = makeA();\n"
+        "export let shared = makeA();\n"
         "export function touch(): void { void Child; }\n",
         encoding="utf-8",
     )
@@ -543,7 +569,7 @@ def test_api_hash_invalidates_on_export_let_reassignment(tmp_path: Path) -> None
     (repo / "src" / "provider.ts").write_text(
         "import { A, Child } from './types';\n"
         "function makeA(): A { return new A(); }\n"
-        "export let shared: A = makeA();\n"
+        "export let shared = makeA();\n"
         "export function touch(): void { shared = new Child(); }\n",
         encoding="utf-8",
     )

@@ -212,9 +212,6 @@ class TsValueTypes:
             return ("fn", rel, node)
         if kind == "object_type":
             return ("decl", rel, node)
-        if kind == "array_type":
-            children = _named_children(node)
-            return ("array", rel, children[0]) if children else None
         if kind in ("type_identifier", "generic_type"):
             nm = node if kind == "type_identifier" else node.child_by_field_name("name")
             if nm is None or nm.type != "type_identifier":
@@ -230,8 +227,6 @@ class TsValueTypes:
                     args = _named_children(args_node) if args_node is not None else []
                     if _tx(nm) == "Promise" and len(args) == 1:
                         return ("promise", ("type", rel, args[0]))
-                    if _tx(nm) in ("Array", "ReadonlyArray") and len(args) == 1:
-                        return ("array", rel, args[0])
                 return None
             target_rel, decl = hit
             if decl.type == "type_alias_declaration":
@@ -300,11 +295,11 @@ class TsValueTypes:
                 return ("method", rel, first if len(hits) == 1 else None, fq, val)
             if getter:
                 rt = first.child_by_field_name("return_type")
-                return ("type", rel, rt) if rt is not None else None
+                return ("type", rel, rt) if rt is not None else _UNKNOWN
             if len(hits) != 1:
-                return None
+                return _UNKNOWN
             ty = first.child_by_field_name("type")
-            return ("type", rel, ty) if ty is not None else None
+            return ("type", rel, ty) if ty is not None else _UNKNOWN
         bases = self._bases(rel, decl)
         if any(base_rel is None or base_decl is None for base_rel, base_decl in bases):
             return _UNKNOWN
@@ -461,10 +456,11 @@ class TsValueTypes:
             val = decl.child_by_field_name("value")
             if pat is None or pat.type != "identifier":
                 return None
+            if ty is not None:
+                # The compiler keeps the declared type of a variable after an assignment.
+                return ("type", rel, ty)
             if self._is_reassigned(rel, decl, name):
                 return None
-            if ty is not None:
-                return ("type", rel, ty)
             if val is None:
                 return None
             if val.type in ("arrow_function", "function_expression"):
@@ -472,33 +468,27 @@ class TsValueTypes:
             return self._expr(rel, val)
         return None
 
-    def _is_reassigned(
-        self, rel: str, decl: Node, name: str, scope: Node | None = None
-    ) -> bool:
-        if scope is None:
-            if decl.parent is None:
-                return True
-            if (
-                decl.parent.type == "lexical_declaration"
-                and decl.parent.children[0].type == "const"
+    def _is_reassigned(self, rel: str, decl: Node, name: str) -> bool:
+        if decl.parent is None:
+            return True
+        if decl.parent.type == "lexical_declaration" and decl.parent.children[0].type == "const":
+            return False
+        scope: Node | None = decl.parent.parent
+        if decl.parent.type == "variable_declaration":
+            while scope is not None and scope.type not in _FN_TYPES + (
+                "program",
+                "class_static_block",
             ):
-                return False
-            scope = decl.parent.parent
-            if decl.parent.type == "variable_declaration":
-                while scope is not None and scope.type not in _FN_TYPES + (
-                    "program",
-                    "class_static_block",
-                ):
-                    scope = scope.parent
-            else:
-                while scope is not None and scope.type in (
-                    "export_statement",
-                    "switch_case",
-                    "switch_default",
-                ):
-                    scope = scope.parent
-            if scope is None:
-                return True
+                scope = scope.parent
+        else:
+            while scope is not None and scope.type in (
+                "export_statement",
+                "switch_case",
+                "switch_default",
+            ):
+                scope = scope.parent
+        if scope is None:
+            return True
         if rel not in self._assigned:
             loaded = self._load(rel)
             if loaded is None:
@@ -527,8 +517,6 @@ class TsValueTypes:
                 if name not in acc:
                     continue
                 if pat.type != "identifier" or ty is None:
-                    return None
-                if self._is_reassigned(rel, p, name, scope):
                     return None
                 return ("type", rel, ty)
             return None
@@ -611,9 +599,7 @@ class TsValueTypes:
         return fq if fq in self._known_fqnames else None
 
 
-def _hash_decl_signature(
-    decl: Node, h: Any, assigned: dict[str, list[int]] | None = None
-) -> None:
+def _hash_decl_signature(decl: Node, h: Any, assigned: dict[str, list[int]] | None = None) -> None:
     """Hash the cross-file type surface of a top-level declaration node."""
     if decl.type == "ambient_declaration" and decl.named_children:
         decl = decl.named_children[0]
@@ -676,7 +662,11 @@ def _hash_decl_signature(
         return
     if kind in ("lexical_declaration", "variable_declaration"):
         h.update(decl.children[0].text if decl.children else b"")
-        is_const = kind == "lexical_declaration" and bool(decl.children) and decl.children[0].type == "const"
+        is_const = (
+            kind == "lexical_declaration"
+            and bool(decl.children)
+            and decl.children[0].type == "const"
+        )
         for var in decl.named_children:
             if var.type != "variable_declarator":
                 continue
@@ -685,7 +675,12 @@ def _hash_decl_signature(
             val_node = var.child_by_field_name("value")
             if name_node is not None:
                 h.update(name_node.text)
-                if not is_const and assigned is not None and name_node.type == "identifier":
+                if (
+                    ty_node is None
+                    and not is_const
+                    and assigned is not None
+                    and name_node.type == "identifier"
+                ):
                     h.update(b":reassigned" if _tx(name_node) in assigned else b":stable")
             if ty_node is not None:
                 h.update(ty_node.text)
