@@ -2031,19 +2031,26 @@ def _extract_fluent_routes_from_bytes(
         hfq = file_symbols.get(hn) if hn else None
         decs = [c for c in node.named_children if c.type == "decorator"]
         dec_texts = [_ts_text(d, source_bytes) for d in decs]
-        for i, d in enumerate(decs):
-            d_expr = d.named_children[0] if d.named_children else None
+        def _route_dec_parts(d_node: Node) -> tuple[str, str, Node] | None:
+            d_expr = d_node.named_children[0] if d_node.named_children else None
             if d_expr is None or d_expr.type != "call":
-                continue
+                return None
             fn_n = d_expr.child_by_field_name("function")
             if fn_n is None or fn_n.type != "attribute":
-                continue
+                return None
             recv, mname = _member_parts(fn_n, source_bytes)
             if recv is None or recv.type != "identifier" or mname is None:
-                continue
+                return None
             rname = _ts_text(recv, source_bytes)
             if rname not in builder_vars or mname.lower() not in pack.route_methods:
+                return None
+            return rname, mname, d_expr
+
+        for i, d in enumerate(decs):
+            parts = _route_dec_parts(d)
+            if parts is None:
                 continue
+            rname, mname, d_expr = parts
             spec = pack.route_methods[mname.lower()]
             args = _ts_args(d_expr)
             pos_args = [a for a in args if a.type != "keyword_argument"]
@@ -2061,11 +2068,17 @@ def _extract_fluent_routes_from_bytes(
                 else [spec]
             ) or [spec]
             # A login decorator counts only from a library, and only below the route.
-            below = dec_texts[i + 1 :]
-            # The first one that is not such a decorator may undo those below it.
-            known = list(
-                takewhile(lambda t: _library_login(t, source_bytes, shadowed_roots), below)
-            )
+            below = list(zip(decs[i + 1 :], dec_texts[i + 1 :]))
+            # The first one that is neither a sibling route nor such a decorator may undo those below it.
+            known = [
+                t
+                for dn, t in takewhile(
+                    lambda pair: _route_dec_parts(pair[0]) is not None
+                    or _library_login(pair[1], source_bytes, shadowed_roots),
+                    below,
+                )
+                if _route_dec_parts(dn) is None
+            ]
             base_auth = _extract_decorator_auth(known, pack.auth_decorators, ())
             dec_auth = _extract_decorator_auth([_ts_text(d, source_bytes)], (), pack.auth_kwargs)
             full_p = _join_route_path(builder_vars[rname], sub_p)

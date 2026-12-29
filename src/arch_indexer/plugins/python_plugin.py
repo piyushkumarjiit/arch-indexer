@@ -4986,11 +4986,16 @@ class PythonPlugin(LanguagePlugin):
                 lambda g: not resolver.bound_locally(module_name, func_node, _head(g)), guards
             )
         )
-        login_guards = resolver.login_guards(module_name, sure, flask)
         if not flask:
             only = re.compile(r"([\w.]+\.)?login_required")
             guards = [g for g in guards if only.match(g)]
-            login_guards = [g for g in login_guards if only.match(g)]
+            login_guards = (
+                [g for g in resolver.login_guards(module_name, sure, flask) if only.match(g)]
+                if any(only.match(g) for g in sure)
+                else []
+            )
+        else:
+            login_guards = resolver.login_guards(module_name, sure, flask)
         # A request hook that may sign every caller in makes each of these guards let them pass.
         signed_in = bool(flask and login_guards) and resolver.hooks.signs_in(
             module_name, receiver, func_node

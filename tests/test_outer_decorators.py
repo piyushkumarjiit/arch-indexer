@@ -663,6 +663,36 @@ HONEST_CASES: list[tuple[str, dict[str, str]]] = [
             "@add_hdr\n@login_required\n" + DJ_FN
         ),
     ),
+    (
+        "qu_stacked_route_ok",
+        {
+            "app.py": (
+                "from quart import Quart\n"
+                "from quart_auth import login_required\n"
+                "app = Quart(__name__)\n"
+                "@app.route('/p')\n"
+                "@app.route('/p2')\n"
+                "@login_required\n"
+                "async def p(): return 'OPEN'\n"
+            )
+        },
+    ),
+    (
+        "ai_stacked_route_ok",
+        {
+            "app.py": (
+                "from aiohttp import web\n"
+                "from quart_auth import login_required\n"
+                "routes = web.RouteTableDef()\n"
+                "@routes.get('/p')\n"
+                "@routes.get('/p2')\n"
+                "@login_required\n"
+                "async def p(request): return web.Response(text='OPEN')\n"
+                "app = web.Application()\n"
+                "app.add_routes(routes)\n"
+            )
+        },
+    ),
 ]
 
 
