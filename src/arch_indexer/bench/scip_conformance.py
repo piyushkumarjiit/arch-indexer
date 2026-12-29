@@ -144,11 +144,17 @@ def _terminal_name_node(node: Node | None) -> Node | None:
             node = node.child_by_field_name("property")
         elif ntype in ("field_access", "selector_expression", "field_expression"):
             node = node.child_by_field_name("field")
-        elif ntype in ("scoped_identifier", "member_access_expression", "qualified_name"):
+        elif ntype in (
+            "scoped_identifier",
+            "member_access_expression",
+            "qualified_name",
+            "qualified_type",
+            "member_binding_expression",
+        ):
             node = node.child_by_field_name("name")
         elif ntype == "generic_function":
             node = node.child_by_field_name("function")
-        elif ntype in ("scoped_type_identifier", "jsx_namespace_name"):
+        elif ntype in ("scoped_type_identifier", "jsx_namespace_name", "conditional_access_expression"):
             named = [c for c in node.children if c.is_named]
             node = named[-1] if named else None
         elif ntype in ("generic_type", "generic_name", "index_expression"):
@@ -162,9 +168,12 @@ def _terminal_name_node(node: Node | None) -> Node | None:
     return None
 
 
-def _extract_call_positions(root: Node, lines: LineColumns) -> set[tuple[int, int]]:
-    """Collect (1-based line, 0-based str col) of every real call-target name in a tree."""
+def _extract_call_positions(
+    root: Node, lines: LineColumns
+) -> tuple[set[tuple[int, int]], list[tuple[tuple[int, int], tuple[int, int]]]]:
+    """Collect (1-based line, 0-based str col) of call targets and unparsed spans."""
     positions: set[tuple[int, int]] = set()
+    uncertain_spans: list[tuple[tuple[int, int], tuple[int, int]]] = []
     pending: list[Node] = [root]
     while pending:
         node = pending.pop()
@@ -190,6 +199,19 @@ def _extract_call_positions(root: Node, lines: LineColumns) -> set[tuple[int, in
             target = _terminal_name_node(node.child_by_field_name("type"))
         elif ntype == "explicit_constructor_invocation":
             target = _terminal_name_node(node.child_by_field_name("constructor"))
+        elif ntype == "type_conversion_expression":
+            type_node = node.child_by_field_name("type")
+            if type_node is not None and type_node.type == "generic_type":
+                target = _terminal_name_node(type_node)
+        elif ntype == "macro_invocation":
+            target = _terminal_name_node(node.child_by_field_name("macro"))
+            for child in node.children:
+                if child.type == "token_tree":
+                    sr, sb = child.start_point
+                    er, eb = child.end_point
+                    uncertain_spans.append(
+                        ((sr + 1, lines.col(sr, sb)), (er + 1, lines.col(er, eb)))
+                    )
 
         if target is not None:
             row, byte_col = target.start_point
@@ -198,7 +220,7 @@ def _extract_call_positions(root: Node, lines: LineColumns) -> set[tuple[int, in
         for child in node.children:
             if child.is_named:
                 pending.append(child)
-    return positions
+    return positions, uncertain_spans
 
 
 class _SourceCallCache:
@@ -206,18 +228,29 @@ class _SourceCallCache:
 
     def __init__(self, repo_root: Path | None) -> None:
         self._repo_root = repo_root
-        self._cache: dict[str, set[tuple[int, int]] | None] = {}
+        self._cache: dict[
+            str, tuple[set[tuple[int, int]], list[tuple[tuple[int, int], tuple[int, int]]]] | None
+        ] = {}
         self.unparsed_files: list[str] = []
 
-    def is_call(self, file_path: str, line: int, cols: list[int]) -> bool:
-        if self._repo_root is None or not cols:
-            return True
-        positions = self._get_positions(file_path)
-        if positions is None:
-            return True
-        return any((line, col) in positions for col in cols)
+    def classify_call(self, file_path: str, line: int, cols: list[int]) -> str:
+        if self._repo_root is None:
+            return "call"
+        if not cols:
+            return "uncertain"
+        parsed = self._get_positions(file_path)
+        if parsed is None:
+            return "uncertain"
+        positions, uncertain_spans = parsed
+        if any((line, col) in positions for col in cols):
+            return "call"
+        if any(start <= (line, col) <= end for col in cols for start, end in uncertain_spans):
+            return "uncertain"
+        return "mention"
 
-    def _get_positions(self, file_path: str) -> set[tuple[int, int]] | None:
+    def _get_positions(
+        self, file_path: str
+    ) -> tuple[set[tuple[int, int]], list[tuple[tuple[int, int], tuple[int, int]]]] | None:
         if file_path in self._cache:
             return self._cache[file_path]
         assert self._repo_root is not None
@@ -374,6 +407,7 @@ def _collect_side_edges(
     excluded_non_compiler_file = 0
     ambiguous_origin = 0
     mentions = 0
+    uncertain = 0
 
     for edge in data["edges"]:
         fp = edge["file_path"]
@@ -402,9 +436,12 @@ def _collect_side_edges(
 
         if compiler_only and source_cache is not None:
             cols = data["call_ref_cols"].get((edge["callee_fqname"], fp, edge["line"]), [])
-            if not source_cache.is_call(fp, edge["line"], cols):
+            ref_kind = source_cache.classify_call(fp, edge["line"], cols)
+            if ref_kind == "mention":
                 mentions += 1
                 continue
+            if ref_kind == "uncertain":
+                uncertain += 1
 
         target_set: set[_TargetSymbol] = set()
         for s in valid_syms:
@@ -447,6 +484,7 @@ def _collect_side_edges(
         "excluded_non_compiler_file": excluded_non_compiler_file,
         "ambiguous_origin": ambiguous_origin,
         "mentions": mentions,
+        "uncertain": uncertain,
     }
 
 
@@ -640,6 +678,7 @@ def _score_language(
         "wrong": wrong,
         "missed": missed,
         "mentions": a_side["mentions"],
+        "uncertain": a_side["uncertain"],
         "unparsed_files": len(unparsed_lang),
         "unparsed_file_examples": unparsed_lang[:5],
         "not_judged": not_judged,
@@ -726,6 +765,7 @@ def format_report(report: dict[str, Any]) -> str:
                 f"{lang}: coverage={cov_str} precision={prec} recall={rec} old_recall={old_rec} "
                 f"matched={stats['matched']} judged={stats['judged']} wrong={stats['wrong']} "
                 f"missed={stats['missed']} mentions={stats.get('mentions', 0)} "
+                f"uncertain={stats.get('uncertain', 0)} "
                 f"not_judged={stats['not_judged']} "
                 f"not_judged_no_compiler_link={stats['not_judged_no_compiler_link']} "
                 f"not_judged_other_name={stats['not_judged_other_name']} "

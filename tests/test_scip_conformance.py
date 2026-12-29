@@ -1411,3 +1411,159 @@ def test_jsx_closing_tag_is_not_counted_as_call(tmp_path: Path) -> None:
     assert ts["missed"] == 0
     assert ts["mentions"] == 1
     assert ts["recall"] == 1.0
+
+
+def test_rust_macro_argument_calls_kept_as_uncertain(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    app_src = (
+        "fn main(x: Svc) {\n"
+        "    assert_eq!(foo(), 1);\n"
+        '    println!("{}", x.bar());\n'
+        "    let _v = vec![baz()];\n"
+        "}\n"
+    )
+    lib_src = (
+        "pub struct Svc;\n"
+        "impl Svc { pub fn bar(&self) -> i32 { 1 } }\n"
+        "pub fn foo() -> i32 { 1 }\n"
+        "pub fn baz() -> i32 { 1 }\n"
+    )
+    app_sha = _write_repo_file(repo, "app.rs", app_src)
+    lib_sha = _write_repo_file(repo, "lib.rs", lib_src)
+
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[
+            _file_rec("app.rs", language="rust", sha256=app_sha),
+            _file_rec("lib.rs", language="rust", sha256=lib_sha),
+        ],
+        symbols=[
+            _sym_rec("app::main", "main", "app.rs", 1, end_line=5),
+            _sym_rec("lib::foo", "foo", "lib.rs", 3, end_line=3),
+            _sym_rec("lib::Svc::bar", "bar", "lib.rs", 2, end_line=2, kind="method"),
+            _sym_rec("lib::baz", "baz", "lib.rs", 4, end_line=4),
+        ],
+        call_edges=[
+            _edge_rec("app::main", "lib::foo", "app.rs", 2),
+            _edge_rec("app::main", "lib::Svc::bar", "app.rs", 3),
+            _edge_rec("app::main", "lib::baz", "app.rs", 4),
+        ],
+        references=[
+            _ref_rec("lib::foo", "app.rs", 2, 15),
+            _ref_rec("lib::Svc::bar", "app.rs", 3, 21),
+            _ref_rec("lib::baz", "app.rs", 4, 18),
+        ],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("app.rs", language="rust", sha256=app_sha, tier="tree-sitter"),
+            _file_rec("lib.rs", language="rust", sha256=lib_sha, tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("app::main", "main", "app.rs", 1, end_line=5),
+            _sym_rec("lib::foo", "foo", "lib.rs", 3, end_line=3),
+            _sym_rec("lib::Svc::bar", "bar", "lib.rs", 2, end_line=2, kind="method"),
+            _sym_rec("lib::baz", "baz", "lib.rs", 4, end_line=4),
+        ],
+    )
+
+    report = compare_indexes(a_db, b_db, repo_root=repo)
+    rs = report["languages"]["rust"]
+    assert rs["missed"] == 3
+    assert rs["mentions"] == 0
+    assert rs["uncertain"] == 3
+    assert rs["recall"] == 0.0
+    assert "uncertain=3" in format_report(report)
+
+
+def test_csharp_conditional_access_call_is_real_call(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    app_src = "class App {\n  void Main(Svc? x) {\n    x?.Foo();\n  }\n}\n"
+    svc_src = "class Svc {\n  public void Foo() {}\n}\n"
+    app_sha = _write_repo_file(repo, "App.cs", app_src)
+    svc_sha = _write_repo_file(repo, "Svc.cs", svc_src)
+
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[
+            _file_rec("App.cs", language="csharp", sha256=app_sha),
+            _file_rec("Svc.cs", language="csharp", sha256=svc_sha),
+        ],
+        symbols=[
+            _sym_rec("App.Main", "Main", "App.cs", 2, end_line=4, kind="method"),
+            _sym_rec("Svc.Foo", "Foo", "Svc.cs", 2, end_line=2, kind="method"),
+        ],
+        call_edges=[_edge_rec("App.Main", "Svc.Foo", "App.cs", 3)],
+        references=[_ref_rec("Svc.Foo", "App.cs", 3, 7)],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("App.cs", language="csharp", sha256=app_sha, tier="tree-sitter"),
+            _file_rec("Svc.cs", language="csharp", sha256=svc_sha, tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("App.Main", "Main", "App.cs", 2, end_line=4, kind="method"),
+            _sym_rec("Svc.Foo", "Foo", "Svc.cs", 2, end_line=2, kind="method"),
+        ],
+    )
+
+    report = compare_indexes(a_db, b_db, repo_root=repo)
+    cs = report["languages"]["csharp"]
+    assert cs["missed"] == 1
+    assert cs["mentions"] == 0
+    assert cs["uncertain"] == 0
+    assert cs["recall"] == 0.0
+
+
+def test_go_explicit_generic_calls_are_real_calls(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    app_src = "package p\n\nfunc main() {\n\tg[int](1)\n\tpkg.H[int](2)\n}\n"
+    lib_src = "package p\n\nfunc g[T any](x T) {}\n"
+    pkg_src = "package pkg\n\nfunc H[T any](x T) {}\n"
+    app_sha = _write_repo_file(repo, "app.go", app_src)
+    lib_sha = _write_repo_file(repo, "lib.go", lib_src)
+    pkg_sha = _write_repo_file(repo, "pkg/pkg.go", pkg_src)
+
+    a_db = _populate_store(
+        tmp_path / "a.db",
+        files=[
+            _file_rec("app.go", language="go", sha256=app_sha),
+            _file_rec("lib.go", language="go", sha256=lib_sha),
+            _file_rec("pkg/pkg.go", language="go", sha256=pkg_sha),
+        ],
+        symbols=[
+            _sym_rec("p.main", "main", "app.go", 3, end_line=6),
+            _sym_rec("p.g", "g", "lib.go", 3, end_line=3),
+            _sym_rec("pkg.H", "H", "pkg/pkg.go", 3, end_line=3),
+        ],
+        call_edges=[
+            _edge_rec("p.main", "p.g", "app.go", 4),
+            _edge_rec("p.main", "pkg.H", "app.go", 5),
+        ],
+        references=[
+            _ref_rec("p.g", "app.go", 4, 1),
+            _ref_rec("pkg.H", "app.go", 5, 5),
+        ],
+    )
+    b_db = _populate_store(
+        tmp_path / "b.db",
+        files=[
+            _file_rec("app.go", language="go", sha256=app_sha, tier="tree-sitter"),
+            _file_rec("lib.go", language="go", sha256=lib_sha, tier="tree-sitter"),
+            _file_rec("pkg/pkg.go", language="go", sha256=pkg_sha, tier="tree-sitter"),
+        ],
+        symbols=[
+            _sym_rec("p.main", "main", "app.go", 3, end_line=6),
+            _sym_rec("p.g", "g", "lib.go", 3, end_line=3),
+            _sym_rec("pkg.H", "H", "pkg/pkg.go", 3, end_line=3),
+        ],
+    )
+
+    report = compare_indexes(a_db, b_db, repo_root=repo)
+    go = report["languages"]["go"]
+    assert go["missed"] == 2
+    assert go["mentions"] == 0
+    assert go["uncertain"] == 0
+    assert go["recall"] == 0.0
