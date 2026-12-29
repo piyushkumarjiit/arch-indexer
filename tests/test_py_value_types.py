@@ -896,6 +896,128 @@ def test_self_attr_mutated_in_other_method_clears_link(tmp_path: Path) -> None:
     assert "self.dep.run" in calls
 
 
+def test_self_attr_none_and_chained_none_in_close_keep_link(tmp_path: Path) -> None:
+    """None and chained None in close() act as placeholders and keep __init__ links."""
+    files = {
+        "app/__init__.py": "",
+        "app/types.py": _COMMON_TYPES,
+        "app/use.py": (
+            "from app.types import A, B\n"
+            "\n"
+            "class SingleClose:\n"
+            "    def __init__(self, dep: A) -> None:\n"
+            "        self.dep = dep\n"
+            "    def close(self) -> None:\n"
+            "        self.dep = None\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+            "\n"
+            "class ChainedClose:\n"
+            "    def __init__(self, dep: A, other: B) -> None:\n"
+            "        self.dep = dep\n"
+            "        self.other = other\n"
+            "    def close(self) -> None:\n"
+            "        self.dep = self.other = None\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+            "        self.other.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "app/use.py")
+    assert calls.count("app.types.A.run") == 2
+    assert calls.count("app.types.B.run") == 1
+
+
+def test_self_attr_flat_unpack_same_type_keeps_link(tmp_path: Path) -> None:
+    """Flat tuple/list unpacks with matching literal RHS keep same-type links."""
+    files = {
+        "app/__init__.py": "",
+        "app/types.py": _COMMON_TYPES,
+        "app/use.py": (
+            "from app.types import A, B\n"
+            "\n"
+            "class TupleSame:\n"
+            "    def __init__(self, a: A, k: B) -> None:\n"
+            "        self.dep, self.k = a, k\n"
+            "    def update(self, a: A, k: B) -> None:\n"
+            "        self.dep, self.k = a, k\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+            "        self.k.run()\n"
+            "\n"
+            "class ListSame:\n"
+            "    def __init__(self, a: A, k: B) -> None:\n"
+            "        [self.dep, self.k] = [a, k]\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+            "        self.k.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "app/use.py")
+    assert calls.count("app.types.A.run") == 2
+    assert calls.count("app.types.B.run") == 2
+
+
+@pytest.mark.parametrize(
+    "swap_body",
+    [
+        "        self.dep, self.k = b, k\n",
+        "        self.dep, self.k = pair()\n",
+        "        self.dep, *rest = a, k\n",
+        "        self.dep, self.k = a, *items\n",
+        "        self.dep = B()\n",
+        "        self.dep = unknown()\n",
+        "        del self.dep\n",
+        "        self.dep += other\n",
+        "        for self.dep in items:\n            pass\n",
+    ],
+    ids=[
+        "tuple_diff_type",
+        "tuple_call_unpack",
+        "tuple_starred_lhs",
+        "tuple_starred_rhs",
+        "swap_b",
+        "swap_unknown",
+        "swap_del",
+        "swap_augassign",
+        "swap_for",
+    ],
+)
+def test_self_attr_swap_and_unsafe_unpack_clear_link(tmp_path: Path, swap_body: str) -> None:
+    """Unsafe unpacks and rebinding/mutating forms in swap() clear self.dep's link."""
+    files = {
+        "app/__init__.py": "",
+        "app/types.py": _COMMON_TYPES,
+        "app/use.py": (
+            "from app.types import A, B\n"
+            "\n"
+            "def pair():\n"
+            "    return B(), B()\n"
+            "\n"
+            "def unknown():\n"
+            "    return None\n"
+            "\n"
+            "class Box:\n"
+            "    def __init__(self, a: A, k: B) -> None:\n"
+            "        self.dep, self.k = a, k\n"
+            "    def swap(self, a: A, b: B, k: B, items, other) -> None:\n"
+            f"{swap_body}"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "app/use.py")
+    assert "app.types.A.run" not in calls
+    assert "app.types.B.run" not in calls
+    assert "self.dep.run" in calls
+
+
 def test_class_body_augassign_and_module_rebind_scoping(tmp_path: Path) -> None:
     """Class-body x += 1 does not leak to module x; module-level del x invalidates earlier fns."""
     files = {

@@ -5735,55 +5735,116 @@ class PythonPlugin(LanguagePlugin):
                             elif "." not in clean:
                                 scope.bind(clean, None, eff_byte)
 
+                    def _assign_single(
+                        left_n: Node,
+                        type_n: Node | None,
+                        right_n: Node | None,
+                        start_byte: int,
+                        end_byte: int,
+                        scope: _VarScope = fn_scope,
+                        scopes_ctx: tuple[str, ...] = fn_scopes,
+                        in_init: bool = is_init,
+                    ) -> bool:
+                        targets = python_target_names(left_n, source_bytes)
+                        if len(targets) != 1 or left_n.type not in ("identifier", "attribute"):
+                            return False
+                        tgt = targets[0]
+                        is_factory, cls_fq = resolve_type_binding(type_n, scopes_ctx)
+                        if cls_fq is None:
+                            is_factory, cls_fq = resolve_rhs_binding(
+                                right_n,
+                                scopes_ctx,
+                                class_fq,
+                                scope,
+                                start_byte,
+                            )
+                        if tgt.startswith("self.") and tgt.count(".") == 1:
+                            attr_name = tgt[5:]
+                            attr_cls = None if is_factory else cls_fq
+                            is_none_lit = (
+                                attr_cls is None and right_n is not None and right_n.type == "none"
+                            )
+                            if in_init:
+                                _record_init_attr(
+                                    attr_name,
+                                    attr_cls,
+                                    is_none_literal=is_none_lit,
+                                )
+                            elif is_none_lit:
+                                attrs.setdefault(attr_name, None)
+                            else:
+                                other_assigns.append((attr_name, attr_cls))
+                        elif "." not in tgt:
+                            scope.bind(tgt, cls_fq, end_byte, is_factory=is_factory)
+                        return True
+
+                    def _handle_assignment(assign_node: Node) -> list[Node]:
+                        chain_lefts: list[tuple[Node | None, Node | None]] = []
+                        cur: Node | None = assign_node
+                        while cur is not None and cur.type == "assignment":
+                            chain_lefts.append(
+                                (
+                                    cur.child_by_field_name("left"),
+                                    cur.child_by_field_name("type"),
+                                )
+                            )
+                            cur = cur.child_by_field_name("right")
+                        last_right = cur
+                        for left_n, type_n in chain_lefts:
+                            if left_n is not None and _assign_single(
+                                left_n,
+                                type_n,
+                                last_right,
+                                assign_node.start_byte,
+                                assign_node.end_byte,
+                            ):
+                                continue
+                            if (
+                                left_n is not None
+                                and left_n.type in ("pattern_list", "tuple_pattern", "list_pattern")
+                                and last_right is not None
+                                and last_right.type in ("tuple", "list", "expression_list")
+                            ):
+                                l_items = left_n.named_children
+                                r_items = last_right.named_children
+                                if (
+                                    l_items
+                                    and len(l_items) == len(r_items)
+                                    and all(c.type in ("identifier", "attribute") for c in l_items)
+                                    and not any(
+                                        c.type in ("list_splat", "dictionary_splat")
+                                        for c in r_items
+                                    )
+                                ):
+                                    for l_item, r_item in zip(l_items, r_items, strict=True):
+                                        _assign_single(
+                                            l_item,
+                                            None,
+                                            r_item,
+                                            assign_node.start_byte,
+                                            assign_node.end_byte,
+                                        )
+                                    continue
+                            _clear_fn_targets(
+                                python_target_names(left_n, source_bytes),
+                                assign_node.end_byte,
+                            )
+                        next_nodes = [left_n for left_n, _ in chain_lefts if left_n is not None]
+                        if last_right is not None:
+                            next_nodes.append(last_right)
+                        return next_nodes
+
                     w_stack = [fn_body]
                     while w_stack:
                         wn = w_stack.pop()
                         if wn.type in ("function_definition", "class_definition"):
                             continue
                         if wn.type == "assignment":
-                            left_n = wn.child_by_field_name("left")
-                            targets = python_target_names(left_n, source_bytes)
-                            if (
-                                len(targets) == 1
-                                and left_n is not None
-                                and left_n.type in ("identifier", "attribute")
-                            ):
-                                tgt = targets[0]
-                                right = wn.child_by_field_name("right")
-                                is_factory, cls_fq = resolve_type_binding(
-                                    wn.child_by_field_name("type"), fn_scopes
-                                )
-                                if cls_fq is None:
-                                    is_factory, cls_fq = resolve_rhs_binding(
-                                        right,
-                                        fn_scopes,
-                                        class_fq,
-                                        fn_scope,
-                                        wn.start_byte,
-                                    )
-                                if tgt.startswith("self.") and tgt.count(".") == 1:
-                                    attr_name = tgt[5:]
-                                    attr_cls = None if is_factory else cls_fq
-                                    if is_init:
-                                        _record_init_attr(
-                                            attr_name,
-                                            attr_cls,
-                                            is_none_literal=(
-                                                attr_cls is None
-                                                and right is not None
-                                                and right.type == "none"
-                                            ),
-                                        )
-                                    else:
-                                        other_assigns.append((attr_name, attr_cls))
-                                elif "." not in tgt:
-                                    fn_scope.bind(tgt, cls_fq, wn.end_byte, is_factory=is_factory)
-                            else:
-                                _clear_fn_targets(targets, wn.end_byte)
-                        else:
-                            mutated = _non_assign_targets(wn)
-                            if mutated is not None:
-                                _clear_fn_targets(*mutated)
+                            w_stack.extend(reversed(_handle_assignment(wn)))
+                            continue
+                        mutated = _non_assign_targets(wn)
+                        if mutated is not None:
+                            _clear_fn_targets(*mutated)
                         w_stack.extend(reversed(wn.children))
             # A self.<attr> assignment outside __init__ keeps the link only when it
             # rebinds the same known type; anything else makes the attr unknown.
