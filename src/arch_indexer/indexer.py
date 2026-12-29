@@ -1482,8 +1482,7 @@ def run_index(
                 and prev_inputs_fp == run_inputs_fp
                 and not unreadable_dirs
                 and not any(
-                    entry.get("reason") != "syntax_errors"
-                    for entry in _load_unread_files(ro_store)
+                    entry.get("reason") != "syntax_errors" for entry in _load_unread_files(ro_store)
                 )
                 and graph_file.is_file()
                 and (viewer == "none" or viewer_file.is_file())

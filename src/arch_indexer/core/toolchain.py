@@ -201,7 +201,11 @@ def _record_unreadable_dir(
             rel_dir = str(raw_dir)
     else:
         rel_dir = p.as_posix().strip("/")
-    if rel_dir and rel_dir != "." and not any(part in EXCLUDED_DIR_NAMES for part in Path(rel_dir).parts):
+    if (
+        rel_dir
+        and rel_dir != "."
+        and not any(part in EXCLUDED_DIR_NAMES for part in Path(rel_dir).parts)
+    ):
         unread_dirs_map.setdefault(repo, set()).add(rel_dir)
 
 
