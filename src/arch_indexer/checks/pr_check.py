@@ -10,11 +10,13 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tarfile
 import tempfile
 import time
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -22,10 +24,22 @@ from typing import Any
 import yaml
 
 from arch_indexer.blast_radius import compute_blast_radius
+from arch_indexer.checks.ai_audit import _is_infra_path, _is_public_allowlisted_route
 from arch_indexer.checks.arch import ArchCheckReport, check_arch
+from arch_indexer.core.auth_status import (
+    AUTH_STATUS_NOT_DETERMINED,
+    AUTH_STATUS_OPTIONAL,
+    AUTH_STATUS_PROTECTED,
+    AUTH_STATUS_PUBLIC,
+    has_column,
+    load_allow_anonymous_routes,
+    resolve_route_auth_status,
+    split_http_methods,
+)
 from arch_indexer.core.config import RepoCachePaths
+from arch_indexer.core.entrypoints import list_entrypoints
 from arch_indexer.core.rule_engine import REPO_CONFIG_NAME, load_rule_overrides
-from arch_indexer.core.source_scope import is_test_path, matches_any_glob
+from arch_indexer.core.source_scope import in_scope, is_test_path, matches_any_glob
 from arch_indexer.core.store import IndexStore
 from arch_indexer.core.toolchain import GRADLE_BUILD_FILES, is_gateway_config_file, is_infra_file
 from arch_indexer.indexer import EXIT_ERROR, run_index
@@ -478,6 +492,407 @@ def _collect_findings(
     return findings, preexisting_count
 
 
+def _make_finding(
+    cat: str,
+    sev: str,
+    skey: str,
+    fp: str,
+    line: int,
+    sym: str,
+    msg: str,
+    details: dict[str, Any],
+    *,
+    in_diff: bool,
+) -> dict[str, Any]:
+    return {
+        "finding_id": hashlib.sha256(f"{cat}|{skey}".encode()).hexdigest()[:12],
+        "category": cat,
+        "severity": sev,
+        "in_diff": in_diff,
+        "file": fp,
+        "line": line,
+        "symbol": sym,
+        "message": msg,
+        "details": details,
+        "suppressed": False,
+        "suppression_reason": None,
+    }
+
+
+@dataclass(frozen=True)
+class _RouteInfo:
+    file: str
+    method: str
+    route: str
+    handler: str
+    line: int
+    is_partial: bool
+    status: str
+    reason: str | None
+
+
+def _build_route_info(
+    row: Mapping[str, Any],
+    allow_anon: set[tuple[str, str, str]],
+    rename_map: Mapping[str, str],
+) -> _RouteInfo:
+    raw_fp = str(row.get("file_path") or "")
+    fp = rename_map.get(raw_fp, raw_fp)
+    method = str(row.get("method") or "").strip().upper() or "ANY"
+    route = str(row.get("route_or_trigger") or "")
+    handler = str(row.get("symbol_fqname") or row.get("name") or "")
+    confidence = str(row.get("confidence") or "").strip().lower()
+    reason = row.get("auth_status_reason")
+    return _RouteInfo(
+        file=fp,
+        method=method,
+        route=route,
+        handler=handler,
+        line=int(row.get("line") or 0),
+        is_partial=(confidence == "partial"),
+        status=resolve_route_auth_status(row, allow_anonymous_routes=allow_anon),
+        reason=str(reason) if isinstance(reason, str) and reason else None,
+    )
+
+
+def _has_login_facts(conn: sqlite3.Connection, http_rows: Sequence[Mapping[str, Any]]) -> bool:
+    if not has_column(conn, "entrypoints", "auth_status"):
+        return False
+    return not (http_rows and all(row.get("auth_status") is None for row in http_rows))
+
+
+def _is_allow_anonymous(
+    fp: str, method: str, route: str, allow_anon: set[tuple[str, str, str]]
+) -> bool:
+    if (fp, method, route) in allow_anon:
+        return True
+    return any((fp, m, route) in allow_anon for m in split_http_methods(method))
+
+
+def _pair_unique_by_key(
+    b_indices: Sequence[int],
+    h_indices: Sequence[int],
+    b_routes: Sequence[_RouteInfo],
+    h_routes: Sequence[_RouteInfo],
+    key_fn: Any,
+    matched_b: set[int],
+    matched_h: set[int],
+    pairs: list[tuple[int, int]],
+) -> None:
+    b_buckets: dict[Any, list[int]] = {}
+    h_buckets: dict[Any, list[int]] = {}
+    for bi in b_indices:
+        if bi in matched_b:
+            continue
+        k = key_fn(b_routes[bi])
+        if k is not None:
+            b_buckets.setdefault(k, []).append(bi)
+    for hi in h_indices:
+        if hi in matched_h:
+            continue
+        k = key_fn(h_routes[hi])
+        if k is not None:
+            h_buckets.setdefault(k, []).append(hi)
+    for k, b_list in b_buckets.items():
+        h_list = h_buckets.get(k)
+        if h_list and len(b_list) == 1 and len(h_list) == 1:
+            bi, hi = b_list[0], h_list[0]
+            matched_b.add(bi)
+            matched_h.add(hi)
+            pairs.append((bi, hi))
+
+
+def _compare_route_auth(
+    base_rows: Sequence[Mapping[str, Any]],
+    head_rows: Sequence[Mapping[str, Any]],
+    *,
+    base_allow_anon: set[tuple[str, str, str]],
+    head_allow_anon: set[tuple[str, str, str]],
+    rename_map: Mapping[str, str],
+    changed_files: set[str],
+    changed_lines: Mapping[str, set[int]],
+    changed_symbols: set[str],
+) -> list[dict[str, Any]]:
+    b_routes = [_build_route_info(r, base_allow_anon, rename_map) for r in base_rows]
+    h_routes = [_build_route_info(r, head_allow_anon, {}) for r in head_rows]
+
+    matched_b: set[int] = set()
+    matched_h: set[int] = set()
+    handled_ambiguous_h: set[int] = set()
+    pairs: list[tuple[int, int]] = []
+    findings: list[dict[str, Any]] = []
+
+    # Tier 1: exact (method, route) for non-partial routes.
+    b_by_addr: dict[tuple[str, str], list[int]] = {}
+    h_by_addr: dict[tuple[str, str], list[int]] = {}
+    for idx, r in enumerate(b_routes):
+        if not r.is_partial:
+            b_by_addr.setdefault((r.method, r.route), []).append(idx)
+    for idx, r in enumerate(h_routes):
+        if not r.is_partial:
+            h_by_addr.setdefault((r.method, r.route), []).append(idx)
+
+    ambiguous_buckets: list[tuple[list[int], list[int]]] = []
+
+    for addr, b_idxs in b_by_addr.items():
+        h_idxs = h_by_addr.get(addr)
+        if not h_idxs:
+            continue
+        if len(b_idxs) == 1 and len(h_idxs) == 1:
+            bi, hi = b_idxs[0], h_idxs[0]
+            matched_b.add(bi)
+            matched_h.add(hi)
+            pairs.append((bi, hi))
+            continue
+
+        # Duplicate (method, route): pair by (file, handler), then file, then handler.
+        _pair_unique_by_key(
+            b_idxs,
+            h_idxs,
+            b_routes,
+            h_routes,
+            lambda r: (r.file, r.handler) if r.file and r.handler else None,
+            matched_b,
+            matched_h,
+            pairs,
+        )
+        _pair_unique_by_key(
+            b_idxs,
+            h_idxs,
+            b_routes,
+            h_routes,
+            lambda r: r.file or None,
+            matched_b,
+            matched_h,
+            pairs,
+        )
+        _pair_unique_by_key(
+            b_idxs,
+            h_idxs,
+            b_routes,
+            h_routes,
+            lambda r: r.handler or None,
+            matched_b,
+            matched_h,
+            pairs,
+        )
+        rem_b = [bi for bi in b_idxs if bi not in matched_b]
+        rem_h = [hi for hi in h_idxs if hi not in matched_h]
+        if rem_b and rem_h:
+            ambiguous_buckets.append((rem_b, rem_h))
+
+    # Tier 2: fallback (file, handler, method) for unmatched routes (including partial).
+    rem_b_all = [i for i in range(len(b_routes)) if i not in matched_b]
+    rem_h_all = [i for i in range(len(h_routes)) if i not in matched_h]
+    _pair_unique_by_key(
+        rem_b_all,
+        rem_h_all,
+        b_routes,
+        h_routes,
+        lambda r: (r.file, r.handler, r.method) if r.file and r.handler else None,
+        matched_b,
+        matched_h,
+        pairs,
+    )
+
+    for bucket_b, bucket_h in ambiguous_buckets:
+        rem_b = [bi for bi in bucket_b if bi not in matched_b]
+        rem_h = [hi for hi in bucket_h if hi not in matched_h]
+        if len(rem_b) == 1 and len(rem_h) == 1:
+            bi, hi = rem_b[0], rem_h[0]
+            matched_b.add(bi)
+            matched_h.add(hi)
+            pairs.append((bi, hi))
+        elif rem_b and rem_h:
+            for bi in rem_b:
+                matched_b.add(bi)
+            for hi in rem_h:
+                handled_ambiguous_h.add(hi)
+            if any(b_routes[bi].status == AUTH_STATUS_PROTECTED for bi in rem_b):
+                for hi in rem_h:
+                    hr = h_routes[hi]
+                    if hr.status in (
+                        AUTH_STATUS_PUBLIC,
+                        AUTH_STATUS_OPTIONAL,
+                        AUTH_STATUS_NOT_DETERMINED,
+                    ):
+                        skey = f"{hr.file}|{hr.method}|{hr.route}|{hr.handler}"
+                        findings.append(
+                            _make_finding(
+                                "ROUTE_AUTH_UNPROVEN",
+                                "low",
+                                skey,
+                                hr.file,
+                                hr.line,
+                                hr.handler,
+                                f"{hr.method} {hr.route} could not prove login on head "
+                                "(ambiguous route pairing)",
+                                {
+                                    "method": hr.method,
+                                    "route": hr.route,
+                                    "head_status": hr.status,
+                                    "reason": "ambiguous_pairing",
+                                },
+                                in_diff=True,
+                            )
+                        )
+
+    for bi, hi in pairs:
+        br, hr = b_routes[bi], h_routes[hi]
+        if br.status != AUTH_STATUS_PROTECTED:
+            continue
+        skey = f"{hr.file}|{hr.method}|{hr.route}|{hr.handler}"
+        if hr.status in (AUTH_STATUS_PUBLIC, AUTH_STATUS_OPTIONAL):
+            findings.append(
+                _make_finding(
+                    "ROUTE_LOST_AUTH",
+                    "high",
+                    skey,
+                    hr.file,
+                    hr.line,
+                    hr.handler,
+                    f"{hr.method} {hr.route} lost login check (was protected, now {hr.status})",
+                    {
+                        "method": hr.method,
+                        "route": hr.route,
+                        "base_status": br.status,
+                        "head_status": hr.status,
+                    },
+                    in_diff=True,
+                )
+            )
+        elif hr.status == AUTH_STATUS_NOT_DETERMINED:
+            reason_str = hr.reason or "unknown"
+            findings.append(
+                _make_finding(
+                    "ROUTE_AUTH_UNPROVEN",
+                    "low",
+                    skey,
+                    hr.file,
+                    hr.line,
+                    hr.handler,
+                    f"{hr.method} {hr.route} could not prove login on head ({reason_str})",
+                    {
+                        "method": hr.method,
+                        "route": hr.route,
+                        "base_status": br.status,
+                        "head_status": hr.status,
+                        "reason": reason_str,
+                    },
+                    in_diff=True,
+                )
+            )
+
+    for hi, hr in enumerate(h_routes):
+        if hi in matched_h or hi in handled_ambiguous_h:
+            continue
+        if hr.status not in (AUTH_STATUS_PUBLIC, AUTH_STATUS_OPTIONAL):
+            continue
+        if _is_allow_anonymous(hr.file, hr.method, hr.route, head_allow_anon):
+            continue
+        if _is_public_allowlisted_route(hr.route) or _is_infra_path(hr.route):
+            continue
+        in_diff = (
+            hr.line in changed_lines.get(hr.file, ())
+            or (bool(hr.handler) and hr.handler in changed_symbols)
+            or hr.file in changed_files
+        )
+        skey = f"{hr.file}|{hr.method}|{hr.route}|{hr.handler}"
+        findings.append(
+            _make_finding(
+                "NEW_OPEN_ROUTE",
+                "medium",
+                skey,
+                hr.file,
+                hr.line,
+                hr.handler,
+                f"New open route {hr.method} {hr.route} ({hr.status}) without login check",
+                {
+                    "method": hr.method,
+                    "route": hr.route,
+                    "head_status": hr.status,
+                },
+                in_diff=in_diff,
+            )
+        )
+    return findings
+
+
+def _evidence_file(rec: Mapping[str, Any]) -> str:
+    ev = rec.get("evidence")
+    if isinstance(ev, Sequence) and not isinstance(ev, (str, bytes)) and ev:
+        first = str(ev[0])
+        if ":" in first:
+            head, tail = first.rsplit(":", 1)
+            if tail.isdigit():
+                return head
+        return first
+    return ""
+
+
+def _collect_new_boundary_findings(
+    base_graph: Mapping[str, Any], head_graph: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
+    base_ds = {str(r["id"]) for r in base_graph.get("data_stores", ()) if isinstance(r, Mapping)}
+    for rec in sorted(
+        (r for r in head_graph.get("data_stores", ()) if isinstance(r, Mapping)),
+        key=lambda r: str(r["id"]),
+    ):
+        bid = str(rec["id"])
+        if bid in base_ds:
+            continue
+        label = str(rec.get("label") or bid)
+        findings.append(
+            _make_finding(
+                "NEW_DATA_STORE",
+                "low",
+                bid,
+                _evidence_file(rec),
+                0,
+                "",
+                f"New data store introduced: {label} ({bid})",
+                {"boundary_id": bid, "kind": str(rec.get("kind") or ""), "label": label},
+                in_diff=True,
+            )
+        )
+
+    base_ext = {
+        str(r["id"])
+        for r in (
+            *base_graph.get("external_sinks", ()),
+            *base_graph.get("unlinked_external_sinks", ()),
+        )
+        if isinstance(r, Mapping)
+    }
+    head_ext_recs: dict[str, Mapping[str, Any]] = {}
+    for rec in (
+        *head_graph.get("external_sinks", ()),
+        *head_graph.get("unlinked_external_sinks", ()),
+    ):
+        if isinstance(rec, Mapping):
+            head_ext_recs.setdefault(str(rec["id"]), rec)
+    for bid in sorted(head_ext_recs):
+        if bid in base_ext:
+            continue
+        rec = head_ext_recs[bid]
+        label = str(rec.get("label") or bid)
+        findings.append(
+            _make_finding(
+                "NEW_EXTERNAL_CALL",
+                "low",
+                bid,
+                _evidence_file(rec),
+                0,
+                "",
+                f"New external service call introduced: {label} ({bid})",
+                {"boundary_id": bid, "kind": str(rec.get("kind") or ""), "label": label},
+                in_diff=True,
+            )
+        )
+    return findings
+
+
 def _apply_suppressions(
     findings: list[dict[str, Any]],
     ignore_categories: Sequence[str],
@@ -698,6 +1113,10 @@ def run_pr_check(
         base_graph = json.loads((base_docs / "graph.json").read_text(encoding="utf-8"))
         head_graph = json.loads((head_docs / "graph.json").read_text(encoding="utf-8"))
 
+        base_cfg = load_rule_overrides(base_dir)
+        repo_cfg = load_rule_overrides(repo)
+        login_limitation: str | None = None
+
         t0 = time.perf_counter()
         with (
             IndexStore(base_cp.index_db, read_only=True) as base_store,
@@ -710,6 +1129,7 @@ def run_pr_check(
                 RepoSnapshot.from_store(head_store, repo_path=repo),
             )
             changed_syms = (*delta.added_symbols, *delta.modified_symbols)
+            changed_sym_names = {s["fqname"] for s in changed_syms}
             seeds = [s["fqname"] for s in changed_syms if not is_test_path(s["file_path"])] + [
                 s["fqname"] for s in changed_syms if is_test_path(s["file_path"])
             ]
@@ -742,6 +1162,42 @@ def run_pr_check(
                 if del_seeds
                 else None
             )
+            base_http = [
+                ep
+                for ep in list_entrypoints(base_store.conn, kind="http")
+                if in_scope(
+                    str(ep.get("file_path") or ""),
+                    include_tests=include_tests,
+                    scope_options=base_cfg.scope_options,
+                    repo_root=base_dir,
+                )
+            ]
+            if _has_login_facts(base_store.conn, base_http):
+                head_http = [
+                    ep
+                    for ep in list_entrypoints(head_store.conn, kind="http")
+                    if in_scope(
+                        str(ep.get("file_path") or ""),
+                        include_tests=include_tests,
+                        scope_options=repo_cfg.scope_options,
+                        repo_root=repo,
+                    )
+                ]
+                login_findings = _compare_route_auth(
+                    base_http,
+                    head_http,
+                    base_allow_anon=load_allow_anonymous_routes(base_store.conn),
+                    head_allow_anon=load_allow_anonymous_routes(head_store.conn),
+                    rename_map=rename_map,
+                    changed_files=changed_files,
+                    changed_lines=changed_lines,
+                    changed_symbols=changed_sym_names,
+                )
+            else:
+                login_findings = []
+                login_limitation = (
+                    "Base index lacks login facts; route login comparison was skipped."
+                )
         blast_sec = round(time.perf_counter() - t0, 3)
 
         findings, preexisting_count = _collect_findings(
@@ -753,10 +1209,11 @@ def run_pr_check(
             rename_map,
             changed_files,
             changed_lines,
-            {s["fqname"] for s in changed_syms},
+            changed_sym_names,
         )
+        findings.extend(login_findings)
+        findings.extend(_collect_new_boundary_findings(base_graph, head_graph))
 
-    repo_cfg = load_rule_overrides(repo)
     pr_opts = repo_cfg.pr_check_options
     _apply_suppressions(
         findings,
@@ -805,6 +1262,9 @@ def run_pr_check(
             "fail_on": fail_on,
             "passed": _evaluate_passed(findings, fail_on),
         },
-        "limitations": list((head_report.ai_audit or {}).get("limitations", ())),
+        "limitations": [
+            *(head_report.ai_audit or {}).get("limitations", ()),
+            *([login_limitation] if login_limitation else ()),
+        ],
         "coverage_diagnostics": coverage_diagnostics,
     }

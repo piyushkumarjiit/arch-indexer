@@ -58,6 +58,31 @@ _RULE_SPECS: dict[str, tuple[str, str, tuple[str, ...]]] = {
         f"NEW_{rid}": (f"New: {desc[0].lower()}{desc[1:]}", lvl, tags)
         for rid, (desc, lvl, tags) in _BASE_RULES.items()
     },
+    "ROUTE_LOST_AUTH": (
+        "HTTP route lost authentication guard",
+        "error",
+        ("security", "auth"),
+    ),
+    "NEW_OPEN_ROUTE": (
+        "New HTTP route without authentication guard",
+        "warning",
+        ("security", "auth"),
+    ),
+    "ROUTE_AUTH_UNPROVEN": (
+        "HTTP route login check could not be proven on head",
+        "note",
+        ("security", "auth"),
+    ),
+    "NEW_DATA_STORE": (
+        "New data store boundary introduced",
+        "note",
+        ("architecture", "boundary"),
+    ),
+    "NEW_EXTERNAL_CALL": (
+        "New external service boundary introduced",
+        "note",
+        ("architecture", "boundary"),
+    ),
 }
 _SEVERITY_TO_LEVEL: dict[str, str] = {
     "high": "error",
