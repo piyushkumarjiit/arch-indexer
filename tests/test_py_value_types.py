@@ -752,3 +752,94 @@ def test_three_function_level_conflicting_imports_stay_unlinked(tmp_path: Path) 
     assert "a.fn" not in calls
     assert "b.fn" not in calls
     assert "c.fn" not in calls
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "        self.dep = dep\n        self.dep, _ = make_pair()\n",
+        "        self.dep = dep\n        for self.dep in items:\n            pass\n",
+        "        dep, _ = make_pair()\n        self.dep = dep\n",
+        "        self.dep = dep\n        with make_ctx() as self.dep:\n            pass\n",
+        "        self.dep = dep\n        self.dep, *rest = make_pair()\n",
+        "        self.dep = dep\n        *self.dep, rest = make_pair()\n",
+        "        dep, *rest = make_pair()\n        self.dep = dep\n",
+        "        self.dep = dep\n        self.dep += other\n",
+        "        dep += other\n        self.dep = dep\n",
+        "        self.dep = dep\n        del self.dep\n",
+        "        if (dep := make_b()):\n            self.dep = dep\n",
+    ],
+    ids=[
+        "self_attr_tuple",
+        "self_attr_for",
+        "param_tuple",
+        "self_attr_with",
+        "self_attr_starred_head",
+        "self_attr_starred_splat",
+        "param_starred",
+        "self_attr_augassign",
+        "param_augassign",
+        "self_attr_del",
+        "param_walrus",
+    ],
+)
+def test_self_attr_rebound_forms_become_unknown(tmp_path: Path, body: str) -> None:
+    """Reassigning ``self.dep`` or its source param via non-plain forms clears its type."""
+    files = {
+        "app/__init__.py": "",
+        "app/types.py": _COMMON_TYPES,
+        "app/use.py": (
+            "from app.types import A, B\n"
+            "\n"
+            "def make_pair() -> tuple[B, int]:\n"
+            "    return B(), 1\n"
+            "\n"
+            "def make_b() -> B:\n"
+            "    return B()\n"
+            "\n"
+            "def make_ctx():\n"
+            "    return None\n"
+            "\n"
+            "class Box:\n"
+            "    def __init__(self, dep: A, items, other) -> None:\n"
+            f"{body}"
+            "\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "app/use.py")
+    assert "app.types.A.run" not in calls
+    assert "app.types.B.run" not in calls
+    assert "self.dep.run" in calls
+
+
+def test_self_attr_honest_plain_and_same_type_keep_link(tmp_path: Path) -> None:
+    """A single plain assignment or two assignments of the same type in __init__ keep the link."""
+    files = {
+        "app/__init__.py": "",
+        "app/types.py": _COMMON_TYPES,
+        "app/use.py": (
+            "from app.types import A\n"
+            "\n"
+            "class Single:\n"
+            "    def __init__(self, dep: A) -> None:\n"
+            "        self.dep = dep\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+            "\n"
+            "class TwiceSame:\n"
+            "    def __init__(self, dep: A, flag: bool) -> None:\n"
+            "        self.dep = dep\n"
+            "        if flag:\n"
+            "            self.dep = A()\n"
+            "    def go(self) -> None:\n"
+            "        self.dep.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "app/use.py")
+    assert calls.count("app.types.A.run") == 2

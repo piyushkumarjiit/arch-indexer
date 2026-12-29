@@ -216,7 +216,10 @@ def _collect_self_attr_sets(body: Node, attr: str) -> list[Node]:
                 first = params.named_children[0]
                 me = _text(first if first.type == "identifier" else first.named_child(0))
         for target in _bound_targets(node):
-            if target.type == "attribute" and _strip_ws(_text(target)) == f"{me}.{attr}":
+            if (
+                target.type == "attribute"
+                and _strip_ws(_text(target)).lstrip("*") == f"{me}.{attr}"
+            ):
                 sets.append(node)
         stack.extend((child, me) for child in node.named_children)
     return sets
@@ -304,7 +307,7 @@ def _build_scope_info(scope_node: Node) -> dict[str, Any]:
             for subject in node.children_by_field_name("subject"):
                 narrowed.add(_strip_ws(_text(subject)))
         for target in _bound_targets(node):
-            name = _strip_ws(_text(target))
+            name = _strip_ws(_text(target)).lstrip("*")
             if target.type == "attribute":
                 assigned_attrs.add(name)
             else:
@@ -708,7 +711,7 @@ def _hash_method_self_sets(body: Node, *, is_init: bool, out: list[str]) -> None
         if node.type == "class_definition":
             continue
         for target in _bound_targets(node):
-            name = _strip_ws(_text(target))
+            name = _strip_ws(_text(target)).lstrip("*")
             if target.type == "attribute" and name.count(".") == 1:
                 if is_init and node.type == "assignment":
                     ann = _strip_ws(_text(node.child_by_field_name("type")))
