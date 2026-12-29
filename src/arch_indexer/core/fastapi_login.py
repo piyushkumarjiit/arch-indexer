@@ -732,16 +732,21 @@ class DependencyReader(PythonReader):
         if n is not None and n.type == "raise_statement" and _kids(n):
             what = _kids(n)[0]
             line_at = f"{self.fp}:{n.start_point[0] + 1}" if self.fp else self.here
-            if what.type == "identifier" and self.env.get(_txt(what), UNKNOWN).kind == "err":
-                err = self.env[_txt(what)]
-                if err.data and not err.at and line_at:
-                    err = replace(err, at=line_at)
-                raise _Exit("throw", err)
-            if what.type == "call" and self.is_error(_f(what, "function")):
-                err = self.ev(what)
-                if err.kind == "err" and err.data and not err.at and line_at:
-                    err = replace(err, at=line_at)
-                raise _Exit("throw", err)
+            prev_here = self.here
+            self.here = line_at
+            try:
+                if what.type == "identifier" and self.env.get(_txt(what), UNKNOWN).kind == "err":
+                    err = self.env[_txt(what)]
+                    if err.data and not err.at and line_at:
+                        err = replace(err, at=line_at)
+                    raise _Exit("throw", err)
+                if what.type == "call" and self.is_error(_f(what, "function")):
+                    err = self.ev(what)
+                    if err.kind == "err" and err.data and not err.at and line_at:
+                        err = replace(err, at=line_at)
+                    raise _Exit("throw", err)
+            finally:
+                self.here = prev_here
         return super().stmt(n)
 
     def is_error(self, fn: Node | None) -> bool:

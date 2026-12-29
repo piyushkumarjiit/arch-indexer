@@ -210,7 +210,7 @@ def test_fastapi_depends_auth_evidence(tmp_path: Path) -> None:
     # Cached dependency keeps its evidence line.
     assert json.loads(eps["/me2"]["auth_evidence"]) == ["app/deps.py:4"]
     assert json.loads(eps["/admin"]["auth_evidence"]) == ["app/deps.py:4"]
-    assert json.loads(eps["/cookie"]["auth_evidence"]) == ["app/deps.py:13"]
+    assert json.loads(eps["/cookie"]["auth_evidence"]) == ["app/deps.py:14"]
 
 
 def test_litestar_guard_auth_evidence(tmp_path: Path) -> None:
