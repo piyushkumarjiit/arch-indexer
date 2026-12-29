@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -339,9 +340,6 @@ def test_pr_check_action_installs_from_action_path_into_runner_temp_venv(tmp_pat
     env_map = install_step.get("env") or {}
     assert env_map.get("ACTION_PATH") == "${{ github.action_path }}"
     run_body = str(install_step["run"])
-    assert 'pip" install' in run_body or "pip install" in run_body
-    assert "$ACTION_PATH" in run_body
-    assert "$RUNNER_TEMP/arch-indexer-venv" in run_body
 
     fake_bin = tmp_path / "fake_bin"
     fake_bin.mkdir()
@@ -388,7 +386,22 @@ def test_pr_check_action_missing_base_commit_fails_with_fetch_depth_0_and_no_fet
     steps = action["runs"]["steps"]
     verify_step = next(s for s in steps if s.get("id") == "verify-history")
     run_body = str(verify_step["run"])
-    assert "git fetch" not in run_body
+
+    real_git = shutil.which("git")
+    assert real_git is not None
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    git_log = tmp_path / "git_calls.jsonl"
+    fake_git = fake_bin / "git"
+    fake_git.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys\n"
+        f"with pathlib.Path({str(git_log)!r}).open('a', encoding='utf-8') as f:\n"
+        "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        f"os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])\n",
+        encoding="utf-8",
+    )
+    fake_git.chmod(0o755)
 
     repo = tmp_path / "shallow-repo"
     repo.mkdir()
@@ -404,7 +417,7 @@ def test_pr_check_action_missing_base_commit_fails_with_fetch_depth_0_and_no_fet
             ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run_body],
             cwd=repo,
             env={
-                "PATH": os.environ.get("PATH", ""),
+                "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
                 "PR_BASE_SHA": base_sha,
             },
             capture_output=True,
@@ -413,6 +426,14 @@ def test_pr_check_action_missing_base_commit_fails_with_fetch_depth_0_and_no_fet
         )
         assert proc.returncode != 0
         assert "fetch-depth: 0" in proc.stderr
+
+    git_calls = [
+        json.loads(line)
+        for line in git_log.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+    assert any("rev-parse" in args for args in git_calls)
+    assert all("fetch" not in args for args in git_calls)
 
 
 def test_pr_check_action_runs_pr_check_and_exits_with_check_code_after_comment(
