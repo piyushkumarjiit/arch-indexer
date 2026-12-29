@@ -14,6 +14,7 @@ import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
+from itertools import takewhile
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +54,7 @@ from arch_indexer.core.django_views import class_logins
 from arch_indexer.core.drf_permissions import DrfReader
 from arch_indexer.core.drf_views import PATCHES, Cls, Given
 from arch_indexer.core.flask_hooks import HookReader
+from arch_indexer.core.outer_decorators import OuterReader
 from arch_indexer.core.receiver_types import python_target_names, unwrap_python_type
 from arch_indexer.core.source_scope import in_scope, is_test_path
 from arch_indexer.core.toolchain import check_tool_status, get_repo_files
@@ -2437,6 +2439,7 @@ class _Resolver:
         self._base_cache: dict[str, list[str]] = {}
         self._return_type_cache: dict[str, tuple[bool, str] | None] = {}
         self._guard_reader = PythonReader()
+        self._neutral: dict[tuple[str, str, bool], bool] = {}
         self._local_names: dict[tuple[str, int], set[str]] = {}
         self._drf: DrfReader | None = None
         self._drf_cache: dict[tuple[str | None, ...], tuple[list[str], str | None]] = {}
@@ -2526,8 +2529,29 @@ class _Resolver:
         found = {m: self.facts(m) for m, path in self.paths.items() if not is_test_path(path)}
         return HookReader(self, {m: f.source_bytes for m, f in found.items() if f})
 
+    @cached_property
+    def outer_reader(self) -> OuterReader:
+        return OuterReader(self)
+
+    def neutral(self, module: str, text: str, flask: bool = False) -> bool:
+        """Whether a decorator surely leaves the login guards below it in force."""
+        key = (module, text, flask)
+        if key not in self._neutral:
+            vet = self.hooks.harmless if flask else None
+            self._neutral[key] = self.outer_reader.neutral(module, text, vet)
+        return self._neutral[key]
+
     def login_guards(self, module: str, decorators: list[str], flask: bool = False) -> list[str]:
-        """The decorators among ``decorators`` that always refuse an anonymous caller."""
+        """The decorators among ``decorators`` that always refuse an anonymous caller.
+
+        ``decorators`` is in source order. One that may undo a guard hides every one below it.
+        """
+        for i, text in enumerate(decorators[:-1]):
+            if not self.neutral(module, text, flask) and not self.login_guards(
+                module, [text], flask
+            ):
+                decorators = decorators[: i + 1]
+                break
         self._guard_reader.vet = self.hooks.harmless if flask and decorators else None
         try:
             guards, known = [], []
@@ -3874,6 +3898,7 @@ def _resolve_django_view(
     curr = view_node
     auth_symbols: list[str] = []
     wrapper_methods: list[str] = []
+    wrappers: list[str] = []
     for _ in range(6):
         if curr.type != "call":
             break
@@ -3889,10 +3914,14 @@ def _resolve_django_view(
         if len(call_args) != 1 or call_args[0].type == "keyword_argument":
             break
         text = _get_node_text(fn_node, source_bytes)
-        auth_symbols += resolver.login_guards(module_name, [text])
+        wrappers.append(text)
         if not wrapper_methods:
             wrapper_methods = _extract_django_decorator_methods(fn_node, source_bytes)
         curr = call_args[0]
+
+    auth_symbols += resolver.login_guards(module_name, wrappers)
+    # A URLconf wrapper that may undo a guard hides those of the view too.
+    kept = all(resolver.neutral(module_name, w) for w in wrappers)
 
     as_view_actions: list[str] = []
     as_view_target = _django_as_view_target(curr, source_bytes)
@@ -3910,7 +3939,7 @@ def _resolve_django_view(
     txt = re.sub(r"\s+", "", _get_node_text(curr, source_bytes))
     if as_view_target is None and txt.endswith(".urls"):
         return None
-    trusted = not resolver.replaced(module_name, txt)
+    trusted = kept and not resolver.replaced(module_name, txt)
     target = resolver.resolve_django_symbol(module_name, txt)
     if target is not None and target[0] == "external":
         short = target[1].rsplit(".", 1)[-1]
@@ -4951,14 +4980,17 @@ class PythonPlugin(LanguagePlugin):
                 decorators = decorators[1:]
             decorators = decorators[1:]
         guards = [d.lstrip("@ ") for d in decorators]
-        if recv_kind not in ("flask", "flask_restx_api", "flask_restx_ns"):
-            guards = [g for g in guards if re.match(r"([\w.]+\.)?login_required", g)]
         flask = recv_kind in ("flask", "flask_restx_api", "flask_restx_ns")
-        login_guards = resolver.login_guards(
-            module_name,
-            [g for g in guards if not resolver.bound_locally(module_name, func_node, _head(g))],
-            flask,
+        sure = list(
+            takewhile(
+                lambda g: not resolver.bound_locally(module_name, func_node, _head(g)), guards
+            )
         )
+        login_guards = resolver.login_guards(module_name, sure, flask)
+        if not flask:
+            only = re.compile(r"([\w.]+\.)?login_required")
+            guards = [g for g in guards if only.match(g)]
+            login_guards = [g for g in login_guards if only.match(g)]
         # A request hook that may sign every caller in makes each of these guards let them pass.
         signed_in = bool(flask and login_guards) and resolver.hooks.signs_in(
             module_name, receiver, func_node

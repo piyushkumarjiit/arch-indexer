@@ -16,6 +16,7 @@ from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
+from itertools import takewhile
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -2061,7 +2062,10 @@ def _extract_fluent_routes_from_bytes(
             ) or [spec]
             # A login decorator counts only from a library, and only below the route.
             below = dec_texts[i + 1 :]
-            known = [t for t in below if _library_login(t, source_bytes, shadowed_roots)]
+            # The first one that is not such a decorator may undo those below it.
+            known = list(
+                takewhile(lambda t: _library_login(t, source_bytes, shadowed_roots), below)
+            )
             base_auth = _extract_decorator_auth(known, pack.auth_decorators, ())
             dec_auth = _extract_decorator_auth([_ts_text(d, source_bytes)], (), pack.auth_kwargs)
             full_p = _join_route_path(builder_vars[rname], sub_p)
