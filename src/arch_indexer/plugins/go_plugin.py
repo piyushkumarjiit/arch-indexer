@@ -1392,14 +1392,26 @@ def _composite_literal_root_fields(
     return has_unkeyed, keyed_fields
 
 
+def _enclosing_composite_type_node(keyed_elem: Node) -> Node | None:
+    lv = keyed_elem.parent
+    cl = lv.parent if lv is not None else None
+    if cl is None or cl.type != "composite_literal":
+        return None
+    return cl.child_by_field_name("type")
+
+
 def _is_harmless_struct_use(
     node: Node,
     decl: Node,
+    struct_fq: str,
     kfields: AbstractSet[str],
     has_emb: bool,
     src: bytes,
     raw_imps: dict[str, str],
     names: AbstractSet[str],
+    struct_fields: dict[tuple[str, str], str],
+    struct_embeds: dict[str, list[str]],
+    resolve_type: Any,
     is_project_call: Any,
 ) -> bool:
     """Return True only when ``node`` is a harmless in-function router/serve use."""
@@ -1417,7 +1429,14 @@ def _is_harmless_struct_use(
         and p.parent.type == "keyed_element"
         and p.parent.child_by_field_name("key") == p
     ):
-        return True
+        tnode = _enclosing_composite_type_node(p.parent)
+        ttext = _unwrap_type_name(tnode, src) if tnode is not None else ""
+        return bool(ttext and resolve_type(ttext) in struct_embeds)
+    if p.type == "selector_expression" and p.child_by_field_name("operand") == node:
+        fld = _get_node_text(p.child_by_field_name("field"), src).strip()
+        emb_names = {b.rsplit(".", 1)[-1] for b in struct_embeds.get(struct_fq, ())}
+        if fld not in kfields and fld not in emb_names and (struct_fq, fld) in struct_fields:
+            return True
     is_kf = (
         p.type == "selector_expression"
         and p.child_by_field_name("operand") == node
@@ -1442,6 +1461,17 @@ def _is_harmless_struct_use(
             cargs = _arg_nodes(tp)
             idx = 3 if ft == "http.ListenAndServeTLS" else 1
             return len(cargs) > idx and cargs[idx] == tgt
+    if (
+        tp.type == "literal_element"
+        and tp.parent is not None
+        and tp.parent.type == "keyed_element"
+        and tp.parent.child_by_field_name("value") == tp
+        and _get_node_text(tp.parent.child_by_field_name("key"), src).strip() == "Handler"
+    ):
+        tnode = _enclosing_composite_type_node(tp.parent)
+        ttext = re.sub(r"\s+", "", _get_node_text(tnode, src)) if tnode is not None else ""
+        if "http" not in names and raw_imps.get("http") == "net/http" and ttext == "http.Server":
+            return True
     return False
 
 
@@ -2744,7 +2774,7 @@ class GoPlugin(LanguagePlugin):
 
         fresh_roots: set[NodeId] = set()
         non_root_struct_fields: set[NodeId] = set()
-        struct_lit_roots: dict[NodeId, tuple[set[str], bool, list[NodeId]]] = {}
+        struct_lit_roots: dict[NodeId, tuple[str, set[str], bool, list[NodeId]]] = {}
         non_root_struct_lits: set[NodeId] = set()
         unsafe_struct_nids: set[NodeId] = set()
         fns: list[tuple[str, str, Node, bytes, str, dict[str, str], dict[str, str], bool]] = []
@@ -3169,6 +3199,7 @@ class GoPlugin(LanguagePlugin):
                                     lit_root_nids.append(key)
                                 if lit_root_nids:
                                     struct_lit_roots[key] = (
+                                        lit_fq,
                                         keyed_fields,
                                         has_embed_root,
                                         lit_root_nids,
@@ -3195,15 +3226,19 @@ class GoPlugin(LanguagePlugin):
                     and (snid := scope.get(text(node, src))) is not None
                     and snid in struct_lit_roots
                 ):
-                    kf, emb, _ = struct_lit_roots[snid]
+                    sfq, kf, emb, _ = struct_lit_roots[snid]
                     if not _is_harmless_struct_use(
                         node,
                         decl,
+                        sfq,
                         kf,
                         emb,
                         src,
                         raw_imps,
                         names,
+                        struct_fields or {},
+                        struct_embeds or {},
+                        lambda t, m=mod, i=imports: self._resolve_type_fqname(t, m, i),
                         lambda c, s=src, m=mod, i=imports, lt=ltypes: (
                             callee(c, s, m, i, lt) in fn_fqs
                         ),
@@ -3504,7 +3539,7 @@ class GoPlugin(LanguagePlugin):
 
         def _prune_fresh_roots() -> None:
             unsafe_root_nids: set[NodeId] = set()
-            for struct_nid, (_, _, root_nids) in struct_lit_roots.items():
+            for struct_nid, (_, _, _, root_nids) in struct_lit_roots.items():
                 if struct_nid in unsafe_struct_nids:
                     fresh_roots.difference_update(root_nids)
                     unsafe_root_nids.update(root_nids)

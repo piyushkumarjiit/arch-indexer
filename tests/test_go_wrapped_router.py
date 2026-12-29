@@ -648,6 +648,48 @@ def test_own_zero_arg_factory_with_non_router_field_is_partial(tmp_path: Path) -
             "func main() {\n\ts := &Server{r: chi.NewRouter()}\n"
             '\ts.r = sub()\n\ts.r.Get("/x", h)\n}\n',
         ),
+        (
+            "r8_inline_map_literal_key",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct{ r chi.Router }\n"
+            "var root = chi.NewRouter()\n"
+            "var reg map[*Server]bool\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            "func build() {\n\ts := &Server{r: chi.NewRouter()}\n"
+            '\ts.r.Get("/x", h)\n\treg = map[*Server]bool{s: true}\n}\n'
+            'func main() {\n\tbuild()\n\tfor k := range reg {\n\t\troot.Mount("/api", k.r)\n\t}\n}\n',
+        ),
+        (
+            "r8_named_map_literal_key",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct{ r chi.Router }\n"
+            "type Reg map[*Server]bool\n"
+            "var root = chi.NewRouter()\n"
+            "var reg Reg\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            "func build() {\n\ts := &Server{r: chi.NewRouter()}\n"
+            '\ts.r.Get("/x", h)\n\treg = Reg{s: true}\n}\n'
+            'func main() {\n\tbuild()\n\tfor k := range reg {\n\t\troot.Mount("/api", k.r)\n\t}\n}\n',
+        ),
+        (
+            "r9_own_http_pkg_server_handler",
+            'package main\nimport (\n\t"net/http"\n\t"example.com/app/http"\n'
+            '\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct{ r chi.Router }\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            "func main() {\n\ts := &Server{r: chi.NewRouter()}\n"
+            '\ts.r.Get("/x", h)\n\t_ = &http.Server{Handler: s.r}\n}\n',
+        ),
+        (
+            "r9_method_value_passed_as_arg",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct{ r chi.Router }\n"
+            "func (s *Server) attach() {}\n"
+            "func useFn(fn func()) {}\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            "func main() {\n\ts := &Server{r: chi.NewRouter()}\n"
+            '\ts.r.Get("/x", h)\n\tuseFn(s.attach)\n}\n',
+        ),
     ],
 )
 def test_escaping_struct_router_is_partial(
@@ -684,8 +726,34 @@ def test_escaping_struct_router_is_partial(
             'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
             "type App struct{ chi.Router }\n"
             "func h(w http.ResponseWriter, r *http.Request) {}\n"
-            'func main() {\n\ta := &App{chi.NewRouter()}\n\ta.Get("/x", h)\n'
+            "func main() {\n\ta := &App{chi.NewRouter()}\n\ta.Get(\"/x\", h)\n"
             '\thttp.ListenAndServe(":8080", a)\n}\n',
+        ),
+        (
+            "http_server_handler_field",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct{ r *chi.Mux }\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            'func main() {\n\ts := &Server{r: chi.NewRouter()}\n\ts.r.Get("/x", h)\n'
+            '\tsrv := &http.Server{Addr: ":80", Handler: s.r}\n'
+            "\tsrv.ListenAndServe()\n}\n",
+        ),
+        (
+            "http_server_handler_embedded",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type App struct{ chi.Router }\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            'func main() {\n\ta := &App{chi.NewRouter()}\n\ta.Get("/x", h)\n'
+            '\tsrv := &http.Server{Addr: ":80", Handler: a}\n'
+            "\tsrv.ListenAndServe()\n}\n",
+        ),
+        (
+            "non_router_declared_field_read",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct {\n\tr    *chi.Mux\n\tname string\n}\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            'func main() {\n\ts := &Server{r: chi.NewRouter()}\n\ts.r.Get("/x", h)\n'
+            "\tprintln(s.name)\n}\n",
         ),
     ],
 )
