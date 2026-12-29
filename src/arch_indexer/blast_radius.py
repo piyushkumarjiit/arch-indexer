@@ -10,6 +10,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from arch_indexer.core.proof import (
+    apply_proof_tier,
+    def_proof,
+    edge_proof,
+    fetch_file_tiers,
+    fetch_known_symbols,
+    label,
+    route_proof,
+)
 from arch_indexer.core.source_scope import in_scope
 from arch_indexer.query import resolve_symbol
 
@@ -497,7 +506,7 @@ def compute_single_target_blast_radius(
         max_nodes=max_nodes,
         graph_index=graph_index,
     )
-    return {
+    result: dict[str, Any] = {
         "target": file_or_symbol,
         "found": True,
         "kind": "file" if is_file else "symbol",
@@ -507,3 +516,61 @@ def compute_single_target_blast_radius(
         "impacted_modules": mods,
         "impacted_boundaries": bounds,
     }
+    _annotate_blast_radius_proofs(conn, result)
+    return result
+
+
+def _annotate_blast_radius_proofs(conn: sqlite3.Connection, result: dict[str, Any]) -> None:
+    impacted_symbols = result["impacted_symbols"]
+    eps = result["impacted_entrypoints"]
+    bounds = result["impacted_boundaries"]
+    file_paths = [
+        *(s.get("file_path") or "" for s in impacted_symbols),
+        *(ep.get("file_path") or "" for ep in eps),
+    ]
+    tiers = fetch_file_tiers(conn, file_paths)
+    known = fetch_known_symbols(conn, (s.get("fqname") or "" for s in impacted_symbols))
+
+    ep_rule_ids: dict[str, str | None] = {}
+    ep_ids = [str(ep["id"]) for ep in eps if ep.get("id") is not None]
+    if ep_ids and _has_table(conn, "entrypoints"):
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(entrypoints)")}
+        if "rule_id" in cols:
+            ep_rule_ids = {
+                str(r[0]): r[1]
+                for r in conn.execute(
+                    "SELECT id, rule_id FROM entrypoints "
+                    "WHERE id IN (SELECT value FROM json_each(?))",
+                    (json.dumps(ep_ids),),
+                )
+            }
+
+    rows: list[dict[str, Any]] = []
+    proofs: list[str] = []
+    for sym in impacted_symbols:
+        tier, lang = tiers.get(sym.get("file_path") or "", ("", ""))
+        sym_kind = known.get(sym.get("fqname") or "", "")
+        rows.append(sym)
+        proofs.append(def_proof(tier, sym_kind, lang))
+    for ep in eps:
+        _, lang = tiers.get(ep.get("file_path") or "", ("", ""))
+        rid = ep_rule_ids.get(str(ep.get("id") or ""))
+        rp = route_proof(
+            {"file_path": ep.get("file_path"), "line": ep.get("line"), "rule_id": rid}, lang
+        )
+        if rp is None:
+            rp = label("rule", f"{lang}.route" if lang else "route")
+        rows.append(ep)
+        proofs.append(rp)
+    for b in bounds:
+        rows.append(b)
+        proofs.append(
+            edge_proof(
+                str(b.get("boundary") or "boundary"),
+                "",
+                False,
+                "",
+                rule_id=str(b.get("rule_id") or ""),
+            )
+        )
+    apply_proof_tier(rows, proofs, result)

@@ -52,6 +52,7 @@ from arch_indexer.core.http_wrappers import (  # noqa: F401
     _unquote_arg,
 )
 from arch_indexer.core.parts import _UI_DEPS
+from arch_indexer.core.proof import edge_proof
 from arch_indexer.core.receiver_types import resolve_receiver_boundary_candidates
 from arch_indexer.core.rule_engine import ScopeOptions
 from arch_indexer.core.symbol_roles import (
@@ -3316,8 +3317,18 @@ def build_graph(
 
     edge_map: dict[tuple[Any, ...], dict[str, Any]] = {}
 
-    def add_edge(edge: dict[str, Any]) -> None:
-        edge.setdefault("confidence", "exact" if edge.get("tier") == "scip" else "heuristic")
+    def add_edge(edge: dict[str, Any], *, callee_known: bool = False) -> None:
+        lang = language_by_file.get(edge.get("file") or "", "")
+        is_compiler = edge_proof(
+            edge.get("kind") or "",
+            edge.get("tier") or "",
+            callee_known,
+            lang,
+        ).startswith("compiler:")
+        if is_compiler:
+            edge.setdefault("confidence", "exact")
+        elif edge.get("confidence") == "exact" or "confidence" not in edge:
+            edge["confidence"] = "heuristic"
         key = (edge["source"], edge["target"], edge["kind"], edge.get("file"), edge.get("line"))
         edge_map.setdefault(key, edge)
 
@@ -3355,7 +3366,8 @@ def build_graph(
                         "line": call["line"],
                         "tier": tier,
                         "metadata": dict(role_meta),
-                    }
+                    },
+                    callee_known=True,
                 )
 
     for pcall in poly_edges:
@@ -3375,7 +3387,8 @@ def build_graph(
                         "tier": tier,
                         "confidence": pcall["confidence"],
                         "metadata": {**pcall["metadata"], **role_meta},
-                    }
+                    },
+                    callee_known=True,
                 )
 
     for imp in implements_edges:

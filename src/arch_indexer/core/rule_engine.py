@@ -1151,6 +1151,13 @@ def load_rule_overrides(repo_path: Path | str) -> RepoRuleConfig:
     )
 
 
+def stored_rule_id(rule: BoundaryRule | EntrypointRule) -> str:
+    """Return the persisted ``rule_id``, prefixing repo-authored rules with ``repo:``."""
+    if rule.source == "repo" and not rule.id.startswith("repo:"):
+        return f"repo:{rule.id}"
+    return rule.id
+
+
 def merge_boundary_rules(
     builtins: tuple[BoundaryRule, ...] | list[BoundaryRule],
     overrides: tuple[BoundaryRule, ...] | list[BoundaryRule],
@@ -1518,7 +1525,7 @@ def _eval_inherits_rule(
                 "col": sym.get("start_col"),
                 "auth_symbols_json": "[]",
                 "confidence": rule.confidence,
-                "rule_id": rule.id,
+                "rule_id": stored_rule_id(rule),
                 "unit_id": unit_id,
             }
         )
@@ -1868,7 +1875,7 @@ def _eval_route_literal_rule(
                         "block_end_line": span_end,
                         "auth_symbols_json": "[]",
                         "confidence": rule.confidence,
-                        "rule_id": rule.id,
+                        "rule_id": stored_rule_id(rule),
                         "unit_id": unit_id,
                     }
                 )
@@ -1932,7 +1939,7 @@ def _eval_custom_fact_entrypoint_rule(
                     "col": enc.get("start_col"),
                     "auth_symbols_json": "[]",
                     "confidence": rule.confidence,
-                    "rule_id": rule.id,
+                    "rule_id": stored_rule_id(rule),
                     "unit_id": enc.get("unit_id") or file_unit.get(fpath),
                 }
             )
@@ -1987,7 +1994,7 @@ def _eval_custom_fact_entrypoint_rule(
                     "col": target_sym.get("start_col"),
                     "auth_symbols_json": "[]",
                     "confidence": rule.confidence,
-                    "rule_id": rule.id,
+                    "rule_id": stored_rule_id(rule),
                     "unit_id": target_sym.get("unit_id") or file_unit.get(fpath),
                 }
             )
@@ -2134,7 +2141,7 @@ def _eval_http_context_rule(
                     "col": fact.get("col"),
                     "auth_symbols_json": "[]",
                     "confidence": rule.confidence,
-                    "rule_id": rule.id,
+                    "rule_id": stored_rule_id(rule),
                     "unit_id": unit_id,
                 }
             )

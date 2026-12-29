@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from arch_indexer.core.auth_status import (
@@ -243,3 +244,133 @@ def decorator_guard_lines(
         if len(hits) == 1:
             out[row_id] = next(iter(hits))
     return out
+
+
+def _rule_label_from_id(rule_id: str) -> str:
+    rid = rule_id.strip()
+    if rid.startswith("repo:"):
+        return label("human", rid[len("repo:") :].strip())
+    if rid.startswith("builtin:"):
+        rid = rid[len("builtin:") :].strip()
+    return label("rule", rid)
+
+
+def edge_proof(
+    edge_kind: str,
+    tier: str,
+    callee_known: bool,
+    lang: str = "",
+    *,
+    rule_id: str = "",
+) -> str:
+    """Build a proof label for a call, reference, or boundary edge."""
+    if rule_id and rule_id.strip():
+        return _rule_label_from_id(rule_id)
+    ek = (edge_kind or "").strip().lower()
+    t = (tier or "").strip().lower()
+    lang_norm = (lang or "").strip().lower()
+    if ek in ("call", "calls") and t == "scip" and callee_known:
+        return label("compiler", "scip")
+    rule_name = (
+        f"{lang_norm}.{ek}"
+        if lang_norm and ek
+        else (ek or (f"{lang_norm}.edge" if lang_norm else "edge"))
+    )
+    return label("rule", rule_name)
+
+
+def def_proof(tier: str, symbol_kind: str = "", lang: str = "") -> str:
+    """Build a proof label for a symbol definition."""
+    t = (tier or "").strip().lower()
+    sk = (symbol_kind or "").strip().lower()
+    lang_norm = (lang or "").strip().lower()
+    if t == "scip" and not (lang_norm == "typescript" and sk == "variable"):
+        return label("compiler", "scip")
+    rule_name = f"{lang_norm}.def" if lang_norm else "def"
+    return label("rule", rule_name)
+
+
+def fetch_file_tiers(
+    conn: sqlite3.Connection, file_paths: Iterable[str]
+) -> dict[str, tuple[str, str]]:
+    """Return ``{path: (tier, language)}`` for the given file paths in one query."""
+    paths = sorted({fp for fp in file_paths if isinstance(fp, str) and fp})
+    if not paths or not _has_tables(conn, "files"):
+        return {}
+    rows = conn.execute(
+        "SELECT path, tier, language FROM files WHERE path IN (SELECT value FROM json_each(?))",
+        (json.dumps(paths),),
+    ).fetchall()
+    return {str(r[0]): (str(r[1] or ""), str(r[2] or "")) for r in rows}
+
+
+def fetch_known_symbols(conn: sqlite3.Connection, fqnames: Iterable[str]) -> dict[str, str]:
+    """Return ``{fqname: kind}`` for known symbols in one query."""
+    names = sorted({fq for fq in fqnames if isinstance(fq, str) and fq})
+    if not names or not _has_tables(conn, "symbols"):
+        return {}
+    rows = conn.execute(
+        "SELECT fqname, kind FROM symbols WHERE fqname IN (SELECT value FROM json_each(?))",
+        (json.dumps(names),),
+    ).fetchall()
+    return {str(r[0]): str(r[1] or "") for r in rows}
+
+
+def apply_proof_tier(
+    rows: Sequence[dict[str, Any]],
+    row_proofs: Sequence[str],
+    payload: dict[str, Any],
+) -> None:
+    """Set top-level ``proof_tier`` to the mode and ``row['proof']`` only on exceptions."""
+    if not rows or not row_proofs:
+        return
+    counts = Counter(row_proofs)
+    top = min(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+    payload["proof_tier"] = top
+    for row, p in zip(rows, row_proofs, strict=True):
+        if p != top:
+            row["proof"] = p
+
+
+def annotate_def_proof(
+    conn: sqlite3.Connection,
+    definitions: Sequence[dict[str, Any]],
+    payload: dict[str, Any],
+) -> None:
+    """Attach ``proof_tier`` and exception ``proof`` labels to ``def`` results."""
+    if not definitions:
+        return
+    tiers = fetch_file_tiers(conn, (d.get("file_path") or "" for d in definitions))
+    proofs = []
+    for d in definitions:
+        tier, lang = tiers.get(d.get("file_path") or "", ("", ""))
+        proofs.append(def_proof(tier, str(d.get("kind") or ""), lang))
+    apply_proof_tier(definitions, proofs, payload)
+
+
+def annotate_edge_proofs(
+    conn: sqlite3.Connection,
+    edges: Sequence[dict[str, Any]],
+    payload: dict[str, Any],
+    *,
+    file_key: str = "file_path",
+    callee_key: str = "symbol_fqname",
+    kind_keys: tuple[str, ...] = ("edge_kind", "ref_kind", "kind"),
+) -> None:
+    """Attach ``proof_tier`` and exception ``proof`` labels to edge/ref rows."""
+    if not edges:
+        return
+    tiers = fetch_file_tiers(conn, (e.get(file_key) or "" for e in edges))
+    known = fetch_known_symbols(conn, (e.get(callee_key) or "" for e in edges))
+    proofs = []
+    for e in edges:
+        tier, lang = tiers.get(e.get(file_key) or "", ("", ""))
+        ek = ""
+        for kk in kind_keys:
+            val = e.get(kk)
+            if isinstance(val, str) and val:
+                ek = val
+                break
+        callee = e.get(callee_key) or ""
+        proofs.append(edge_proof(ek, tier, callee in known, lang))
+    apply_proof_tier(edges, proofs, payload)
