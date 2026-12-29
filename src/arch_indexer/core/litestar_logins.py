@@ -591,13 +591,19 @@ class LitestarLogins:
 
     def route(self, path: str, decorator: str, owner: str, line: int = 0) -> bool:
         """Whether a stranger is refused by the route's guards, or those of its controller."""
+        return self.route_with_evidence(path, decorator, owner, line)[0]
+
+    def route_with_evidence(
+        self, path: str, decorator: str, owner: str, line: int = 0
+    ) -> tuple[bool, dict[str, str]]:
+        """Like :meth:`route`, also returning ``{auth_symbol: 'file:line'}``."""
         all_g_mut, _ = self.guard_mutations
         all_e_mut, ctrl_e_mut = self.exc_cancellations
         if all_g_mut or all_e_mut:
-            return False
+            return False, {}
         cls_name = owner.rsplit(".", 1)[-1] if owner else ""
         if cls_name and cls_name in ctrl_e_mut:
-            return False
+            return False, {}
 
         module = self.modules.get(path, "")
         call = _call(decorator.strip().lstrip("@"))
@@ -608,36 +614,53 @@ class LitestarLogins:
                 and _txt(_f(arg, "name")) == "exception_handlers"
                 and not self._exc_dict_harmless(module, _f(arg, "value"))
             ):
-                return False
+                return False, {}
 
         facts = self.project.facts(module)
         route_node = _node_at_line(_parse(facts.source_bytes), line) if facts else None
+        kw_nodes = _route_kw_nodes(route_node, decorator)
 
         for arg in args:
             key, value = _txt(_f(arg, "name")), _f(arg, "value")
             if arg.type != "keyword_argument" or value is None:
                 continue
-            if key == "guards" and self.any_refuses(module, value, route_node):
-                return True
+            if key == "guards":
+                real_guards = kw_nodes.get("guards") or value
+                guard_path = path if "guards" in kw_nodes else ""
+                ok, ev_map = self.any_refuses_with_evidence(
+                    module, real_guards, route_node, guard_path
+                )
+                if ok:
+                    return True, ev_map
             if key == "opt" and value.type == "dictionary" and self.policy(module, value):
-                return True
-        return bool(cls_name) and self.class_refuses(module, cls_name)
+                opt_node = kw_nodes.get("opt")
+                ev = (
+                    f"{path}:{opt_node.start_point[0] + 1}" if opt_node is not None and path else ""
+                )
+                return True, {"opt:auth": ev}
+        if bool(cls_name):
+            return self.class_refuses_with_evidence(module, cls_name)
+        return False, {}
 
     def class_refuses(self, module: str, cls: str) -> bool:
         """Whether the controller's one ``guards = [...]`` refuses."""
+        return self.class_refuses_with_evidence(module, cls)[0]
+
+    def class_refuses_with_evidence(self, module: str, cls: str) -> tuple[bool, dict[str, str]]:
+        """Like :meth:`class_refuses`, also returning ``{auth_symbol: 'file:line'}``."""
         all_g_mut, ctrl_g_mut = self.guard_mutations
         all_e_mut, ctrl_e_mut = self.exc_cancellations
         if all_g_mut or all_e_mut or cls in ctrl_g_mut or cls in ctrl_e_mut:
-            return False
+            return False, {}
         facts = self.project.facts(module)
         if facts is None or cls in facts.rebound:
-            return False
+            return False, {}
         root = _parse(facts.source_bytes)
         for n in _walk(root):
             if n.type == "class_definition" and _txt(_f(n, "name")) == cls:
                 body = _f(n, "body")
                 if body is None:
-                    return False
+                    return False, {}
                 sets = [
                     _f(kid.children[0], "right")
                     for kid in _kids(body)
@@ -653,17 +676,30 @@ class LitestarLogins:
                     and m.parent is not None
                     and m.parent.type not in {"keyword_argument", "attribute"}
                 ]
-                return (
-                    len(sets) == len(named) == 1
-                    and sets[0] is not None
-                    and self.any_refuses(module, sets[0], sets[0])
-                )
-        return False
+                if len(sets) == len(named) == 1 and sets[0] is not None:
+                    path = self.project.paths.get(module, "")
+                    return self.any_refuses_with_evidence(module, sets[0], sets[0], path)
+                return False, {}
+        return False, {}
 
     def any_refuses(self, module: str, guards: Node, scope_node: Node | None = None) -> bool:
+        return self.any_refuses_with_evidence(module, guards, scope_node)[0]
+
+    def any_refuses_with_evidence(
+        self, module: str, guards: Node, scope_node: Node | None = None, path: str = ""
+    ) -> tuple[bool, dict[str, str]]:
         if guards.type not in {"list", "tuple"}:
-            return False
-        return any(GuardReader(self, scope_node).refuses(module, g) for g in _kids(guards))
+            return False, {}
+        ev_map: dict[str, str] = {}
+        proven = False
+        for g in _kids(guards):
+            ok, ev = GuardReader(self, scope_node).refuses_with_evidence(module, g, path)
+            if ok:
+                proven = True
+                sym = re.sub(r"\s+", "", _txt(g)).split("(", 1)[0].rsplit(".", 1)[-1]
+                if sym and sym not in ev_map:
+                    ev_map[sym] = ev
+        return proven, ev_map
 
     def policy(self, module: str, opt: Node) -> bool:
         """``opt={"auth": required("session")}``, a rule of the litestar-security plugin."""
@@ -702,6 +738,27 @@ class LitestarLogins:
         return target[1] if target and target[0] == "external" else ""
 
 
+def _route_kw_nodes(route_node: Node | None, decorator: str) -> dict[str, Node]:
+    """Return ``{kw_name: value_node}`` from the matching decorator in ``route_node``."""
+    if route_node is None:
+        return {}
+    dec_parent = route_node.parent if route_node.type != "decorated_definition" else route_node
+    if dec_parent is None or dec_parent.type != "decorated_definition":
+        return {}
+    target_txt = re.sub(r"\s+", "", decorator.strip().lstrip("@"))
+    for dec in _kids(dec_parent)[:-1]:
+        call = _kids(dec)[0] if _kids(dec) else None
+        if call is None or call.type != "call":
+            continue
+        if re.sub(r"\s+", "", _txt(call)) == target_txt:
+            out: dict[str, Node] = {}
+            for arg in _kids(_f(call, "arguments")):
+                if arg.type == "keyword_argument" and (v := _f(arg, "value")) is not None:
+                    out[_txt(_f(arg, "name"))] = v
+            return out
+    return {}
+
+
 class GuardReader(PythonReader):
     """Runs a guard with ``(connection, handler)`` for a caller without a login."""
 
@@ -711,11 +768,21 @@ class GuardReader(PythonReader):
         self.scope_node = scope_node
 
     def refuses(self, module: str, guard: Node) -> bool:
+        return self.refuses_with_evidence(module, guard)[0]
+
+    def refuses_with_evidence(self, module: str, guard: Node, path: str = "") -> tuple[bool, str]:
         self.guard = guard
         ref = GuardRef(_txt(guard), module)
         ctx = _ResolveContext(self.logins.project.guard_target, EXPRESS_SEMANTICS)
         outs, _ = self.analyze_function(ResolvedTarget("guard"), ref, ctx, 0)
-        return "refused_auth" in outs and set(outs) <= {"refused_auth", "stopped_non_auth"}
+        ok = "refused_auth" in outs and set(outs) <= {"refused_auth", "stopped_non_auth"}
+        if not ok:
+            return False, ""
+        if ctx.refusals:
+            mod, sep, ln = ctx.refusals[0].rpartition(":")
+            fp = self.logins.project.paths.get(mod, "")
+            return True, (f"{fp}:{ln}" if sep and fp and ln.isdigit() else "")
+        return True, (f"{path}:{guard.start_point[0] + 1}" if path else "")
 
     def one_path(self, target: ResolvedTarget, guard: GuardRef) -> str:
         try:
@@ -727,7 +794,10 @@ class GuardReader(PythonReader):
         except _Exit as left:
             how, val = left.args
             try:
-                return self.refuse(bool(val.data)) if how == "throw" else "unresolved"
+                out = self.refuse(bool(val.data)) if how == "throw" else "unresolved"
+                if out == "refused_auth":
+                    self.refusal_at = val.at
+                return out
             except _Exit:
                 return "unresolved"
 
@@ -798,7 +868,9 @@ class GuardReader(PythonReader):
                     args = _f(what, "arguments")
                     named = {_txt(_f(a, "name")): _txt(_f(a, "value")) for a in _kids(args)}
                     code = named.get("status_code", "")
-                    raise _Exit("throw", Val("err", _ERRORS[short] or code in {"401", "403"}))
+                    is_login = _ERRORS[short] or code in {"401", "403"}
+                    line_at = f"{self.fp}:{n.start_point[0] + 1}" if self.fp else self.here
+                    raise _Exit("throw", Val("err", is_login, at=line_at if is_login else ""))
             raise _Exit("throw", Val("err", False))
         super().stmt(n)
 

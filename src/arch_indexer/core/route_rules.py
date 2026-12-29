@@ -1282,15 +1282,18 @@ def _extract_controller_decorator_pack(
             if not parsed:
                 continue
             dec_auth = _extract_decorator_auth([dec], (), pack.auth_kwargs)
-            auth_json = json.dumps(list(dict.fromkeys([*base_auth, *dec_auth])))
+            auth_syms = list(dict.fromkeys([*base_auth, *dec_auth]))
+            auth_json = json.dumps(auth_syms)
             status: dict[str, Any] = {}
             if logins is not None and (base_auth or dec_auth):
                 # A guard's name says nothing about what it does: only its code is proof.
-                proven = logins.route(fp_s, dec, owner, int(sl))
+                proven, ev_map = logins.route_with_evidence(fp_s, dec, owner, int(sl))
                 status["auth_status"] = (
                     AUTH_STATUS_PROTECTED if proven else AUTH_STATUS_NOT_DETERMINED
                 )
                 status["auth_status_reason"] = None if proven else AUTH_REASON_UNRESOLVED_GUARD
+                if proven:
+                    status["auth_evidence"] = json.dumps([ev_map.get(s, "") for s in auth_syms])
             for prefix in prefixes:
                 for method, sub_path in parsed:
                     routes.append(

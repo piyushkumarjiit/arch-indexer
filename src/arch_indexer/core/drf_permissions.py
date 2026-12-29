@@ -110,11 +110,18 @@ class DrfReader(DrfViews):
         if name in self.given:
             if hit and hit[2]:  # a descriptor could keep a value of its own
                 self.items(self.at(hit[1][0], hit[2]))
-            return self.items(self.at(*self.given[name]))
+            fp, val = self.given[name]
+            if name == "permission_classes":
+                self._perm_source = f"{fp}:{val.start_point[0] + 1}" if fp and val else ""
+            return self.items(self.at(fp, val))
         if hit and hit[2]:
+            if name == "permission_classes":
+                self._perm_source = f"{hit[1][0]}:{hit[2].start_point[0] + 1}"
             return self.items(self.at(hit[1][0], hit[2]))
         if hit is None or not VIEW_BASES.match(hit[1][1]):
             raise unread()
+        if name == "permission_classes":
+            self._perm_source = ""
         return self.default(f"DEFAULT_{name.upper()}")
 
     def combine(self, parts: list[Val], method: str, on: str = "C") -> str:
@@ -139,6 +146,7 @@ class DrfReader(DrfViews):
         own = [c for c in self.mro(p.data) or [] if c[0]]
         if hit and hit[2] and all(map(self.sole, own)) and self.refuses(hit[1][0], hit[2]):
             self.refusers.append(p.data[1])
+            self.refuser_lines.append(f"{hit[1][0]}:{hit[2].start_point[0] + 1}")
             return "R"
         if hit is None or hit[2]:
             return "U"
@@ -149,6 +157,7 @@ class DrfReader(DrfViews):
             short = "AllowAny" if method in {"GET", "HEAD", "OPTIONS"} else "IsAuthenticated"
         if short in {"IsAuthenticated", "IsAdminUser"}:
             self.refusers.append(p.data[1].rsplit(".", 1)[-1])
+            self.refuser_lines.append(getattr(self, "_perm_source", ""))
             return "R"
         return "C" if short in {"AllowAny", "BasePermission"} else "U"
 
@@ -414,18 +423,27 @@ class DrfReader(DrfViews):
         ``action`` is the method that a router's route runs, with the arguments of ``@action``.
         ``given`` has a wrapper around ``as_view()`` as ``()``.
         """
+        syms, _, reason = self.login_with_evidence(target, method, action, given)
+        return syms, reason
+
+    def login_with_evidence(
+        self, target: ResolvedTarget, method: str, action: str | None, given: Given
+    ) -> tuple[list[str], list[str], str | None]:
+        """Like :meth:`login`, also returning ``module:line`` evidence per permission."""
         try:
             found = self.gather(target, method, action, given)
         except _Exit:
-            return [], _as.AUTH_REASON_UNRESOLVED_GUARD
+            return [], [], _as.AUTH_REASON_UNRESOLVED_GUARD
         if found is None:
-            return [], None
+            return [], [], None
         if self.changed():
-            return [], _as.AUTH_REASON_UNRESOLVED_GUARD
+            return [], [], _as.AUTH_REASON_UNRESOLVED_GUARD
         cls, attrs = found
         self.given = {kind: (fp, value) for fp, kind, value in attrs}
         self.stack: list[Cls] = []
         self.refusers: list[str] = []
+        self.refuser_lines: list[str] = []
+        self._perm_source = ""
         try:
             for a in self.rule(cls, "authentication_classes"):
                 if not self.stays_anonymous(a):
@@ -442,8 +460,10 @@ class DrfReader(DrfViews):
         except _Exit:
             answer = "U"
         if answer == "U":
-            return [], _as.AUTH_REASON_UNRESOLVED_GUARD
-        return self.refusers if answer == "R" else [], None
+            return [], [], _as.AUTH_REASON_UNRESOLVED_GUARD
+        if answer == "R":
+            return self.refusers, self.refuser_lines, None
+        return [], [], None
 
 
 def plain(fn: Node) -> bool:

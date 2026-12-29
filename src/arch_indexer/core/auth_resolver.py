@@ -395,6 +395,11 @@ def _find_decl(root: Node, sym: str) -> Node | None:
 class TypeScriptReader:
     """Runs a guard once per mix of unknown answers: path outcomes, and is identity read."""
 
+    # Refusal-line state; analyze_function resets these for each path it walks.
+    here: str = ""
+    sent_at: str = ""
+    refusal_at: str = ""
+
     def analyze_function(
         self, target: ResolvedTarget, guard: GuardRef, ctx: _ResolveContext, depth: int
     ) -> tuple[list[str], bool]:
@@ -1782,7 +1787,12 @@ class PythonReader(TypeScriptReader):
             if guard.call_text:
                 got = self.invoke(got, args)
             got = self.invoke(self.invoke(got, [Val("next")]), [])
-            return self.refuse(got.data) if got.kind == "resp" else "stopped_non_auth"
+            if got.kind == "resp":
+                out = self.refuse(got.data)
+                if out == "refused_auth":
+                    self.refusal_at = got.at
+                return out
+            return "stopped_non_auth"
         except RecursionError:  # an expression nested too deep to follow
             return "unresolved"
         except _Exit as left:
@@ -1790,7 +1800,12 @@ class PythonReader(TypeScriptReader):
             if how == "handler":
                 return "continue"
             try:
-                return "unresolved" if how == "unresolved" else self.refuse(bool(val.data))
+                if how == "unresolved":
+                    return "unresolved"
+                out = self.refuse(bool(val.data))
+                if out == "refused_auth":
+                    self.refusal_at = val.at
+                return out
             except _Exit:
                 return "unresolved"
 
@@ -1832,9 +1847,13 @@ class PythonReader(TypeScriptReader):
             if name == "test_func":
                 self.seen.add("id")
                 out = "continue" if self.test(got) else self.refuse(True)
+                if out == "refused_auth":
+                    self.refusal_at = got.at
             else:
                 out = self.refuse(got.data) if got.kind == "resp" else "stopped_non_auth"
                 out = "refused_auth" if keeps and got == Val("resp", True) else out
+                if out == "refused_auth":
+                    self.refusal_at = got.at
         except _Exit as left:
             how, val = left.args
             if how not in {"handler", "throw"}:
@@ -1844,6 +1863,8 @@ class PythonReader(TypeScriptReader):
             except _Exit:
                 return "unresolved"
             out = "refused_auth" if keeps and how == "throw" else out  # an error serves nobody
+            if out == "refused_auth":
+                self.refusal_at = val.at
         finally:
             self._no_async = saved
         return "continue" if keeps and out == "refused_auth" else out
@@ -1871,7 +1892,7 @@ class PythonReader(TypeScriptReader):
         ):
             raise _Exit("unresolved", UNDEF)
         kw = args.pop().data if args and args[-1].kind == "kw" else {}
-        saved = (self.env, self.fn_scope, self.fp)
+        saved = (self.env, self.fn_scope, self.fp, self.here)
         self.env, self.fp = scope.new_child(), fp
         self.fn_scope = self.env.maps[0]
         try:
@@ -1892,7 +1913,11 @@ class PythonReader(TypeScriptReader):
                     val = Val("req", "") if name == "request" else UNKNOWN
                 self.fn_scope[name] = val
             if fn.type == "lambda":
-                return self.ev(_f(fn, "body"))
+                self.here = f"{self.fp}:{fn.start_point[0] + 1}"
+                val = self.ev(_f(fn, "body"))
+                if val.kind == "resp" and val.data is True and not val.at:
+                    val = replace(val, at=self.here)
+                return val
             self.stmt(_f(fn, "body"))
             return Val("lit", None)
         except _Exit as left:
@@ -1900,7 +1925,7 @@ class PythonReader(TypeScriptReader):
                 raise
             return left.args[1]
         finally:
-            self.env, self.fn_scope, self.fp = saved
+            self.env, self.fn_scope, self.fp, self.here = saved
 
     def stmt(self, n: Node | None) -> None:
         t = n.type if n else "comment"
@@ -1911,34 +1936,46 @@ class PythonReader(TypeScriptReader):
             re.match(r"@\s*(functools\.)?wraps\b", _txt(d)) for d in _kids(n)[:-1]
         ):
             self.stmt(_f(n, "definition"))
-        elif t == "expression_statement":
-            self.ev(_kids(n)[0])
-        elif t == "return_statement":
-            raise _Exit("return", self.ev(_kids(n)[0]) if _kids(n) else Val("lit", None))
-        elif t == "raise_statement":
-            text = _txt(_kids(n)[0]) if _kids(n) else ""
-            name = text.split("(")[0].rsplit(".", 1)[-1]
-            raise _Exit(
-                "throw", Val("err", bool(name in _PY_LOGIN_ERRORS or _LOGIN_ERR.search(name)))
-            )
-        elif t == "if_statement":
-            for br in [n, *n.children_by_field_name("alternative")]:
-                if br.type == "else_clause" or self.test(self.ev(_f(br, "condition"))):
-                    return self.stmt(_f(br, "consequence") or _f(br, "body"))
-        elif t == "function_definition":
-            self.fn_scope[_txt(_f(n, "name"))] = Val("fn", (n, self.env, self.fp))
-        elif t == "try_statement" and [c.type for c in _kids(n)] == ["block", "except_clause"]:
-            self.in_try += 1
+        else:
+            prev_here = self.here
+            if n is not None and self.fp:
+                self.here = f"{self.fp}:{n.start_point[0] + 1}"
             try:
-                return self.stmt(_f(n, "body"))
-            except _Exit as left:
-                if left.args[0] != "throw":
-                    raise
+                if t == "expression_statement":
+                    self.ev(_kids(n)[0])
+                elif t == "return_statement":
+                    val = self.ev(_kids(n)[0]) if _kids(n) else Val("lit", None)
+                    if not val.at and self.here and val.kind in {"resp", "lit", "cmp", "id"}:
+                        val = replace(val, at=self.here)
+                    raise _Exit("return", val)
+                elif t == "raise_statement":
+                    text = _txt(_kids(n)[0]) if _kids(n) else ""
+                    name = text.split("(")[0].rsplit(".", 1)[-1]
+                    is_login = bool(name in _PY_LOGIN_ERRORS or _LOGIN_ERR.search(name))
+                    raise _Exit("throw", Val("err", is_login, at=self.here if is_login else ""))
+                elif t == "if_statement":
+                    for br in [n, *n.children_by_field_name("alternative")]:
+                        if br.type == "else_clause" or self.test(self.ev(_f(br, "condition"))):
+                            return self.stmt(_f(br, "consequence") or _f(br, "body"))
+                elif t == "function_definition":
+                    self.fn_scope[_txt(_f(n, "name"))] = Val("fn", (n, self.env, self.fp))
+                elif t == "try_statement" and [c.type for c in _kids(n)] == [
+                    "block",
+                    "except_clause",
+                ]:
+                    self.in_try += 1
+                    try:
+                        return self.stmt(_f(n, "body"))
+                    except _Exit as left:
+                        if left.args[0] != "throw":
+                            raise
+                    finally:
+                        self.in_try -= 1
+                    self.stmt(_kids(_kids(n)[1])[-1])
+                elif t not in _PY_NO_OPS:
+                    raise _Exit("unresolved", UNDEF)
             finally:
-                self.in_try -= 1
-            self.stmt(_kids(_kids(n)[1])[-1])
-        elif t not in _PY_NO_OPS:
-            raise _Exit("unresolved", UNDEF)
+                self.here = prev_here
 
     def test(self, v: Val) -> bool:
         if v.kind == "empty_mgr":
@@ -2060,7 +2097,10 @@ class PythonReader(TypeScriptReader):
             raise _Exit("unresolved", UNDEF)
         parts = [self.ev(c) for c in _kids(n)]
         if t == "expression_list" and len(parts) in {2, 3} and type(parts[1].data) is int:
-            return Val("resp", parts[1].data in {401, 403})  # Flask's ``body, status``
+            is_login = parts[1].data in {401, 403}
+            return Val(
+                "resp", is_login, at=self.here if is_login else ""
+            )  # Flask's ``body, status``
         return CMP if any(p.kind in {"id", "cmp"} for p in parts) else UNKNOWN
 
     def may_raise(self, v: Val, certain: bool) -> None:
@@ -2140,11 +2180,12 @@ class PythonReader(TypeScriptReader):
             and target.library_name in {"flask.abort", "werkzeug.exceptions.abort"}
             and codes
         ):
-            raise _Exit("throw", Val("err", login))
+            raise _Exit("throw", Val("err", login, at=self.here if login else ""))
         if short in _PY_REDIRECTS:
             login = any(a.kind == "lit" and _LOGIN_URL.search(str(a.data)) for a in args)
         if short in _PY_REDIRECTS | _PY_RESPONSES | _PY_LOGIN_ERRORS | _PY_OTHER_ERRORS:
-            return Val("resp", login or short in _PY_LOGIN_ERRORS)
+            is_login = login or short in _PY_LOGIN_ERRORS
+            return Val("resp", is_login, at=self.here if is_login else "")
         if fn.type == "attribute":
             obj = self.ev(_f(fn, "object"))
             if (
