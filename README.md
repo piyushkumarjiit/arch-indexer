@@ -193,6 +193,27 @@ arch-indexer mcp --repo /path/to/repo --docs-dir docs
   ```
 
   [`arch-pr-check.yml`](.github/workflows/arch-pr-check.yml) is the dogfood caller.
+
+  For a single-step setup inside an existing workflow job (without repeating the commit SHA), use the root composite action [`action.yml`](action.yml) on the `pull_request` trigger with `fetch-depth: 0` (do **not** use `pull_request_target`, which runs untrusted fork code with write permissions and secrets):
+
+  ```yaml
+  on:
+    pull_request:
+
+  jobs:
+    pr-check:
+      runs-on: ubuntu-latest
+      permissions:
+        contents: read
+        pull-requests: write # omit if you do not want the sticky PR comment
+      steps:
+        - uses: actions/checkout@v4
+          with:
+            fetch-depth: 0
+        - uses: piyushkumarjiit/arch-indexer@<sha>
+  ```
+
+  Grant only `contents: read` (plus `pull-requests: write` when the sticky PR comment is wanted). When the job token cannot write a comment (for example, on a fork PR), the action writes the report to the job summary without failing for that reason.
 - **`describe check`**: Validates `docs/arch/descriptions.json` against `docs/arch/overview.json` and the indexed code, then writes its viewer twin `docs/arch/descriptions.js` on success. It enforces the bounded summary/details lengths, fresh-or-stale status, a non-empty in-repo citation inside the described entity's own files, span hashes for fresh entries, the flow title/step contract, and the plain-language jargon lint (with `[describe] allow_jargon` exemptions), and rejects keys for files, endpoints and symbols. Errors fail with exit `3`; see [section 8.4 of the spec](docs/SPEC.md).
 - **`verify-claims gate`**: Gates `docs/DESIGN.md`, `docs/USER_GUIDE.md` and the descriptions against independent judge verdicts from one or more JSONL files. It refuses a judge from the writer model's family and any model name it cannot map unless `--writer-family`/`--judge-family` declares that family (every row needs an explicit `judge_model`), requires the requested number of distinct judges and a verdict for every planned claim, rejects duplicate verdicts from one judge for a claim, writes `verified_by` back into `docs/arch/descriptions.json` for judged entries, and fails with exit `3` on any claim contradicted or on a partial-plus-bad-citation rate above `--max-partial`. See [section 8.5 of the spec](docs/SPEC.md).
 
