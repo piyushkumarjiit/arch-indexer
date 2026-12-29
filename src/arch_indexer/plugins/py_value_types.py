@@ -56,9 +56,20 @@ def _unquote(text: str) -> str:
     return text
 
 
-def _collect_import_bindings(root: Node) -> dict[str, int]:
-    """Count how many import statements bind each local name at module scope."""
-    counts: dict[str, int] = {}
+def _collect_import_bindings(root: Node) -> set[str]:
+    """Return local names bound to more than one distinct import target at module scope."""
+    seen: dict[str, tuple[str, ...]] = {}
+    conflicts: set[str] = set()
+
+    def record(name: str, target: tuple[str, ...]) -> None:
+        if not name or name in conflicts:
+            return
+        prev = seen.get(name)
+        if prev is None:
+            seen[name] = target
+        elif prev != target:
+            conflicts.add(name)
+
     stack: list[Node] = [root]
     while stack:
         node = stack.pop()
@@ -68,30 +79,35 @@ def _collect_import_bindings(root: Node) -> dict[str, int]:
             for child in node.named_children:
                 if child.type == "dotted_name":
                     head = _text(child).split(".", 1)[0]
-                    if head:
-                        counts[head] = counts.get(head, 0) + 1
+                    record(head, ("import", head))
                 elif child.type == "aliased_import":
+                    orig = child.child_by_field_name("name")
                     alias = child.child_by_field_name("alias")
+                    orig_name = _text(orig) if orig is not None else ""
                     if alias is not None:
-                        name = _text(alias)
-                        counts[name] = counts.get(name, 0) + 1
+                        record(_text(alias), ("import", orig_name))
+                    elif orig_name:
+                        head = orig_name.split(".", 1)[0]
+                        record(head, ("import", head))
             continue
         if node.type == "import_from_statement":
             mod_node = node.child_by_field_name("module_name")
+            mod_text = _text(mod_node) if mod_node is not None else ""
             for child in node.named_children:
                 if child == mod_node:
                     continue
                 if child.type == "dotted_name":
                     name = _text(child)
-                    counts[name] = counts.get(name, 0) + 1
+                    record(name, ("from", mod_text, name))
                 elif child.type == "aliased_import":
+                    orig = child.child_by_field_name("name")
                     alias = child.child_by_field_name("alias")
                     if alias is not None:
-                        name = _text(alias)
-                        counts[name] = counts.get(name, 0) + 1
+                        orig_name = _text(orig) if orig is not None else ""
+                        record(_text(alias), ("from", mod_text, orig_name))
             continue
         stack.extend(node.named_children)
-    return counts
+    return conflicts
 
 
 def _collect_top_defs(root: Node) -> dict[str, list[Node | None]]:
@@ -308,7 +324,7 @@ class PyValueTypes:
         self.known_fqnames = known_fqnames
         self.parsed_by_path = parsed_by_path
         self._mod_defs: dict[str, dict[str, list[Node | None]]] = {}
-        self._mod_imports: dict[str, dict[str, int]] = {}
+        self._mod_imports: dict[str, set[str]] = {}
         self._ret_cache: dict[tuple[str, str], str | None] = {}
         self._attr_cache: dict[tuple[str, str], str | None] = {}
         self._attr_active: set[tuple[str, str]] = set()
@@ -334,7 +350,7 @@ class PyValueTypes:
         root = self._load_module(module_name)
         if root is None:
             self._mod_defs[module_name] = {}
-            self._mod_imports[module_name] = {}
+            self._mod_imports[module_name] = set()
             return
         self._mod_defs[module_name] = _collect_top_defs(root)
         self._mod_imports[module_name] = _collect_import_bindings(root)
@@ -373,7 +389,7 @@ class PyValueTypes:
             return None
         self._ensure_module(module)
         head = tx.split(".", 1)[0]
-        if self._mod_imports.get(module, {}).get(head, 0) > 1:
+        if head in self._mod_imports.get(module, ()):
             return None
         fq = self.resolver.fqname(self.resolver.resolve(module, tx), "")
         if not fq or not self.resolver.is_class(fq):

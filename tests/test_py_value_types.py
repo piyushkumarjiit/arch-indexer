@@ -708,3 +708,45 @@ def test_api_hash_changes_when_a_binding_becomes_unclear(before: str, after: str
     assert plugin.api_signature_hash("k.py", before.encode()) != plugin.api_signature_hash(
         "k.py", after.encode()
     )
+
+
+def test_import_pkg_and_pkg_sub_keeps_pkg_links(tmp_path: Path) -> None:
+    """Importing both ``pkg`` and ``pkg.sub`` does not mark ``pkg`` as conflicting."""
+    files = {
+        "svc/__init__.py": "",
+        "svc/pkg/__init__.py": "def helper(): pass\nclass Model:\n    def run(self): pass\n",
+        "svc/pkg/sub.py": "def sub_fn(): pass\n",
+        "svc/app.py": (
+            "import svc.pkg\n"
+            "import svc.pkg.sub\n"
+            "def f(m: svc.pkg.Model):\n"
+            "    svc.pkg.helper()\n"
+            "    svc.pkg.sub.sub_fn()\n"
+            "    m.run()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "svc/app.py")
+    assert "svc.pkg.helper" in calls
+    assert "svc.pkg.sub.sub_fn" in calls
+    assert "svc.pkg.Model.run" in calls
+
+
+def test_three_function_level_conflicting_imports_stay_unlinked(tmp_path: Path) -> None:
+    """A name popped on a second function-level import is not re-added by a third."""
+    files = {
+        "a.py": "def fn(): pass\n",
+        "b.py": "def fn(): pass\n",
+        "c.py": "def fn(): pass\n",
+        "app.py": (
+            "def f1():\n    from a import fn\n"
+            "def f2():\n    from b import fn\n"
+            "def f3():\n    from c import fn\n"
+            "def caller():\n    fn()\n"
+        ),
+    }
+    res = _index_py_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "app.py")
+    assert "c.fn" not in calls
