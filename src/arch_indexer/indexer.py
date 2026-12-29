@@ -1039,29 +1039,37 @@ def _promote_impacted_dependents(
                         all_reindexed.add(tgt)
                         changed = True
             for plan in plans:
-                if plan.action == "full_unit":
-                    continue
                 matching = sorted(rel for rel in plan.path_by_rel if rel in all_reindexed)
-                cache_key = (matching, sorted(rel for rel in matching if rel in api_seen))
+                matching_api = sorted(rel for rel in matching if rel in api_seen)
+                cache_key = (matching, matching_api)
                 if not matching or cache_key == prev_matching_by_plan.get(id(plan)):
                     continue
                 prev_matching_by_plan[id(plan)] = cache_key
                 prev_u = prev_units.get(plan.unit.unit_id)
                 api_changed: list[str] | None = None
-                if (
+                has_api_hash = (
+                    type(plan.plugin).api_signature_hash is not LanguagePlugin.api_signature_hash
+                )
+                if plan.action == "full_unit":
+                    expanded = set(matching)
+                    if matching_api and has_api_hash:
+                        api_changed = matching_api
+                elif (
                     plan.action == "skip"
                     and prev_u is not None
                     and prev_u.get("tier") == IndexingTier.TIER1.value
                     and plan.plugin.has_tier1_indexer
                 ):
                     expanded = set(plan.path_by_rel)
+                    if matching_api and has_api_hash:
+                        api_changed = matching_api
                 else:
                     api_changed = _compute_api_changed_rels(
                         plan.plugin, plan.path_by_rel, matching, prev_files
                     )
                     if api_changed is not None:
                         if api_seen:
-                            api_changed = sorted(set(api_changed) | (set(matching) & api_seen))
+                            api_changed = sorted(set(api_changed) | set(matching_api))
                         expanded = set(
                             plan.plugin.partial_reindex_paths(
                                 plan.path_by_rel, matching, api_changed_rels=api_changed
@@ -1075,12 +1083,18 @@ def _promote_impacted_dependents(
                 if new_files:
                     impacted.update(new_files)
                     all_reindexed.update(new_files)
-                    if api_seen and api_changed:
-                        fresh_api = new_files - api_seen
-                        if fresh_api:
-                            api_seen |= fresh_api
-                            api_todo |= fresh_api
                     changed = True
+                if api_seen and api_changed:
+                    api_expanded = set(
+                        plan.plugin.partial_reindex_paths(
+                            plan.path_by_rel, api_changed, api_changed_rels=api_changed
+                        )
+                    )
+                    fresh_api = api_expanded - api_seen
+                    if fresh_api:
+                        api_seen |= fresh_api
+                        api_todo |= fresh_api
+                        changed = True
             if not changed:
                 break
 
