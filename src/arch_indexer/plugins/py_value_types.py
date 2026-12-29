@@ -27,6 +27,7 @@ _TARGET_GROUPS = frozenset(
         "expression_list",
         "tuple",
         "list",
+        "parenthesized_expression",
     }
 )
 _ALLOWED_METHOD_DECOS = frozenset({"", "@staticmethod", "@classmethod"})
