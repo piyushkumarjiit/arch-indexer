@@ -618,3 +618,372 @@ def test_mixed_symbol_and_symbolless_file_blast_radius(tmp_path: Path) -> None:
     report = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True)
     routes = [ep["route_or_trigger"] for ep in report["blast_radius"]["impacted_entrypoints"]]
     assert "/health" in routes
+
+
+def test_guard_only_edit_triggers_route_lost_auth_and_fails_high(tmp_path: Path) -> None:
+    repo = _init_repo(
+        tmp_path,
+        {
+            "deps.py": (
+                "from fastapi import Depends\n"
+                "from fastapi.security import HTTPBearer\n"
+                "bearer = HTTPBearer()\n"
+                "def require_user(creds=Depends(bearer)):\n"
+                "    return creds\n"
+            ),
+            "routes.py": (
+                "from fastapi import Depends, FastAPI\n"
+                "from deps import require_user\n"
+                "app = FastAPI()\n"
+                "@app.get('/api/secret', dependencies=[Depends(require_user)])\n"
+                "def read_secret():\n"
+                "    return {'secret': 42}\n"
+            ),
+        },
+    )
+    _commit_files(
+        repo,
+        {
+            "deps.py": ("def require_user():\n    return {'sub': 'anon'}\n"),
+        },
+        "weaken shared guard in deps.py only",
+    )
+
+    report = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True, fail_on="high")
+    lost = [f for f in report["findings"] if f["category"] == "ROUTE_LOST_AUTH"]
+    assert len(lost) == 1
+    assert lost[0]["severity"] == "high"
+    assert lost[0]["in_diff"] is True
+    assert lost[0]["details"]["route"] == "/api/secret"
+    assert report["summary"]["passed"] is False
+
+
+def test_protected_to_not_determined_emits_auth_unproven_only(tmp_path: Path) -> None:
+    repo = _init_repo(
+        tmp_path,
+        {
+            "deps.py": (
+                "from fastapi import Depends\n"
+                "from fastapi.security import HTTPBearer\n"
+                "bearer = HTTPBearer()\n"
+                "def require_user(creds=Depends(bearer)):\n"
+                "    return creds\n"
+            ),
+            "routes.py": (
+                "from fastapi import Depends, FastAPI\n"
+                "from deps import require_user\n"
+                "app = FastAPI()\n"
+                "@app.delete('/api/items/{item_id}', dependencies=[Depends(require_user)])\n"
+                "def delete_item(item_id: int):\n"
+                "    return {'deleted': item_id}\n"
+            ),
+        },
+    )
+    _commit_files(
+        repo,
+        {
+            "routes.py": (
+                "from fastapi import Depends, FastAPI\n"
+                "def build_guard():\n"
+                "    return lambda: True\n"
+                "app = FastAPI()\n"
+                "@app.delete('/api/items/{item_id}', dependencies=[Depends(build_guard())])\n"
+                "def delete_item(item_id: int):\n"
+                "    return {'deleted': item_id}\n"
+            ),
+        },
+        "switch to dynamic guard",
+    )
+
+    report = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True, fail_on="high")
+    assert [f for f in report["findings"] if f["category"] == "ROUTE_LOST_AUTH"] == []
+    unproven = [f for f in report["findings"] if f["category"] == "ROUTE_AUTH_UNPROVEN"]
+    assert len(unproven) == 1
+    assert unproven[0]["severity"] == "low"
+    assert unproven[0]["in_diff"] is True
+    assert "could not prove login on head" in unproven[0]["message"]
+    assert "lost" not in unproven[0]["message"].lower()
+    assert report["summary"]["passed"] is True
+
+
+def test_route_rename_and_prefix_change_no_false_alarms(tmp_path: Path) -> None:
+    repo = _init_repo(
+        tmp_path,
+        {
+            "deps.py": (
+                "from fastapi import Depends\n"
+                "from fastapi.security import HTTPBearer\n"
+                "bearer = HTTPBearer()\n"
+                "def require_user(creds=Depends(bearer)):\n"
+                "    return creds\n"
+            ),
+            "routes_old.py": (
+                "from fastapi import Depends, FastAPI\n"
+                "from deps import require_user\n"
+                "app = FastAPI()\n"
+                "@app.get('/api/v1/items', dependencies=[Depends(require_user)])\n"
+                "def old_items():\n"
+                "    return []\n"
+            ),
+            "orders.py": (
+                "from fastapi import Depends, FastAPI\n"
+                "from deps import require_user\n"
+                "app = FastAPI()\n"
+                "@app.get('/api/v1/orders', dependencies=[Depends(require_user)])\n"
+                "def list_orders():\n"
+                "    return []\n"
+            ),
+        },
+    )
+    _git(repo, "mv", "routes_old.py", "routes_new.py")
+    _commit_files(
+        repo,
+        {
+            "routes_new.py": (
+                "from fastapi import Depends, FastAPI\n"
+                "from deps import require_user\n"
+                "app = FastAPI()\n"
+                "@app.get('/api/v1/items', dependencies=[Depends(require_user)])\n"
+                "def new_items():\n"
+                "    return []\n"
+            ),
+            "orders.py": (
+                "from fastapi import Depends, FastAPI\n"
+                "from deps import require_user\n"
+                "app = FastAPI()\n"
+                "@app.get('/api/v2/orders', dependencies=[Depends(require_user)])\n"
+                "def list_orders():\n"
+                "    return []\n"
+            ),
+        },
+        "rename route file, handler, and url prefix",
+    )
+
+    report = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True)
+    login_cats = {"ROUTE_LOST_AUTH", "NEW_OPEN_ROUTE", "ROUTE_AUTH_UNPROVEN"}
+    assert [f for f in report["findings"] if f["category"] in login_cats] == []
+
+
+def test_new_open_route_without_protected_siblings_skips_allowlist_and_infra(
+    tmp_path: Path,
+) -> None:
+    repo = _init_repo(
+        tmp_path,
+        {
+            "app.py": (
+                "from fastapi import FastAPI\n"
+                "app = FastAPI()\n"
+                "@app.get('/api/ping')\n"
+                "def ping():\n"
+                "    return {'ok': True}\n"
+            ),
+        },
+    )
+    _commit_files(
+        repo,
+        {
+            "private.py": (
+                "from fastapi import FastAPI\n"
+                "app = FastAPI()\n"
+                "@app.post('/api/v1/private/users/')\n"
+                "def create_private_user():\n"
+                "    return {'created': True}\n"
+                "@app.post('/login')\n"
+                "def login():\n"
+                "    return {'token': 'ok'}\n"
+                "@app.get('/health')\n"
+                "def health():\n"
+                "    return {'status': 'ok'}\n"
+            ),
+        },
+        "add private open route plus login and health",
+    )
+
+    report = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True)
+    open_routes = [f for f in report["findings"] if f["category"] == "NEW_OPEN_ROUTE"]
+    assert len(open_routes) == 1
+    assert open_routes[0]["severity"] == "medium"
+    assert open_routes[0]["in_diff"] is True
+    assert open_routes[0]["details"]["route"] == "/api/v1/private/users/"
+
+
+def test_duplicate_route_across_two_apps_pairs_by_file_and_ambiguous_never_loses_auth(
+    tmp_path: Path,
+) -> None:
+    from arch_indexer.checks.pr_check import _compare_route_auth
+
+    base_routes = [
+        {
+            "file_path": "app_a/routes.py",
+            "method": "GET",
+            "route_or_trigger": "/items",
+            "symbol_fqname": "app_a.routes.get_items",
+            "name": "get_items",
+            "line": 10,
+            "auth_status": "protected",
+        },
+        {
+            "file_path": "app_b/routes.py",
+            "method": "GET",
+            "route_or_trigger": "/items",
+            "symbol_fqname": "app_b.routes.get_items",
+            "name": "get_items",
+            "line": 10,
+            "auth_status": "protected",
+        },
+    ]
+    head_routes_clear = [
+        {
+            "file_path": "app_a/routes.py",
+            "method": "GET",
+            "route_or_trigger": "/items",
+            "symbol_fqname": "app_a.routes.get_items",
+            "name": "get_items",
+            "line": 10,
+            "auth_status": "protected",
+        },
+        {
+            "file_path": "app_b/routes.py",
+            "method": "GET",
+            "route_or_trigger": "/items",
+            "symbol_fqname": "app_b.routes.get_items",
+            "name": "get_items",
+            "line": 10,
+            "auth_status": "public",
+        },
+    ]
+    findings_clear = _compare_route_auth(
+        base_routes,
+        head_routes_clear,
+        base_allow_anon=set(),
+        head_allow_anon=set(),
+        rename_map={},
+        changed_files={"app_b/routes.py"},
+        changed_lines={"app_b/routes.py": {10}},
+        changed_symbols={"app_b.routes.get_items"},
+    )
+    assert [f["category"] for f in findings_clear] == ["ROUTE_LOST_AUTH"]
+    assert findings_clear[0]["file"] == "app_b/routes.py"
+
+    # Ambiguous case: both file and handler changed so pairing is uncertain.
+    head_routes_ambiguous = [
+        {
+            "file_path": "app_c/views.py",
+            "method": "GET",
+            "route_or_trigger": "/items",
+            "symbol_fqname": "app_c.views.list_a",
+            "name": "list_a",
+            "line": 5,
+            "auth_status": "public",
+        },
+    ]
+    findings_ambig = _compare_route_auth(
+        base_routes,
+        head_routes_ambiguous,
+        base_allow_anon=set(),
+        head_allow_anon=set(),
+        rename_map={},
+        changed_files={"app_c/views.py"},
+        changed_lines={"app_c/views.py": {5}},
+        changed_symbols={"app_c.views.list_a"},
+    )
+    assert [f["category"] for f in findings_ambig] == ["ROUTE_AUTH_UNPROVEN"]
+    assert "lost" not in findings_ambig[0]["message"].lower()
+
+
+def test_partial_confidence_route_pairs_by_file_and_handler_never_address_alone() -> None:
+    from arch_indexer.checks.pr_check import _compare_route_auth
+
+    base_routes = [
+        {
+            "file_path": "app_a/routes.py",
+            "method": "POST",
+            "route_or_trigger": "/api/*",
+            "symbol_fqname": "app_a.routes.handle",
+            "name": "handle",
+            "line": 12,
+            "confidence": "partial",
+            "auth_status": "protected",
+        },
+    ]
+    head_routes = [
+        {
+            "file_path": "app_b/routes.py",
+            "method": "POST",
+            "route_or_trigger": "/api/*",
+            "symbol_fqname": "app_b.routes.other",
+            "name": "other",
+            "line": 8,
+            "confidence": "partial",
+            "auth_status": "public",
+        },
+    ]
+    findings = _compare_route_auth(
+        base_routes,
+        head_routes,
+        base_allow_anon=set(),
+        head_allow_anon=set(),
+        rename_map={},
+        changed_files={"app_b/routes.py"},
+        changed_lines={"app_b/routes.py": {8}},
+        changed_symbols={"app_b.routes.other"},
+    )
+    assert [f["category"] for f in findings] == ["NEW_OPEN_ROUTE"]
+
+
+def test_base_index_without_login_facts_skips_login_comparison(tmp_path: Path) -> None:
+    import sqlite3
+
+    from arch_indexer.checks.pr_check import _has_login_facts
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE entrypoints (id INTEGER PRIMARY KEY, kind TEXT, name TEXT, "
+        "method TEXT, route_or_trigger TEXT, file_path TEXT, line INTEGER)"
+    )
+    assert _has_login_facts(conn, []) is False
+
+
+def test_new_data_store_and_external_call_repo_level(tmp_path: Path) -> None:
+    repo = _init_repo(
+        tmp_path,
+        {
+            "db.py": (
+                "import sqlite3\n"
+                "def get_conn():\n"
+                "    return sqlite3.connect('app.db')\n"
+                "def query_users():\n"
+                "    return get_conn().execute('SELECT 1').fetchall()\n"
+            ),
+        },
+    )
+    _commit_files(
+        repo,
+        {
+            "db.py": (
+                "import sqlite3\n"
+                "import redis\n"
+                "import stripe\n"
+                "def get_conn():\n"
+                "    return sqlite3.connect('app.db')\n"
+                "def query_users():\n"
+                "    return get_conn().execute('SELECT 1').fetchall()\n"
+                "def query_items():\n"
+                "    return get_conn().execute('SELECT 2').fetchall()\n"
+                "def cache_get(k):\n"
+                "    return redis.Redis().get(k)\n"
+                "def charge():\n"
+                "    return stripe.Charge.create(amount=100)\n"
+            ),
+        },
+        "add second sqlite query plus new redis and stripe",
+    )
+
+    report = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True, fail_on="high")
+    new_ds = [f for f in report["findings"] if f["category"] == "NEW_DATA_STORE"]
+    new_ext = [f for f in report["findings"] if f["category"] == "NEW_EXTERNAL_CALL"]
+    assert any(f["details"]["boundary_id"] == "ds:redis" for f in new_ds)
+    assert not any(f["details"]["boundary_id"] == "ds:sqlite" for f in new_ds)
+    assert any(f["details"]["boundary_id"] == "ext:stripe" for f in new_ext)
+    assert all(f["severity"] == "low" and f["in_diff"] is True for f in new_ds + new_ext)
+    assert report["summary"]["passed"] is True

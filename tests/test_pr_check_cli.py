@@ -250,8 +250,8 @@ def test_cli_fail_on_thresholds_and_untouched_exclusion(
                 "app.py": (
                     "from fastapi import FastAPI\n"
                     "app = FastAPI()\n"
-                    "@app.get('/api/orphan')\n"
-                    "def orphan():\n    pass\n"
+                    "@app.get('/health')\n"
+                    "def health():\n    pass\n"
                 )
             },
             "add orphan get route",

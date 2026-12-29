@@ -473,3 +473,83 @@ def test_dataflow_sarif_shared_rule_id_and_sink_line_pairing() -> None:
     ep2_loc = by_entry["ep:2"]["locations"][0]["physicalLocation"]
     assert ep2_loc["artifactLocation"]["uri"] == "src/routes.py"
     assert ep2_loc["region"]["startLine"] == 30
+
+
+def test_pr_check_sarif_includes_login_and_boundary_categories() -> None:
+    from arch_indexer.sarif_export import pr_check_to_sarif
+
+    report = {
+        "schema_version": "1.0",
+        "findings": [
+            {
+                "finding_id": "111111111111",
+                "category": "ROUTE_LOST_AUTH",
+                "severity": "high",
+                "in_diff": True,
+                "file": "app/routes.py",
+                "line": 12,
+                "symbol": "app.routes.secret",
+                "message": "GET /secret lost login check",
+                "details": {},
+                "suppressed": False,
+            },
+            {
+                "finding_id": "222222222222",
+                "category": "NEW_OPEN_ROUTE",
+                "severity": "medium",
+                "in_diff": True,
+                "file": "app/routes.py",
+                "line": 20,
+                "symbol": "app.routes.open_ep",
+                "message": "New open route POST /open",
+                "details": {},
+                "suppressed": False,
+            },
+            {
+                "finding_id": "333333333333",
+                "category": "ROUTE_AUTH_UNPROVEN",
+                "severity": "low",
+                "in_diff": True,
+                "file": "app/routes.py",
+                "line": 30,
+                "symbol": "app.routes.dyn",
+                "message": "GET /dyn could not prove login on head (unresolved_guard)",
+                "details": {},
+                "suppressed": False,
+            },
+            {
+                "finding_id": "444444444444",
+                "category": "NEW_DATA_STORE",
+                "severity": "low",
+                "in_diff": True,
+                "file": "app/cache.py",
+                "line": 0,
+                "symbol": "",
+                "message": "New data store introduced: Redis (ds:redis)",
+                "details": {},
+                "suppressed": False,
+            },
+            {
+                "finding_id": "555555555555",
+                "category": "NEW_EXTERNAL_CALL",
+                "severity": "low",
+                "in_diff": True,
+                "file": "app/pay.py",
+                "line": 0,
+                "symbol": "",
+                "message": "New external service call introduced: Stripe (ext:stripe)",
+                "details": {},
+                "suppressed": False,
+            },
+        ],
+    }
+    doc = pr_check_to_sarif(report)
+    results = _assert_valid_sarif_envelope(doc)
+    levels = {r["ruleId"]: r["level"] for r in results}
+    assert levels == {
+        "ROUTE_LOST_AUTH": "error",
+        "NEW_OPEN_ROUTE": "warning",
+        "ROUTE_AUTH_UNPROVEN": "note",
+        "NEW_DATA_STORE": "note",
+        "NEW_EXTERNAL_CALL": "note",
+    }
