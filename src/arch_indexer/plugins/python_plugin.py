@@ -50,7 +50,7 @@ from arch_indexer.core.config import (
     get_node_heap_mb,
 )
 from arch_indexer.core.django_orm import OrmBinding, resolve_django_orm_rhs
-from arch_indexer.core.django_views import class_logins
+from arch_indexer.core.django_views import class_logins_with_evidence
 from arch_indexer.core.drf_permissions import DrfReader
 from arch_indexer.core.drf_views import PATCHES, Cls, Given
 from arch_indexer.core.fastapi_login import FastApiLogins
@@ -1225,7 +1225,18 @@ def _add_django_pattern_calls(
 def _decorator_wrapper_names(
     definition: Node, source_bytes: bytes, *, class_level: bool = False
 ) -> list[str]:
-    """Texts of a definition's decorators, unwrapping ``method_decorator(x, ...)``.
+    return [
+        n
+        for n, _ in _decorator_wrapper_names_with_lines(
+            definition, source_bytes, class_level=class_level
+        )
+    ]
+
+
+def _decorator_wrapper_names_with_lines(
+    definition: Node, source_bytes: bytes, *, class_level: bool = False
+) -> list[tuple[str, int]]:
+    """``(text, 1-based line)`` of decorators, unwrapping ``method_decorator(x, ...)``.
 
     With ``class_level`` only ``method_decorator(x, name="dispatch")`` counts, since a
     class decorator naming any other method does not guard the whole view.
@@ -1233,7 +1244,7 @@ def _decorator_wrapper_names(
     parent = definition.parent
     if parent is None or parent.type != "decorated_definition":
         return []
-    names: list[str] = []
+    names: list[tuple[str, int]] = []
     for dec in parent.children:
         if dec.type != "decorator":
             continue
@@ -1260,7 +1271,7 @@ def _decorator_wrapper_names(
                     items = [arg0]
         for item in items:
             if item is not None and item.type in ("identifier", "attribute", "call"):
-                names.append(_get_node_text(item, source_bytes))
+                names.append((_get_node_text(item, source_bytes), dec.start_point[0] + 1))
     return names
 
 
@@ -1694,6 +1705,8 @@ class _FunctionFacts:
     reads_auth_signals: bool = False
     # decorator source texts without ``@``, outermost first
     decorator_texts: list[str] = field(default_factory=list)
+    # decorator source text without ``@`` -> 1-based line number
+    decorator_lines: dict[str, int] = field(default_factory=dict)
     # views a Django view hands the request to, when it does nothing else
     dispatches_to: list[str] = field(default_factory=list)
 
@@ -1738,6 +1751,8 @@ class _ModuleFacts:
     classes: dict[str, list[str]] = field(default_factory=dict)
     # module-level class name -> wrapper names from class and ``dispatch`` decorators
     class_decorators: dict[str, list[str]] = field(default_factory=dict)
+    # module-level class name -> {wrapper_text: 1-based line}
+    class_decorator_lines: dict[str, dict[str, int]] = field(default_factory=dict)
     # ``router = APIRouter(prefix=...)`` -> literal prefix (``url_prefix`` for Flask)
     router_prefixes: dict[str, str] = field(default_factory=dict)
     # ``router = APIRouter(prefix=<expr>)`` AST nodes for non-literal prefixes
@@ -2271,7 +2286,9 @@ def _gather_module_facts(
                         for dec in parent.children:
                             if dec.type == "decorator":
                                 text = _get_node_text(dec, source_bytes)
-                                ffacts.decorator_texts.append(text.lstrip("@ ").strip())
+                                clean_dec = text.lstrip("@ ").strip()
+                                ffacts.decorator_texts.append(clean_dec)
+                                ffacts.decorator_lines.setdefault(clean_dec, dec.start_point[0] + 1)
                                 split = _split_decorator(dec, source_bytes)
                                 if split is not None:
                                     ffacts.decorators.append((split[0], split[1]))
@@ -2362,7 +2379,11 @@ def _gather_module_facts(
                                 bases.append(_get_node_text(val, source_bytes))
                 facts.classes[cls_name] = bases
                 body = node.child_by_field_name("body")
-                cls_decs = _decorator_wrapper_names(node, source_bytes, class_level=True)
+                cls_dec_pairs = _decorator_wrapper_names_with_lines(
+                    node, source_bytes, class_level=True
+                )
+                cls_decs = [d for d, _ in cls_dec_pairs]
+                cls_dec_lines = {d: ln for d, ln in cls_dec_pairs}
                 methods_set = facts.class_methods.setdefault(cls_name, set())
                 for member in body.named_children if body is not None else ():
                     if member.type == "function_definition":
@@ -2447,13 +2468,15 @@ def _gather_module_facts(
                                         )
                             if mname_txt == "dispatch":
                                 bound_cls = _names_bound_in(node, source_bytes)
-                                cls_decs.extend(
-                                    d
-                                    for d in _decorator_wrapper_names(member_def, source_bytes)
-                                    if _head(d) not in bound_cls
-                                )
+                                for d, ln in _decorator_wrapper_names_with_lines(
+                                    member_def, source_bytes
+                                ):
+                                    if _head(d) not in bound_cls:
+                                        cls_decs.append(d)
+                                        cls_dec_lines.setdefault(d, ln)
                 if cls_decs:
                     facts.class_decorators[cls_name] = cls_decs
+                    facts.class_decorator_lines[cls_name] = cls_dec_lines
                 if body is not None:
                     stack.append((body, False, cls_name, None))
                 continue
@@ -2492,6 +2515,29 @@ _Target = tuple[str, str, str]
 _MountRecord = tuple[_Target | None, str, str | None, list[tuple[str, str, str]]]
 
 
+def _map_evidence(ev: str, paths: dict[str, str]) -> str:
+    """Map a ``module:line`` evidence string to ``file_path:line``; never leak a module name."""
+    if not ev:
+        return ""
+    mod, sep, line = ev.rpartition(":")
+    if not sep or not line.isdigit():
+        return ""
+    if mod in paths:
+        return f"{paths[mod]}:{line}"
+    if mod in paths.values():
+        return ev
+    return ""
+
+
+def _merge_auth_pairs(pairs: list[tuple[str, str]]) -> tuple[list[str], list[str]]:
+    """Deduplicate ``(symbol, evidence)`` pairs by symbol, preserving order."""
+    seen: dict[str, str] = {}
+    for sym, ev in pairs:
+        if sym not in seen or (not seen[sym] and ev):
+            seen[sym] = ev
+    return list(seen.keys()), list(seen.values())
+
+
 class _Resolver:
     """Resolve Python names across files through imports, without pattern matching."""
 
@@ -2516,7 +2562,7 @@ class _Resolver:
         self._neutral: dict[tuple[str, str, bool], bool] = {}
         self._local_names: dict[tuple[str, int], set[str]] = {}
         self._drf: DrfReader | None = None
-        self._drf_cache: dict[tuple[str | None, ...], tuple[list[str], str | None]] = {}
+        self._drf_cache: dict[tuple[str | None, ...], tuple[list[str], list[str], str | None]] = {}
 
     def replaced(self, module: str, name: str, depth: int = 0) -> bool:
         """Whether any module ``name`` is imported through may have replaced it."""
@@ -2620,6 +2666,16 @@ class _Resolver:
 
         ``decorators`` is in source order. One that may undo a guard hides every one below it.
         """
+        return [s for s, _ in self.login_guards_with_evidence(module, decorators, flask)]
+
+    def login_guards_with_evidence(
+        self,
+        module: str,
+        decorators: list[str],
+        flask: bool = False,
+        dec_lines: dict[str, str] | None = None,
+    ) -> list[tuple[str, str]]:
+        """Like :meth:`login_guards`, returning ``(symbol, file:line)`` pairs."""
         for i, text in enumerate(decorators[:-1]):
             if not self.neutral(module, text, flask) and not self.login_guards(
                 module, [text], flask
@@ -2628,7 +2684,7 @@ class _Resolver:
                 break
         self._guard_reader.vet = self.hooks.harmless if flask and decorators else None
         try:
-            guards, known = [], []
+            guards, guard_raw, known = [], {}, []
             for text in decorators:
                 head = re.split(r"[(#]", text, maxsplit=1)[0]
                 name = re.sub(r"\s+", "", head)
@@ -2637,10 +2693,23 @@ class _Resolver:
                 guard = GuardRef(name, module, text if called else None)
                 if lib is None:
                     guards.append(guard)
+                    guard_raw.setdefault(name, text)
                 elif lib in LIBRARY_LOGINS or self._asks(lib, guard):
-                    known.append(lib.rpartition(".")[2])
-            read = resolve_guards(guards, self.guard_target, reader=self._guard_reader).auth_symbols
-            return list(dict.fromkeys([*read, *known]))
+                    at = (dec_lines or {}).get(text, "") or (dec_lines or {}).get(name, "")
+                    known.append((lib.rpartition(".")[2], at))
+            res = resolve_guards(guards, self.guard_target, reader=self._guard_reader)
+            pairs: list[tuple[str, str]] = []
+            for idx, sym in enumerate(res.auth_symbols):
+                raw_ev = res.auth_evidence[idx] if idx < len(res.auth_evidence) else ""
+                ev = _map_evidence(raw_ev, self.paths)
+                if not ev and dec_lines:
+                    t = self.guard_target(sym, module)
+                    if t is not None and t.kind == "library":
+                        raw_t = guard_raw.get(sym, sym)
+                        ev = dec_lines.get(raw_t, "") or dec_lines.get(sym, "")
+                pairs.append((sym, ev))
+            syms, evs = _merge_auth_pairs([*pairs, *known])
+            return list(zip(syms, evs, strict=True))
         finally:
             self._guard_reader.vet = None
 
@@ -2656,11 +2725,20 @@ class _Resolver:
 
     def class_guards(self, cls: Cls, only: str = "") -> list[str]:
         """Login decorators on a Django view class or its ``dispatch``, or the one called so."""
+        return [s for s, _ in self.class_guards_with_evidence(cls, only)]
+
+    def class_guards_with_evidence(self, cls: Cls, only: str = "") -> list[tuple[str, str]]:
+        """Like :meth:`class_guards`, returning ``(symbol, file:line)`` pairs."""
         facts = self.facts(cls[0])
         texts = facts.class_decorators.get(cls[1], []) if facts else []
+        fp = self.paths.get(cls[0], "")
+        raw_lines = facts.class_decorator_lines.get(cls[1], {}) if facts else {}
+        dec_lines = {t: f"{fp}:{ln}" for t, ln in raw_lines.items()} if fp else {}
         name = re.compile(rf"([\w.]+\.)?({'|'.join(_DJANGO_AUTH_WRAPPERS)})\b")
-        return self.login_guards(
-            cls[0], [t for t in texts if name.match(t) and only in {"", re.sub(r"\s+", "", t)}]
+        return self.login_guards_with_evidence(
+            cls[0],
+            [t for t in texts if name.match(t) and only in {"", re.sub(r"\s+", "", t)}],
+            dec_lines=dec_lines,
         )
 
     def bound_locally(self, module: str, node: Node, name: str) -> bool:
@@ -2678,10 +2756,16 @@ class _Resolver:
 
     def django_view_guards(self, module: str, name: str) -> list[str]:
         """Login decorators on a Django view function."""
+        return [s for s, _ in self.django_view_guards_with_evidence(module, name)]
+
+    def django_view_guards_with_evidence(self, module: str, name: str) -> list[tuple[str, str]]:
+        """Like :meth:`django_view_guards`, returning ``(symbol, file:line)`` pairs."""
         facts = self.facts(module)
         if facts is None or name in facts.rebound or (fn := facts.functions.get(name)) is None:
             return []
-        return self.login_guards(module, fn.decorator_texts)
+        fp = self.paths.get(module, "")
+        dec_lines = {t: f"{fp}:{ln}" for t, ln in fn.decorator_lines.items()} if fp else {}
+        return self.login_guards_with_evidence(module, fn.decorator_texts, dec_lines=dec_lines)
 
     def drf_reader(self) -> DrfReader:
         """The reader for Django REST views, with the project's settings files loaded."""
@@ -2721,13 +2805,24 @@ class _Resolver:
         self, view: Cls, method: str, action: str | None = None, given: Given = ("", [])
     ) -> tuple[list[str], str | None]:
         """Permissions of a Django REST view that always refuse an anonymous caller."""
+        syms, _, reason = self.drf_login_with_evidence(view, method, action, given)
+        return syms, reason
+
+    def drf_login_with_evidence(
+        self, view: Cls, method: str, action: str | None = None, given: Given = ("", [])
+    ) -> tuple[list[str], list[str], str | None]:
+        """Like :meth:`drf_login`, also returning mapped ``file:line`` evidence."""
         key = (*view, method, action, given[0], *(f"{k}={v.text!r}" for k, v in given[1]))
         if key not in self._drf_cache:
             facts = self.facts(view[0])
             if facts is None or facts.replaced(view[1]):
-                return [], None
+                return [], [], None
             target = ResolvedTarget("function", None, view[0], facts.source_bytes, view[1])
-            self._drf_cache[key] = self.drf_reader().login(target, method, action, given)
+            syms, raw_evs, reason = self.drf_reader().login_with_evidence(
+                target, method, action, given
+            )
+            evs = [_map_evidence(ev, self.paths) for ev in raw_evs]
+            self._drf_cache[key] = (syms, evs, reason)
         return self._drf_cache[key]
 
     def raw_return_type(self, fqname: str) -> tuple[bool, str] | None:
@@ -3601,7 +3696,14 @@ class _Resolver:
 
     def is_auth_dependency(self, module: str, marker: str, text: str) -> bool:
         """Whether ``Depends(x)`` or ``Security(x)`` surely refuses a caller with no login."""
-        return self.fastapi.marker(module, marker) and self.fastapi.refuses(module, text)
+        return self.auth_dependency_evidence(module, marker, text)[0]
+
+    def auth_dependency_evidence(self, module: str, marker: str, text: str) -> tuple[bool, str]:
+        """Like :meth:`is_auth_dependency`, also returning mapped ``file:line`` evidence."""
+        if not self.fastapi.marker(module, marker):
+            return False, ""
+        ok, raw_ev = self.fastapi.refuses_with_evidence(module, text)
+        return ok, (_map_evidence(raw_ev, self.paths) if ok else "")
 
     def classify_fastapi_dependency(
         self,
@@ -3935,12 +4037,14 @@ def _resolve_django_view(
     module_name: str,
     source_bytes: bytes,
     resolver: _Resolver,
-) -> tuple[str, str, list[str], list[str]] | None:
-    """Resolve a Django view function or CBV to ``(name, fqname, auth_symbols, methods)``."""
+) -> tuple[str, str, list[str], list[str], list[str]] | None:
+    """Resolve a Django view or CBV to ``(name, fqname, auth_symbols, auth_evidence, methods)``."""
     curr = view_node
-    auth_symbols: list[str] = []
+    auth_pairs: list[tuple[str, str]] = []
     wrapper_methods: list[str] = []
     wrappers: list[str] = []
+    wrapper_lines: dict[str, str] = {}
+    url_path = resolver.paths.get(module_name, "")
     for _ in range(6):
         if curr.type != "call":
             break
@@ -3957,11 +4061,15 @@ def _resolve_django_view(
             break
         text = _get_node_text(fn_node, source_bytes)
         wrappers.append(text)
+        if url_path:
+            wrapper_lines.setdefault(text, f"{url_path}:{fn_node.start_point[0] + 1}")
         if not wrapper_methods:
             wrapper_methods = _extract_django_decorator_methods(fn_node, source_bytes)
         curr = call_args[0]
 
-    auth_symbols += resolver.login_guards(module_name, wrappers)
+    auth_pairs += resolver.login_guards_with_evidence(
+        module_name, wrappers, dec_lines=wrapper_lines
+    )
     # A URLconf wrapper that may undo a guard hides those of the view too.
     kept = all(resolver.neutral(module_name, w) for w in wrappers)
 
@@ -3986,10 +4094,12 @@ def _resolve_django_view(
     if target is not None and target[0] == "external":
         short = target[1].rsplit(".", 1)[-1]
         if as_view_target is not None and short in _DJANGO_CBV_DEFAULT_VERBS:
+            auth_symbols, auth_evidence = _merge_auth_pairs(auth_pairs)
             return (
                 short,
                 target[1],
                 auth_symbols,
+                auth_evidence,
                 wrapper_methods or list(_DJANGO_CBV_DEFAULT_VERBS[short]),
             )
     if target is None or target[0] != "internal":
@@ -4001,21 +4111,28 @@ def _resolve_django_view(
     )
     trusted = trusted and not (target_facts is not None and target_facts.replaced(target_name))
     if target_facts is not None and trusted:
-        guards = resolver.django_view_guards(target_mod, target_name)
+        guards = resolver.django_view_guards_with_evidence(target_mod, target_name)
         fn_facts = target_facts.functions.get(target_name)
         if not guards and fn_facts is not None:
             views = [
                 None if resolver.replaced(target_mod, v) else resolver.resolve(target_mod, v)
                 for v in fn_facts.dispatches_to
             ]
-            found = [resolver.django_view_guards(v[1], v[2]) if v else [] for v in views]
-            guards = [s for syms in found for s in syms] if all(found) else []
-        auth_symbols = list(dict.fromkeys([*auth_symbols, *guards]))
+            found = [
+                resolver.django_view_guards_with_evidence(v[1], v[2]) if v else [] for v in views
+            ]
+            guards = [p for pairs in found for p in pairs] if all(found) else []
+        auth_pairs.extend(guards)
     if is_cbv and trusted:
         given = {k for k, _ in _as_view_call(view_node, source_bytes)}
         view = target_mod, target_name
-        logins = class_logins(resolver.drf_reader(), view, resolver.class_guards, given)
-        auth_symbols = list(dict.fromkeys([*auth_symbols, *logins]))
+        logins = class_logins_with_evidence(
+            resolver.drf_reader(), view, resolver.class_guards_with_evidence, given
+        )
+        auth_pairs.extend(
+            (sym, _map_evidence(ev, resolver.paths) if ev else "") for sym, ev in logins
+        )
+    auth_symbols, auth_evidence = _merge_auth_pairs(auth_pairs)
     if as_view_actions:
         methods = as_view_actions
     elif wrapper_methods:
@@ -4030,7 +4147,13 @@ def _resolve_django_view(
         methods = list(target_fn.http_methods)
     else:
         methods = ["ANY"]
-    return target_name.rsplit(".", 1)[-1], f"{target_mod}.{target_name}", auth_symbols, methods
+    return (
+        target_name.rsplit(".", 1)[-1],
+        f"{target_mod}.{target_name}",
+        auth_symbols,
+        auth_evidence,
+        methods,
+    )
 
 
 def _drf_status(symbols: list[str], reason: str | None) -> dict[str, str | None]:
@@ -5002,7 +5125,7 @@ class PythonPlugin(LanguagePlugin):
         # (including ``Annotated`` aliases), and router-level dependencies (from
         # ``APIRouter(dependencies=[...])`` and ``include_router(..., dependencies=[...])``).
         # Each direct dependency is persisted as a ``call`` reference; auth is resolved.
-        base_auth_symbols: list[str] = []
+        base_auth_pairs: list[tuple[str, str]] = []
         # A decorator above ``@app.route`` wraps a function the route never calls.
         if call_node is not None:
             route_text = _get_node_text(call_node, source_bytes).strip()
@@ -5047,7 +5170,7 @@ class PythonPlugin(LanguagePlugin):
                     }
                 )
             if (
-                text not in base_auth_symbols
+                not any(s == text for s, _ in base_auth_pairs)
                 and (sees_params or anchor in on_route)
                 and not (
                     where == module_name
@@ -5056,11 +5179,20 @@ class PythonPlugin(LanguagePlugin):
                         or resolver.bound_locally(module_name, func_node, _head(text))
                     )
                 )
-                and resolver.is_auth_dependency(where, marker, text)
             ):
-                base_auth_symbols.append(text)
+                ok_dep, dep_ev = resolver.auth_dependency_evidence(where, marker, text)
+                if ok_dep:
+                    if not dep_ev and where == module_name:
+                        dep_ev = f"{rel_path}:{anchor.start_point[0] + 1}"
+                    base_auth_pairs.append((text, dep_ev))
 
         guards = [d.lstrip("@ ") for d in decorators]
+        dec_lines: dict[str, str] = {}
+        if func_node.parent is not None and func_node.parent.type == "decorated_definition":
+            for dec_child in func_node.parent.children:
+                if dec_child.type == "decorator":
+                    d_txt = _get_node_text(dec_child, source_bytes).lstrip("@ ").strip()
+                    dec_lines.setdefault(d_txt, f"{rel_path}:{dec_child.start_point[0] + 1}")
         flask = recv_kind in ("flask", "flask_restx_api", "flask_restx_ns")
         sure = list(
             takewhile(
@@ -5071,36 +5203,44 @@ class PythonPlugin(LanguagePlugin):
             only = re.compile(r"([\w.]+\.)?login_required")
             guards = [g for g in guards if only.match(g)]
             login_guards = (
-                [g for g in resolver.login_guards(module_name, sure, flask) if only.match(g)]
+                [
+                    (g, ev)
+                    for g, ev in resolver.login_guards_with_evidence(
+                        module_name, sure, flask, dec_lines=dec_lines
+                    )
+                    if only.match(g)
+                ]
                 if any(only.match(g) for g in sure)
                 else []
             )
         else:
-            login_guards = resolver.login_guards(module_name, sure, flask)
+            login_guards = resolver.login_guards_with_evidence(
+                module_name, sure, flask, dec_lines=dec_lines
+            )
         # A request hook that may sign every caller in makes each of these guards let them pass.
         signed_in = bool(flask and login_guards) and resolver.hooks.signs_in(
             module_name, receiver, func_node
         )
-        for guard in login_guards:
-            if guard not in base_auth_symbols and not signed_in:
-                base_auth_symbols.append(guard)
+        if not signed_in:
+            for guard, ev in login_guards:
+                if all(s != guard for s, _ in base_auth_pairs):
+                    base_auth_pairs.append((guard, ev))
 
         entries: list[dict[str, Any]] = []
         seen_routes: set[tuple[str, tuple[str, ...]]] = set()
         for route_path, router_deps in route_variants:
-            auth_symbols = list(base_auth_symbols)
+            auth_pairs = list(base_auth_pairs)
             deps_cancelled = recv_kind == "fastapi" and resolver.mount_chain_deps_mutated(
                 module_name, receiver, func_scope=func_scope
             )
             effective_router_deps = [] if deps_cancelled else router_deps
             for marker, text, where in effective_router_deps:
-                if (
-                    text
-                    and text not in auth_symbols
-                    and resolver.is_auth_dependency(where, marker, text)
-                ):
-                    auth_symbols.append(text)
+                if text and all(s != text for s, _ in auth_pairs):
+                    ok_dep, dep_ev = resolver.auth_dependency_evidence(where, marker, text)
+                    if ok_dep:
+                        auth_pairs.append((text, dep_ev))
 
+            auth_symbols, auth_evidence = _merge_auth_pairs(auth_pairs)
             route_key = (route_path, tuple(auth_symbols))
             if route_key in seen_routes:
                 continue
@@ -5118,6 +5258,7 @@ class PythonPlugin(LanguagePlugin):
                 auth_status = AUTH_STATUS_PROTECTED
             elif meant:
                 auth_symbols = list(dict.fromkeys(meant))
+                auth_evidence = []
                 auth_status = AUTH_STATUS_NOT_DETERMINED
                 auth_status_reason = AUTH_REASON_UNRESOLVED_GUARD
             elif signed_in:
@@ -5174,6 +5315,9 @@ class PythonPlugin(LanguagePlugin):
                     "line": func_node.start_point[0] + 1,
                     "symbol_fqname": func_fqname,
                     "auth_symbols_json": json.dumps(auth_symbols),
+                    "auth_evidence": (
+                        json.dumps(auth_evidence) if auth_status == AUTH_STATUS_PROTECTED else None
+                    ),
                     "auth_status": auth_status,
                     "auth_status_reason": auth_status_reason,
                 }
@@ -7011,7 +7155,13 @@ class PythonPlugin(LanguagePlugin):
                         )
                         if resolved_view is None:
                             continue
-                        handler_name, handler_fqname, auth_symbols, methods = resolved_view
+                        (
+                            handler_name,
+                            handler_fqname,
+                            auth_symbols,
+                            auth_evidence,
+                            methods,
+                        ) = resolved_view
                         view_key = tuple(handler_fqname.rsplit(".", 1))
                         given = _get_node_text(view_node, source_bytes)
                         names = re.findall(r"[^\W\d][\w.]*", given.replace(".as_view", ""))
@@ -7024,9 +7174,11 @@ class PythonPlugin(LanguagePlugin):
                                 if (m, full_route) in seen_paths:
                                     continue
                                 seen_paths.add((m, full_route))
-                                symbols, reason = auth_symbols, None
+                                symbols, evidences, reason = auth_symbols, auth_evidence, None
                                 if not (symbols or swapped):
-                                    symbols, reason = resolver.drf_login(view_key, m, given=args)
+                                    symbols, evidences, reason = resolver.drf_login_with_evidence(
+                                        view_key, m, given=args
+                                    )
                                 add_entrypoint(
                                     {
                                         "kind": "http",
@@ -7037,6 +7189,9 @@ class PythonPlugin(LanguagePlugin):
                                         "line": call_node.start_point[0] + 1,
                                         "symbol_fqname": handler_fqname,
                                         "auth_symbols_json": json.dumps(symbols),
+                                        "auth_evidence": (
+                                            json.dumps(evidences) if symbols else None
+                                        ),
                                         **_drf_status(symbols, reason),
                                     }
                                 )
@@ -7117,9 +7272,11 @@ class PythonPlugin(LanguagePlugin):
                     )
                     for prefixes, _ in r_prefixes:
                         for sub_p, v, nm, fq, act in specs:
-                            symbols, reason = [], None
+                            symbols, evidences, reason = [], [], None
                             if not resolver.replaced(module_name, vs_txt):
-                                symbols, reason = resolver.drf_login((vs_mod, vs_name), v, act)
+                                symbols, evidences, reason = resolver.drf_login_with_evidence(
+                                    (vs_mod, vs_name), v, act
+                                )
                             add_entrypoint(
                                 {
                                     "kind": "http",
@@ -7130,6 +7287,7 @@ class PythonPlugin(LanguagePlugin):
                                     "line": reg_line,
                                     "symbol_fqname": fq,
                                     "auth_symbols_json": json.dumps(symbols),
+                                    "auth_evidence": json.dumps(evidences) if symbols else None,
                                     **_drf_status(symbols, reason),
                                 }
                             )

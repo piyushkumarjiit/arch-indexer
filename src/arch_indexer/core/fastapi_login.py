@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from functools import cached_property
 from typing import Any
 
@@ -86,6 +87,7 @@ class FastApiLogins:
     def __init__(self, project: Any, sources: dict[str, bytes]) -> None:
         self.project, self.sources = project, sources
         self.proven: dict[tuple[str, str], bool] = {}
+        self.proven_at: dict[tuple[str, str], str] = {}
 
     @cached_property
     def flag_set(self) -> bool:
@@ -331,19 +333,26 @@ class FastApiLogins:
 
     def scheme(self, module: str, text: str) -> str | None:
         """``refuses`` or ``optional`` for a scheme object, None for anything else."""
+        return self.scheme_with_at(module, text)[0]
+
+    def scheme_with_at(self, module: str, text: str) -> tuple[str | None, str]:
+        """Like :meth:`scheme`, also returning ``module:line`` where the scheme is created."""
+        at = ""
         if re.fullmatch(r"[\w.]+", text):
             target = self.project.resolve(module, text)
             if not target or target[0] != "internal" or self.project.replaced(module, text):
-                return None
+                return None, ""
             facts = self.project.facts(target[1])
             node = facts.string_const_nodes.get(target[2]) if facts else None
             module = target[1]
+            if node is not None:
+                at = f"{module}:{node.start_point[0] + 1}"
         else:
             stmts = _kids(_parse(text.encode()))
             node = _kids(stmts[0])[0] if len(stmts) == 1 and _kids(stmts[0]) else None
         if node is None or node.type != "call":
-            return None
-        return self.built(module, _name(_f(node, "function")), _f(node, "arguments"))
+            return None, ""
+        return self.built(module, _name(_f(node, "function")), _f(node, "arguments")), at
 
     def built(self, module: str, cls: str, args: Node | None, depth: int = 0) -> str | None:
         """What an object of class ``cls`` made with ``args`` does with a stranger."""
@@ -456,25 +465,37 @@ class FastApiLogins:
         self, module: str, text: str, path: frozenset[tuple[str, str]] = frozenset()
     ) -> bool:
         """Whether ``Depends(text)`` never lets a caller without a login through."""
+        return self.refuses_with_evidence(module, text, path)[0]
+
+    def refuses_with_evidence(
+        self, module: str, text: str, path: frozenset[tuple[str, str]] = frozenset()
+    ) -> tuple[bool, str]:
+        """Like :meth:`refuses`, also returning ``module:line`` of the refusal or scheme."""
         if self.bad_exception_handler or self._is_overridden(module, text):
-            return False
-        if (kind := self.scheme(module, text)) is not None:
+            return False, ""
+        kind, scheme_at = self.scheme_with_at(module, text)
+        if kind is not None:
             # An object without ``__call__`` stops FastAPI from starting: nobody gets in.
-            return kind in {"refuses", "no call"}
+            return (True, scheme_at) if kind in {"refuses", "no call"} else (False, "")
         found = self.function(module, text)
         if found is None or found in path:
-            return False
+            return False, ""
         if found not in self.proven:
             fn = self.project.facts(found[0]).functions[found[1]]
-            out = any(
-                self.marker(where, marker) and self.refuses(where, dep, path | {found})
-                for marker, dep, where in self.project.function_dependencies(found[0], fn)
-            )
-            out = out or DependencyReader(self).refuses(*found)
+            out, ev = False, ""
+            for marker, dep, where in self.project.function_dependencies(found[0], fn):
+                if self.marker(where, marker):
+                    dep_ok, dep_ev = self.refuses_with_evidence(where, dep, path | {found})
+                    if dep_ok:
+                        out, ev = True, dep_ev
+                        break
+            if not out:
+                out, ev = DependencyReader(self).refuses_with_evidence(*found)
             if path and not out:
-                return False
+                return False, ""
             self.proven[found] = out
-        return self.proven[found]
+            self.proven_at[found] = ev if out else ""
+        return self.proven[found], self.proven_at.get(found, "")
 
     def function(self, module: str, text: str) -> tuple[str, str] | None:
         """The one undecorated project function that ``text`` names."""
@@ -595,12 +616,16 @@ class DependencyReader(PythonReader):
         self.logins = logins
 
     def refuses(self, module: str, name: str) -> bool:
+        return self.refuses_with_evidence(module, name)[0]
+
+    def refuses_with_evidence(self, module: str, name: str) -> tuple[bool, str]:
         target = self.logins.project.guard_target(name, module)
         if target is None or target.kind != "function":
-            return False
+            return False, ""
         ctx = _ResolveContext(self.logins.project.guard_target, EXPRESS_SEMANTICS)
         outs, _ = self.analyze_function(target, GuardRef(name, module), ctx, 0)
-        return "refused_auth" in outs and set(outs) <= {"refused_auth", "stopped_non_auth"}
+        ok = "refused_auth" in outs and set(outs) <= {"refused_auth", "stopped_non_auth"}
+        return ok, (ctx.refusals[0] if ok and ctx.refusals else "")
 
     def one_path(self, target: ResolvedTarget, guard: GuardRef) -> str:
         try:
@@ -611,7 +636,10 @@ class DependencyReader(PythonReader):
         except _Exit as left:
             how, val = left.args
             try:
-                return self.refuse(bool(val.data)) if how == "throw" else "unresolved"
+                out = self.refuse(bool(val.data)) if how == "throw" else "unresolved"
+                if out == "refused_auth":
+                    self.refusal_at = val.at
+                return out
             except _Exit:
                 return "unresolved"
 
@@ -703,10 +731,17 @@ class DependencyReader(PythonReader):
             return self.stmt(body)
         if n is not None and n.type == "raise_statement" and _kids(n):
             what = _kids(n)[0]
+            line_at = f"{self.fp}:{n.start_point[0] + 1}" if self.fp else self.here
             if what.type == "identifier" and self.env.get(_txt(what), UNKNOWN).kind == "err":
-                raise _Exit("throw", self.env[_txt(what)])
+                err = self.env[_txt(what)]
+                if err.data and not err.at and line_at:
+                    err = replace(err, at=line_at)
+                raise _Exit("throw", err)
             if what.type == "call" and self.is_error(_f(what, "function")):
-                raise _Exit("throw", self.ev(what))
+                err = self.ev(what)
+                if err.kind == "err" and err.data and not err.at and line_at:
+                    err = replace(err, at=line_at)
+                raise _Exit("throw", err)
         return super().stmt(n)
 
     def is_error(self, fn: Node | None) -> bool:
@@ -718,5 +753,6 @@ class DependencyReader(PythonReader):
             args = self.args(_f(n, "arguments"))
             kw = args.pop().data if args and args[-1].kind == "kw" else {}
             code = args[0] if args else kw.get("status_code", UNKNOWN)
-            return Val("err", code.kind == "lit" and code.data in {401, 403})
+            is_login = code.kind == "lit" and code.data in {401, 403}
+            return Val("err", is_login, at=self.here if is_login else "")
         return super().call(n)

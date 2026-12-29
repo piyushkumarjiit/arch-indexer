@@ -68,12 +68,23 @@ _TAMPERS = re.compile(
 def class_logins(
     drf: DrfViews, cls: Cls, guards: Callable[[Cls, str], list[str]], given: set[str]
 ) -> list[str]:
-    """The login mixins and decorators that a stranger meets before the view's own code.
+    """The login mixins and decorators that a stranger meets before the view's own code."""
+    return [
+        sym
+        for sym, _ in class_logins_with_evidence(
+            drf, cls, lambda c, only: [(g, "") for g in guards(c, only)], given
+        )
+    ]
 
-    Python runs the ``dispatch`` of each class in turn. The walk ends at the first one that may
-    answer by itself: a mixin after ``View`` is never asked.
-    """
-    out: list[str] = []
+
+def class_logins_with_evidence(
+    drf: DrfViews,
+    cls: Cls,
+    guards: Callable[[Cls, str], list[tuple[str, str]]],
+    given: set[str],
+) -> list[tuple[str, str]]:
+    """Like :func:`class_logins`, returning ``(symbol, module_or_file:line)`` pairs."""
+    out: list[tuple[str, str]] = []
     try:
         order, walk = drf.mro(cls), None
         if not order:
@@ -92,7 +103,9 @@ def class_logins(
             short = c[1].rpartition(".")[2]
             if not c[0]:
                 if c[1] in LIBRARY_LOGINS or c[1].startswith(_AUTH):
-                    out += [short] if _refuses(drf, own, short) else []
+                    ok, ev = _refuses_with_evidence(drf, own, short)
+                    if ok:
+                        out.append((short, ev))
                 elif not _NO_DISPATCH.match(c[1]):
                     break
                 continue
@@ -109,11 +122,17 @@ def class_logins(
             out += guards(c, "")
             if not _keeps(drf, c, "dispatch", node):
                 break
-            if short in _MIXINS and _runs(drf, c, "dispatch", node, False) == ["refused_auth"]:
-                out.append(short)
+            if short in _MIXINS:
+                outs, ev = _runs_with_evidence(drf, c, "dispatch", node, False)
+                if outs == ["refused_auth"]:
+                    out.append((short, ev))
     except _Exit:
         pass  # what was found so far is asked first
-    return list(dict.fromkeys(out))
+    seen: dict[str, str] = {}
+    for sym, ev in out:
+        if sym not in seen:
+            seen[sym] = ev
+    return list(seen.items())
 
 
 def _wrapped_by(drf: DrfViews, dec: Node, fp: str) -> str:
@@ -166,8 +185,24 @@ def _under_project_decorator(drf: DrfViews, cls: Cls) -> list[Cls] | None:
         drf.defined[cls], drf.mros[cls] = (node, decs), None
 
 
-def _refuses(drf: DrfViews, own: list[Cls], mixin: str) -> bool:
-    """Whether a library mixin refuses a stranger, with what the project's classes override."""
+def _mixin_applied_at(drf: DrfViews, own: list[Cls], mixin: str) -> str:
+    """Return ``module:line`` of the project class in ``own`` that inherits ``mixin``."""
+    for c in own:
+        node, _ = drf.definition(c)
+        if node is None or node.type != "class_definition":
+            continue
+        supers = _f(node, "superclasses")
+        if supers is not None and re.search(rf"\b{re.escape(mixin)}\b", _txt(supers)):
+            return f"{c[0]}:{node.start_point[0] + 1}"
+    if own:
+        node, _ = drf.definition(own[0])
+        if node is not None:
+            return f"{own[0][0]}:{node.start_point[0] + 1}"
+    return ""
+
+
+def _refuses_with_evidence(drf: DrfViews, own: list[Cls], mixin: str) -> tuple[bool, str]:
+    """Whether a library mixin refuses a stranger, and ``module:line`` of its proof."""
 
     def first(name: str) -> tuple[Cls, Node] | None:
         return next(((c, n) for c in own if (n := drf.own(c, name)) is not None), None)
@@ -176,35 +211,48 @@ def _refuses(drf: DrfViews, own: list[Cls], mixin: str) -> bool:
         for name in ("handle_no_permission", "no_permissions_fail"):
             for c in own:
                 if (n := drf.own(c, name)) is not None and not _keeps(drf, c, name, n):
-                    return False
+                    return False, ""
         # In django-braces it may be a function that answers.
         if (hit := first("raise_exception")) and _txt(hit[1]) not in {"True", "False"}:
-            return False
+            return False, ""
         if mixin == "PermissionRequiredMixin":
             hit = first("permission_required")
             custom = first("has_permission") or first("get_permission_required")
-            return hit is not None and not custom and names_permission(hit[1])
+            ok = hit is not None and not custom and names_permission(hit[1])
+            return ok, (_mixin_applied_at(drf, own, mixin) if ok else "")
         if mixin == "UserPassesTestMixin":
             hit = first("test_func")
-            return (
-                hit is not None
-                and not first("get_test_func")
-                and _runs(drf, hit[0], "test_func", hit[1], False) == ["refused_auth"]
-            )
+            if hit is None or first("get_test_func"):
+                return False, ""
+            outs, ev = _runs_with_evidence(drf, hit[0], "test_func", hit[1], False)
+            if outs != ["refused_auth"]:
+                return False, ""
+            return True, (ev or _mixin_applied_at(drf, own, mixin))
     except _Exit:
-        return False
-    return mixin == "LoginRequiredMixin"
+        return False, ""
+    if mixin == "LoginRequiredMixin":
+        return True, _mixin_applied_at(drf, own, mixin)
+    return False, ""
 
 
 def _runs(drf: DrfViews, cls: Cls, name: str, node: Node, keeps: bool) -> list[str]:
-    """What a method of the project's class does with a stranger."""
+    return _runs_with_evidence(drf, cls, name, node, keeps)[0]
+
+
+def _runs_with_evidence(
+    drf: DrfViews, cls: Cls, name: str, node: Node, keeps: bool
+) -> tuple[list[str], str]:
+    """Return ``(outcomes, refusal_at)`` for a method of the project's class."""
     if node.type != "function_definition" or _txt(node).startswith("async"):
-        return ["unresolved"]
+        return ["unresolved"], ""
     options = {"node": node, "keeps": keeps}
     target = ResolvedTarget("method", None, cls[0], None, f"{cls[1]}.{name}", options)
     reader = PythonReader()
     reader.trees = drf.trees
-    return reader.analyze_function(target, GuardRef(name, cls[0]), drf.ctx, 0)[0]
+    drf.ctx.refusals.clear()
+    outs = reader.analyze_function(target, GuardRef(name, cls[0]), drf.ctx, 0)[0]
+    ev = drf.ctx.refusals[0] if drf.ctx.refusals else ""
+    return outs, ev
 
 
 def _passes_on(drf: DrfViews, own: list[Cls], name: str, user: bool, seen: set[str]) -> bool:

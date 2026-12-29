@@ -1,0 +1,1 @@
+- Fill `entrypoints.auth_evidence` for Python login-protected routes across Django and Flask decorators, class-based views and dispatchers, DRF permissions, FastAPI `Depends` logins, and Litestar guards, mapping module names to repository file paths before storing.
