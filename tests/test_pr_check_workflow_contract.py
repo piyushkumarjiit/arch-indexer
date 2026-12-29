@@ -221,7 +221,66 @@ def test_pr_check_workflow_passes_sarif_out_and_enforces_fail_on_after_comment(
     assert fetch_idx < check_idx
     fetch_step = steps[fetch_idx]
     assert fetch_step["continue-on-error"] is True
-    assert "<!-- arch-indexer:pr-check:v1 -->" in str(fetch_step["with"]["script"])
+
+    node_bin = shutil.which("node")
+    assert node_bin is not None, "node is required to execute the github-script fetch step"
+    fetch_script = str(fetch_step["with"]["script"])
+    node_harness = (
+        "const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;\n"
+        "const script = process.env.TEST_FETCH_SCRIPT;\n"
+        "const comments = JSON.parse(process.env.TEST_COMMENTS_JSON);\n"
+        "const context = { repo: { owner: 'owner', repo: 'repo' }, issue: { number: 42 } };\n"
+        "const github = {\n"
+        "  rest: { issues: { listComments: function listComments() {} } },\n"
+        "  paginate: async (fn, params) => {\n"
+        "    if (fn !== github.rest.issues.listComments) throw new Error('unexpected fn');\n"
+        "    if (params.owner !== 'owner' || params.repo !== 'repo'\n"
+        "        || params.issue_number !== 42) {\n"
+        "      throw new Error('unexpected params');\n"
+        "    }\n"
+        "    return comments;\n"
+        "  },\n"
+        "};\n"
+        "(async () => {\n"
+        "  const fn = new AsyncFunction('github', 'context', 'require', script);\n"
+        "  await fn(github, context, require);\n"
+        "})().catch((err) => { console.error(err); process.exit(1); });\n"
+    )
+
+    miss_dir = tmp_path / "fetch_miss"
+    miss_dir.mkdir()
+    miss_proc = subprocess.run(
+        [node_bin, "-e", node_harness],
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "RUNNER_TEMP": str(miss_dir),
+            "TEST_FETCH_SCRIPT": fetch_script,
+            "TEST_COMMENTS_JSON": json.dumps([{"body": "unrelated comment"}]),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert miss_proc.returncode == 0, miss_proc.stderr
+    assert not (miss_dir / "prev-comment.md").exists()
+
+    hit_dir = tmp_path / "fetch_hit"
+    hit_dir.mkdir()
+    sticky_body = "<!-- arch-indexer:pr-check:v1 -->\n<!-- arch-indexer:meta {} -->\nold body"
+    hit_proc = subprocess.run(
+        [node_bin, "-e", node_harness],
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "RUNNER_TEMP": str(hit_dir),
+            "TEST_FETCH_SCRIPT": fetch_script,
+            "TEST_COMMENTS_JSON": json.dumps([{"body": "other comment"}, {"body": sticky_body}]),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert hit_proc.returncode == 0, hit_proc.stderr
+    assert (hit_dir / "prev-comment.md").read_text(encoding="utf-8") == sticky_body
 
     artifact_step = next(
         s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@")

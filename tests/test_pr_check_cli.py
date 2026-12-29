@@ -832,3 +832,95 @@ def test_cli_prev_comment_flag(tmp_path: Path) -> None:
     md2 = md_with_hist.read_text(encoding="utf-8")
     assert "| Status |" in md2
     assert "still there" in md2
+
+
+def test_finding_history_meta_json_char_cap_enforced() -> None:
+    from arch_indexer.checks.pr_check_render import MAX_META_JSON_CHARS, parse_prev_comment_meta
+
+    long_path = "src/" + ("nested_dir/" * 13) + "module.py"
+    prev_findings = [
+        _finding(f"p{i:011x}", file=f"{long_path}_{i}", message="M" * 40) for i in range(200)
+    ]
+    rep1 = _sample_report(prev_findings)
+    rep1["head_sha"] = "1111111" * 5 + "11111"
+    md1 = format_pr_check_markdown(rep1)
+
+    curr_findings = [
+        _finding(f"p{i:011x}", file=f"{long_path}_{i}", message="M" * 40) for i in range(180)
+    ] + [_finding(f"c{i:011x}", file=f"{long_path}_c_{i}", message="N" * 40) for i in range(20)]
+    rep2 = _sample_report(curr_findings)
+    rep2["head_sha"] = "2222222" * 5 + "22222"
+    md2 = format_pr_check_markdown(rep2, prev_comment=md1)
+
+    meta_line = md2.splitlines()[1]
+    assert meta_line.startswith("<!-- arch-indexer:meta ")
+    assert meta_line.endswith(" -->")
+    raw_json = meta_line[len("<!-- arch-indexer:meta ") : -len(" -->")]
+    assert len(raw_json) <= MAX_META_JSON_CHARS
+    assert parse_prev_comment_meta(md2) is not None
+    assert len(md2) <= MAX_MARKDOWN_CHARS
+
+    # Next push still recognizes history from md2 instead of dropping it.
+    rep3 = _sample_report([curr_findings[0]])
+    rep3["head_sha"] = "3333333" * 5 + "33333"
+    md3 = format_pr_check_markdown(rep3, prev_comment=md2)
+    assert "| `p00000000000` | still there |" in md3
+
+
+def test_finding_history_prioritizes_in_diff_high_and_unknown_item_not_compared() -> None:
+    from arch_indexer.checks.pr_check_render import parse_prev_comment_meta
+
+    low_untouched = [
+        _finding(
+            f"low{i:09x}",
+            severity="low",
+            in_diff=False,
+            category="NEW_DEAD_MODULE",
+            file=f"src/m{i:03d}.py",
+        )
+        for i in range(205)
+    ]
+    high_login = _finding(
+        "highlogin001",
+        severity="high",
+        in_diff=True,
+        category="ROUTE_LOST_AUTH",
+        file="src/auth.py",
+    )
+    rep1 = _sample_report([*low_untouched, high_login])
+    rep1["head_sha"] = "1111111" * 5 + "11111"
+    md1 = format_pr_check_markdown(rep1)
+
+    meta1 = parse_prev_comment_meta(md1)
+    assert meta1 is not None
+    assert "highlogin001" in meta1["finding_ids"]
+    assert "highlogin001" in meta1["items"]
+
+    # Finding in finding_ids beyond the 100-item items cap must not be marked fixed
+    # when a partial-skip condition is active.
+    uncapped_only_id = next(fid for fid in meta1["finding_ids"] if fid not in meta1["items"])
+    remaining = [f for f in [*low_untouched, high_login] if f["finding_id"] != uncapped_only_id]
+    rep2 = _sample_report(remaining)
+    rep2["head_sha"] = "2222222" * 5 + "22222"
+    rep2["limitations"] = ["Base index lacks login facts; route login comparison was skipped."]
+    md2 = format_pr_check_markdown(rep2, prev_comment=md1)
+    assert "Fixed since last push" not in md2
+    assert "1 finding from the previous push was not compared in this run." in md2
+
+
+def test_finding_history_fixed_count_preserved_over_cap() -> None:
+    prev_findings = [_finding(f"fx{i:010x}", file=f"src/f{i}.py") for i in range(25)]
+    rep1 = _sample_report(prev_findings)
+    rep1["head_sha"] = "1111111" * 5 + "11111"
+    md1 = format_pr_check_markdown(rep1)
+
+    rep2 = _sample_report([_finding("cur000000001")])
+    rep2["head_sha"] = "2222222" * 5 + "22222"
+    md2 = format_pr_check_markdown(rep2, prev_comment=md1)
+    assert "<summary>Fixed since last push (25)</summary>" in md2
+    assert "*Showing 20 of 25 fixed findings.*" in md2
+
+    # Same-SHA re-run preserves both true count and truncation note.
+    md2_rerun = format_pr_check_markdown(rep2, prev_comment=md2)
+    assert "<summary>Fixed since last push (25)</summary>" in md2_rerun
+    assert "*Showing 20 of 25 fixed findings.*" in md2_rerun

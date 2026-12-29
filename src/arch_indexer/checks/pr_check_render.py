@@ -159,12 +159,26 @@ def parse_prev_comment_meta(text: str | None) -> dict[str, Any] | None:
             }
         )
 
+    resolved_count_raw = data.get("resolved_count")
+    if resolved_count_raw is not None:
+        if (
+            isinstance(resolved_count_raw, bool)
+            or not isinstance(resolved_count_raw, int)
+            or resolved_count_raw < len(resolved)
+            or resolved_count_raw > MAX_HISTORY_FINDING_IDS
+        ):
+            return None
+        resolved_count = resolved_count_raw
+    else:
+        resolved_count = len(resolved)
+
     return {
         "head_sha": head_sha,
         "finding_ids": list(finding_ids),
         "still_there_ids": list(still_there_raw),
         "items": items,
         "resolved": resolved,
+        "resolved_count": resolved_count,
     }
 
 
@@ -196,6 +210,7 @@ def reconcile_finding_history(
             "has_history": False,
             "statuses": {fid: "new" for fid in active_ids},
             "fixed": [],
+            "fixed_count": 0,
             "not_compared_count": 0,
         }
 
@@ -206,10 +221,17 @@ def reconcile_finding_history(
     if prev_meta.get("head_sha") == head_sha:
         prev_still_set = set(prev_meta.get("still_there_ids") or ())
         statuses = {fid: ("still there" if fid in prev_still_set else "new") for fid in active_ids}
+        resolved = list(prev_meta.get("resolved") or ())[:MAX_RESOLVED_ITEMS]
+        raw_count = prev_meta.get("resolved_count")
+        fixed_count = max(
+            len(resolved),
+            raw_count if isinstance(raw_count, int) and not isinstance(raw_count, bool) else 0,
+        )
         return {
             "has_history": True,
             "statuses": statuses,
-            "fixed": list(prev_meta.get("resolved") or ())[:MAX_RESOLVED_ITEMS],
+            "fixed": resolved,
+            "fixed_count": fixed_count,
             "not_compared_count": 0,
         }
 
@@ -236,7 +258,11 @@ def reconcile_finding_history(
         cat = item[0] if item else ""
         fpath = item[1] if item else ""
         msg = item[2] if item else ""
-        if (
+        if item is None:
+            if login_skipped or unwired_skipped or skipped_files:
+                not_compared_count += 1
+                continue
+        elif (
             (login_skipped and cat in _LOGIN_CATEGORIES)
             or (unwired_skipped and cat == "NEW_UNWIRED_HANDLER")
             or (fpath and fpath in skipped_files)
@@ -249,14 +275,20 @@ def reconcile_finding_history(
         "has_history": True,
         "statuses": statuses,
         "fixed": fixed[:MAX_RESOLVED_ITEMS],
+        "fixed_count": len(fixed),
         "not_compared_count": not_compared_count,
     }
 
 
-def _sort_findings(findings: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+def _sort_findings(
+    findings: Sequence[Mapping[str, Any]],
+    *,
+    prioritize_in_diff: bool = False,
+) -> list[Mapping[str, Any]]:
     return sorted(
         findings,
         key=lambda f: (
+            (not f.get("in_diff")) if prioritize_in_diff else False,
             _SEVERITY_ORDER.get(str(f.get("severity", "")).lower(), 99),
             str(f.get("file", "")),
             int(f.get("line") or 0),
@@ -300,22 +332,34 @@ def _format_findings_table(
     return lines
 
 
-def _format_fixed_findings(fixed: Sequence[Mapping[str, Any]]) -> list[str]:
-    if not fixed:
+def _format_fixed_findings(
+    fixed: Sequence[Mapping[str, Any]],
+    total_count: int | None = None,
+) -> list[str]:
+    count = total_count if total_count is not None else len(fixed)
+    if not fixed and count <= 0:
         return []
     lines = [
         "<details>",
-        f"<summary>Fixed since last push ({len(fixed)})</summary>",
+        f"<summary>Fixed since last push ({count})</summary>",
         "",
-        "| Category | Location | Message | ID |",
-        "|---|---|---|---|",
     ]
-    for item in fixed[:MAX_RESOLVED_ITEMS]:
-        cat = _untrusted_code(item["cat"]) if item.get("cat") else "-"
-        loc = _untrusted_code(item["file"]) if item.get("file") else "-"
-        msg = _untrusted_cell(item["msg"]) if item.get("msg") else "-"
-        fid = _untrusted_code(item.get("id", ""))
-        lines.append(f"| {cat} | {loc} | {msg} | {fid} |")
+    shown = list(fixed[:MAX_RESOLVED_ITEMS])
+    if shown:
+        lines.extend(
+            [
+                "| Category | Location | Message | ID |",
+                "|---|---|---|---|",
+            ]
+        )
+        for item in shown:
+            cat = _untrusted_code(item["cat"]) if item.get("cat") else "-"
+            loc = _untrusted_code(item["file"]) if item.get("file") else "-"
+            msg = _untrusted_cell(item["msg"]) if item.get("msg") else "-"
+            fid = _untrusted_code(item.get("id", ""))
+            lines.append(f"| {cat} | {loc} | {msg} | {fid} |")
+    if count > len(shown):
+        lines.append(f"\n*Showing {len(shown)} of {count} fixed findings.*")
     lines.extend(["", "</details>"])
     return lines
 
@@ -456,6 +500,40 @@ def _enforce_char_cap(header_lines: list[str], body_text: str, footer: str) -> s
     return f"{prefix}{trimmed_body}{notice}\n\n{footer}"[:MAX_MARKDOWN_CHARS]
 
 
+def _serialize_meta_json(meta: dict[str, Any]) -> str:
+    def _encode() -> str:
+        return _escape_html_comment_json(json.dumps(meta, separators=(",", ":")))
+
+    encoded = _encode()
+    if len(encoded) <= MAX_META_JSON_CHARS:
+        return encoded
+
+    items: dict[str, list[str]] = meta["items"]
+    item_keys = list(items.keys())
+    while item_keys and len(encoded) > MAX_META_JSON_CHARS:
+        items.pop(item_keys.pop(), None)
+        encoded = _encode()
+
+    resolved: list[dict[str, str]] = meta.get("resolved") or []
+    while resolved and len(encoded) > MAX_META_JSON_CHARS:
+        resolved.pop()
+        if not resolved:
+            meta.pop("resolved", None)
+        encoded = _encode()
+
+    finding_ids: list[str] = meta["finding_ids"]
+    while finding_ids and len(encoded) > MAX_META_JSON_CHARS:
+        finding_ids.pop()
+        if "still_there_ids" in meta:
+            kept = set(finding_ids)
+            meta["still_there_ids"] = [sid for sid in meta["still_there_ids"] if sid in kept]
+            if not meta["still_there_ids"]:
+                meta.pop("still_there_ids", None)
+        encoded = _encode()
+
+    return encoded
+
+
 def format_pr_check_markdown(
     report: Mapping[str, Any],
     *,
@@ -476,11 +554,13 @@ def format_pr_check_markdown(
     show_history = bool(history["has_history"])
     statuses: Mapping[str, str] | None = history["statuses"] if show_history else None
     fixed_items: list[dict[str, str]] = history["fixed"] if show_history else []
+    fixed_count: int = int(history.get("fixed_count", len(fixed_items))) if show_history else 0
     not_compared_count: int = history["not_compared_count"] if show_history else 0
 
+    history_active = _sort_findings(active, prioritize_in_diff=True)
     capped_ids = [
         str(f.get("finding_id", ""))[:_MAX_ID_LEN]
-        for f in active[:MAX_HISTORY_FINDING_IDS]
+        for f in history_active[:MAX_HISTORY_FINDING_IDS]
         if f.get("finding_id")
     ]
     still_there_ids = [fid for fid in capped_ids if history["statuses"].get(fid) == "still there"]
@@ -504,7 +584,7 @@ def format_pr_check_markdown(
                 str(f.get("file", ""))[:_MAX_FILE_LEN],
                 str(f.get("message", ""))[:_MAX_MSG_LEN],
             ]
-            for f in active[:MAX_HISTORY_ITEMS]
+            for f in history_active[:MAX_HISTORY_ITEMS]
             if f.get("finding_id")
         },
     }
@@ -512,8 +592,9 @@ def format_pr_check_markdown(
         meta["still_there_ids"] = still_there_ids
     if resolved_payload:
         meta["resolved"] = resolved_payload
-    raw_meta_json = json.dumps(meta, separators=(",", ":"))
-    meta_line = f"<!-- arch-indexer:meta {_escape_html_comment_json(raw_meta_json)} -->"
+    if fixed_count > len(resolved_payload):
+        meta["resolved_count"] = fixed_count
+    meta_line = f"<!-- arch-indexer:meta {_serialize_meta_json(meta)} -->"
     header_lines = [_STICKY_MARKER, meta_line]
 
     base_short = str(report.get("base_sha", ""))[:7] or "base"
@@ -543,7 +624,7 @@ def format_pr_check_markdown(
             not active
             and not entrypoints
             and not coverage_warnings
-            and not fixed_items
+            and fixed_count == 0
             and not_compared_count == 0
         )
     ):
@@ -619,7 +700,7 @@ def format_pr_check_markdown(
             )
         body_lines.extend(["", "</details>"])
 
-    fixed_lines = _format_fixed_findings(fixed_items)
+    fixed_lines = _format_fixed_findings(fixed_items, total_count=fixed_count)
     if fixed_lines:
         body_lines.extend(["", *fixed_lines])
 
