@@ -601,3 +601,387 @@ def test_pr_check_cli_sensitive_areas_advisory_with_fail_on_all(
     assert rc == 0
     out = capsys.readouterr().out
     assert "Sensitive areas touched: `auth/**` (changed)" in out
+
+
+def test_finding_history_push_transitions_and_same_sha() -> None:
+    from arch_indexer.checks.pr_check_render import parse_prev_comment_meta
+
+    f_a = _finding("aaa111222333", line=10, message="First finding")
+    f_b = _finding("bbb111222333", line=20, message="Second finding")
+    rep1 = _sample_report([f_a, f_b])
+    rep1["head_sha"] = "1111111" * 5 + "11111"
+    md1 = format_pr_check_markdown(rep1)
+    assert "| Status |" not in md1
+
+    # Push 2: f_a shifted to line 42 (same finding_id), f_b fixed, f_c added.
+    f_a_shifted = _finding("aaa111222333", line=42, message="First finding")
+    f_c = _finding("ccc111222333", line=30, message="Third finding")
+    rep2 = _sample_report([f_a_shifted, f_c])
+    rep2["head_sha"] = "2222222" * 5 + "22222"
+    md2 = format_pr_check_markdown(rep2, prev_comment=md1)
+    assert "| Status |" in md2
+    assert "| `aaa111222333` | still there |" in md2
+    assert "| `ccc111222333` | new |" in md2
+    assert "<summary>Fixed since last push (1)</summary>" in md2
+    assert "`bbb111222333`" in md2
+
+    meta2 = parse_prev_comment_meta(md2)
+    assert meta2 is not None
+    assert len(meta2["resolved"]) == 1
+    assert meta2["resolved"][0]["id"] == "bbb111222333"
+
+    # Re-run on same head_sha must preserve statuses and fixed list.
+    md2_rerun = format_pr_check_markdown(rep2, prev_comment=md2)
+    assert "| `aaa111222333` | still there |" in md2_rerun
+    assert "| `ccc111222333` | new |" in md2_rerun
+    assert "<summary>Fixed since last push (1)</summary>" in md2_rerun
+    assert "`bbb111222333`" in md2_rerun
+
+
+def test_finding_history_legacy_meta_without_items() -> None:
+    legacy_meta = {
+        "run_id": "old",
+        "tool_version": "0.1.0",
+        "head_sha": "0000000" * 5 + "00000",
+        "finding_ids": ["aaa111222333", "old999888777"],
+    }
+    prev = (
+        "<!-- arch-indexer:pr-check:v1 -->\n"
+        f"<!-- arch-indexer:meta {json.dumps(legacy_meta, separators=(',', ':'))} -->\n"
+        "old body"
+    )
+    f_a = _finding("aaa111222333", message="Still present")
+    f_new = _finding("ccc111222333", message="Brand new")
+    rep = _sample_report([f_a, f_new])
+    rep["head_sha"] = "1111111" * 5 + "11111"
+    md = format_pr_check_markdown(rep, prev_comment=prev)
+    assert "| `aaa111222333` | still there |" in md
+    assert "| `ccc111222333` | new |" in md
+    assert "<summary>Fixed since last push (1)</summary>" in md
+    assert "`old999888777`" in md
+
+
+def test_finding_history_not_compared_never_marked_fixed() -> None:
+    f_suppressed = _finding("sup111222333", category="NEW_DEAD_MODULE", file="a.py")
+    f_login = _finding("log111222333", category="ROUTE_LOST_AUTH", file="auth.py")
+    f_skipped_file = _finding("skp111222333", category="NEW_POTENTIAL_SECRET", file="huge.py")
+    f_fixed = _finding("fix111222333", category="NEW_DEAD_MODULE", file="ok.py")
+
+    rep1 = _sample_report([f_suppressed, f_login, f_skipped_file, f_fixed])
+    rep1["head_sha"] = "1111111" * 5 + "11111"
+    md1 = format_pr_check_markdown(rep1)
+
+    # Push 2: f_suppressed is suppressed by config, login was skipped, huge.py hit size limit,
+    # and only f_fixed was actually compared and fixed.
+    f_suppressed_now = {
+        **_finding("sup111222333", category="NEW_DEAD_MODULE", file="a.py"),
+        "suppressed": True,
+    }
+    rep2 = _sample_report([f_suppressed_now])
+    rep2["head_sha"] = "2222222" * 5 + "22222"
+    rep2["limitations"] = ["Base index lacks login facts; route login comparison was skipped."]
+    rep2["coverage_diagnostics"] = [
+        {"unit_id": "root", "reason": "file_scan_skipped", "file": "huge.py", "size_bytes": 999999}
+    ]
+    md2 = format_pr_check_markdown(rep2, prev_comment=md1)
+    assert "<summary>Fixed since last push (1)</summary>" in md2
+    assert "`fix111222333`" in md2
+    assert "`sup111222333`" not in md2
+    assert "`log111222333`" not in md2
+    assert "`skp111222333`" not in md2
+    assert "3 findings from the previous push were not compared" in md2
+
+
+def test_finding_history_hostile_and_corrupt_prev_comment() -> None:
+    hostile_msg = "--> <!-- | \n `c` [x](https://a.b) @alice <script>"
+    hostile_file = "a|b\nc`d-->[e](f)@bob.py"
+    f_hostile = _finding("hos111222333", file=hostile_file, message=hostile_msg)
+    rep1 = _sample_report([f_hostile])
+    rep1["head_sha"] = "1111111" * 5 + "11111"
+    md1 = format_pr_check_markdown(rep1)
+
+    # HTML comment must not be broken by hostile values in meta.
+    meta_line1 = md1.splitlines()[1]
+    assert meta_line1.count("<!--") == 1
+    assert meta_line1.count("-->") == 1
+    assert md1.count("<!--") == 2
+
+    # Push 2 fixes f_hostile; escaped values in Fixed table must stay safe.
+    rep2 = _sample_report([_finding("cur111222333")])
+    rep2["head_sha"] = "2222222" * 5 + "22222"
+    md2 = format_pr_check_markdown(rep2, prev_comment=md1)
+    meta_line2 = md2.splitlines()[1]
+    assert "<summary>Fixed since last push (1)</summary>" in md2
+    assert meta_line2.count("<!--") == 1
+    assert meta_line2.count("-->") == 1
+    assert md2.count("<!--") == 2
+    visible_md2 = "\n".join(md2.splitlines()[2:])
+    assert "[x](https://a.b)" not in visible_md2
+    assert "@alice" not in visible_md2
+    assert "@bob" not in visible_md2
+    assert "<script>" not in visible_md2
+
+    # Corrupt, wrong-type, multi-meta, and oversized prev comments degrade cleanly.
+    bad_comments = [
+        "not a sticky comment",
+        "<!-- arch-indexer:meta {not-json} -->",
+        '<!-- arch-indexer:meta {"head_sha":123,"finding_ids":[]} -->',
+        '<!-- arch-indexer:meta {"head_sha":"abc","finding_ids":"not-a-list"} -->',
+        '<!-- arch-indexer:meta {"head_sha":"abc","finding_ids":["id1"],"items":[]} -->',
+        (
+            '<!-- arch-indexer:meta {"head_sha":"abc","finding_ids":["id1"]} -->\n'
+            '<!-- arch-indexer:meta {"head_sha":"def","finding_ids":["id2"]} -->'
+        ),
+        (
+            '<!-- arch-indexer:meta {"head_sha":"abc","finding_ids":'
+            + json.dumps([f"id{i}" for i in range(500)])
+            + "} -->"
+        ),
+    ]
+    for bad in bad_comments:
+        degraded = format_pr_check_markdown(rep2, prev_comment=bad)
+        assert "| Status |" not in degraded
+        assert "Fixed since last push" not in degraded
+
+
+def test_finding_history_largest_allowed_stays_under_github_limit() -> None:
+    prev_findings = [
+        _finding(f"{i:012x}", file=f"src/pkg_{i}/module_{i}.py", message="M" * 80)
+        for i in range(200)
+    ]
+    rep1 = _sample_report(prev_findings)
+    rep1["head_sha"] = "1111111" * 5 + "11111"
+    md1 = format_pr_check_markdown(rep1)
+
+    curr_findings = [
+        _finding(f"c{i:011x}", severity="high", in_diff=(i < 150), message="X" * 400)
+        for i in range(200)
+    ]
+    rep2 = _sample_report(curr_findings)
+    rep2["head_sha"] = "2222222" * 5 + "22222"
+    md2 = format_pr_check_markdown(rep2, prev_comment=md1)
+    assert len(md2) <= MAX_MARKDOWN_CHARS
+    assert len(md2) < 65_536
+
+
+def test_cli_prev_comment_flag(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+    _commit(
+        repo,
+        {
+            "app.py": (
+                "from fastapi import FastAPI\n"
+                "app = FastAPI()\n"
+                "@app.post('/api/unsafe')\n"
+                "def unsafe():\n    return 2\n"
+            )
+        },
+        "add route",
+    )
+    prev_file = tmp_path / "prev-comment.md"
+    json_no_hist = tmp_path / "no_hist.json"
+    md_no_hist = tmp_path / "no_hist.md"
+    rc1 = main(
+        [
+            "pr-check",
+            str(repo),
+            "--base",
+            "HEAD^1",
+            "--offline",
+            "--json-out",
+            str(json_no_hist),
+            "--md-out",
+            str(md_no_hist),
+        ]
+    )
+    assert rc1 == 0
+    prev_file.write_text(md_no_hist.read_text(encoding="utf-8"), encoding="utf-8")
+
+    # Second commit shifts line numbers; finding_id stays identical -> still there.
+    _commit(
+        repo,
+        {
+            "app.py": (
+                "# comment 1\n# comment 2\n"
+                "from fastapi import FastAPI\n"
+                "app = FastAPI()\n"
+                "@app.post('/api/unsafe')\n"
+                "def unsafe():\n    return 2\n"
+            )
+        },
+        "shift lines",
+    )
+    json_with_hist = tmp_path / "with_hist.json"
+    md_with_hist = tmp_path / "with_hist.md"
+    rc2 = main(
+        [
+            "pr-check",
+            str(repo),
+            "--base",
+            "HEAD~2",
+            "--offline",
+            "--prev-comment",
+            str(prev_file),
+            "--json-out",
+            str(json_with_hist),
+            "--md-out",
+            str(md_with_hist),
+        ]
+    )
+    assert rc2 == 0
+    md2 = md_with_hist.read_text(encoding="utf-8")
+    assert "| Status |" in md2
+    assert "still there" in md2
+
+
+def test_finding_history_meta_json_char_cap_enforced() -> None:
+    from arch_indexer.checks.pr_check_render import MAX_META_JSON_CHARS, parse_prev_comment_meta
+
+    long_path = "src/" + ("nested_dir/" * 13) + "module.py"
+    prev_findings = [
+        _finding(f"p{i:011x}", file=f"{long_path}_{i}", message="M" * 40) for i in range(200)
+    ]
+    rep1 = _sample_report(prev_findings)
+    rep1["head_sha"] = "1111111" * 5 + "11111"
+    md1 = format_pr_check_markdown(rep1)
+
+    curr_findings = [
+        _finding(f"p{i:011x}", file=f"{long_path}_{i}", message="M" * 40) for i in range(180)
+    ] + [_finding(f"c{i:011x}", file=f"{long_path}_c_{i}", message="N" * 40) for i in range(20)]
+    rep2 = _sample_report(curr_findings)
+    rep2["head_sha"] = "2222222" * 5 + "22222"
+    md2 = format_pr_check_markdown(rep2, prev_comment=md1)
+
+    meta_line = md2.splitlines()[1]
+    assert meta_line.startswith("<!-- arch-indexer:meta ")
+    assert meta_line.endswith(" -->")
+    raw_json = meta_line[len("<!-- arch-indexer:meta ") : -len(" -->")]
+    assert len(raw_json) <= MAX_META_JSON_CHARS
+    assert parse_prev_comment_meta(md2) is not None
+    assert len(md2) <= MAX_MARKDOWN_CHARS
+
+    # Next push still recognizes history from md2 instead of dropping it.
+    rep3 = _sample_report([curr_findings[0]])
+    rep3["head_sha"] = "3333333" * 5 + "33333"
+    md3 = format_pr_check_markdown(rep3, prev_comment=md2)
+    assert "| `p00000000000` | still there |" in md3
+
+
+def test_finding_history_prioritizes_in_diff_high_and_unknown_item_not_compared() -> None:
+    from arch_indexer.checks.pr_check_render import parse_prev_comment_meta
+
+    low_untouched = [
+        _finding(
+            f"low{i:09x}",
+            severity="low",
+            in_diff=False,
+            category="NEW_DEAD_MODULE",
+            file=f"src/m{i:03d}.py",
+        )
+        for i in range(205)
+    ]
+    high_login = _finding(
+        "highlogin001",
+        severity="high",
+        in_diff=True,
+        category="ROUTE_LOST_AUTH",
+        file="src/auth.py",
+    )
+    rep1 = _sample_report([*low_untouched, high_login])
+    rep1["head_sha"] = "1111111" * 5 + "11111"
+    md1 = format_pr_check_markdown(rep1)
+
+    meta1 = parse_prev_comment_meta(md1)
+    assert meta1 is not None
+    assert "highlogin001" in meta1["finding_ids"]
+    assert "highlogin001" in meta1["items"]
+
+    # Finding in finding_ids beyond the 100-item items cap must not be marked fixed
+    # when a partial-skip condition is active.
+    uncapped_only_id = next(fid for fid in meta1["finding_ids"] if fid not in meta1["items"])
+    remaining = [f for f in [*low_untouched, high_login] if f["finding_id"] != uncapped_only_id]
+    rep2 = _sample_report(remaining)
+    rep2["head_sha"] = "2222222" * 5 + "22222"
+    rep2["limitations"] = ["Base index lacks login facts; route login comparison was skipped."]
+    md2 = format_pr_check_markdown(rep2, prev_comment=md1)
+    assert "Fixed since last push" not in md2
+    assert "1 finding from the previous push was not compared in this run." in md2
+
+
+def test_finding_history_fixed_count_preserved_over_cap() -> None:
+    prev_findings = [_finding(f"fx{i:010x}", file=f"src/f{i}.py") for i in range(25)]
+    rep1 = _sample_report(prev_findings)
+    rep1["head_sha"] = "1111111" * 5 + "11111"
+    md1 = format_pr_check_markdown(rep1)
+
+    rep2 = _sample_report([_finding("cur000000001")])
+    rep2["head_sha"] = "2222222" * 5 + "22222"
+    md2 = format_pr_check_markdown(rep2, prev_comment=md1)
+    assert "<summary>Fixed since last push (25)</summary>" in md2
+    assert "*Showing 20 of 25 fixed findings.*" in md2
+
+    # Same-SHA re-run preserves both true count and truncation note.
+    md2_rerun = format_pr_check_markdown(rep2, prev_comment=md2)
+    assert "<summary>Fixed since last push (25)</summary>" in md2_rerun
+    assert "*Showing 20 of 25 fixed findings.*" in md2_rerun
+
+
+def test_finding_history_same_sha_rerun_preserves_not_compared_count() -> None:
+    from arch_indexer.checks.pr_check_render import parse_prev_comment_meta
+
+    f_login = _finding("log111222333", category="ROUTE_LOST_AUTH", file="auth.py")
+    f_fixed = _finding("fix111222333", category="NEW_DEAD_MODULE", file="ok.py")
+    rep1 = _sample_report([f_login, f_fixed])
+    rep1["head_sha"] = "1111111" * 5 + "11111"
+    md1 = format_pr_check_markdown(rep1)
+
+    rep2 = _sample_report([])
+    rep2["head_sha"] = "2222222" * 5 + "22222"
+    rep2["limitations"] = ["Base index lacks login facts; route login comparison was skipped."]
+    md2 = format_pr_check_markdown(rep2, prev_comment=md1)
+    assert "1 finding from the previous push was not compared in this run." in md2
+    meta2 = parse_prev_comment_meta(md2)
+    assert meta2 is not None
+    assert meta2["not_compared_count"] == 1
+
+    md2_rerun = format_pr_check_markdown(rep2, prev_comment=md2)
+    assert "1 finding from the previous push was not compared in this run." in md2_rerun
+    assert "<summary>Fixed since last push (1)</summary>" in md2_rerun
+    meta2_rerun = parse_prev_comment_meta(md2_rerun)
+    assert meta2_rerun is not None
+    assert meta2_rerun["not_compared_count"] == 1
+
+
+def test_finding_history_invalid_not_compared_count_defaults_to_zero() -> None:
+    from arch_indexer.checks.pr_check_render import (
+        MAX_HISTORY_FINDING_IDS,
+        parse_prev_comment_meta,
+    )
+
+    sha = "2222222" * 5 + "22222"
+    rep = _sample_report([_finding("cur000000001")])
+    rep["head_sha"] = sha
+
+    bad_values: list[object] = [-1, 1.5, "2", True, MAX_HISTORY_FINDING_IDS + 1]
+    for bad in bad_values:
+        meta = {"head_sha": sha, "finding_ids": ["cur000000001"], "not_compared_count": bad}
+        prev = (
+            "<!-- arch-indexer:pr-check:v1 -->\n"
+            f"<!-- arch-indexer:meta {json.dumps(meta, separators=(',', ':'))} -->\n"
+            "old body"
+        )
+        parsed = parse_prev_comment_meta(prev)
+        assert parsed is not None
+        assert parsed["not_compared_count"] == 0
+        md_rerun = format_pr_check_markdown(rep, prev_comment=prev)
+        assert "not compared in this run" not in md_rerun
+
+    missing_meta = {"head_sha": sha, "finding_ids": ["cur000000001"]}
+    prev_missing = (
+        "<!-- arch-indexer:pr-check:v1 -->\n"
+        f"<!-- arch-indexer:meta {json.dumps(missing_meta, separators=(',', ':'))} -->\n"
+        "old body"
+    )
+    parsed_missing = parse_prev_comment_meta(prev_missing)
+    assert parsed_missing is not None
+    assert parsed_missing["not_compared_count"] == 0

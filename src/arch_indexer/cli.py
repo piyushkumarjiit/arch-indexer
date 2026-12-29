@@ -152,8 +152,13 @@ def _handle_pr_check(args: argparse.Namespace) -> int:
                 include_tests=args.include_tests,
                 fail_on=effective_fail_on,
             )
+        prev_comment_text: str | None = None
+        if getattr(args, "prev_comment", None):
+            prev_p = Path(args.prev_comment)
+            if prev_p.is_file():
+                prev_comment_text = prev_p.read_text(encoding="utf-8", errors="replace")
         json_text = json.dumps(report, indent=2)
-        md_text = format_pr_check_markdown(report)
+        md_text = format_pr_check_markdown(report, prev_comment=prev_comment_text)
         sarif_text = (
             format_pr_check_sarif(report) if (args.sarif_out or args.format == "sarif") else None
         )
@@ -992,6 +997,11 @@ def build_parser() -> argparse.ArgumentParser:
     pr_p.add_argument("--json-out", default=None, help="Write pr-check-report.v1.json to path")
     pr_p.add_argument("--md-out", default=None, help="Write PR comment Markdown to path")
     pr_p.add_argument("--sarif-out", default=None, help="Write SARIF 2.1.0 report to path")
+    pr_p.add_argument(
+        "--prev-comment",
+        default=None,
+        help="Optional path to previous PR comment Markdown for finding history",
+    )
     pr_p.add_argument(
         "--fail-on",
         choices=["none", "high", "medium", "all"],
