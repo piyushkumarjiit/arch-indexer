@@ -37,6 +37,29 @@ _REGISTERS = {
     "flask_wtf": {"exempt"},
     "flask_limiter": {"limit", "shared_limit", "exempt"},
     "aiohttp": {"route", "view", "get", "post", "put", "delete", "patch", "options", "head"},
+    "fastapi": {
+        "route",
+        "api_route",
+        "get",
+        "post",
+        "put",
+        "delete",
+        "patch",
+        "options",
+        "head",
+        "trace",
+    },
+    "ninja": {
+        "api_route",
+        "api_operation",
+        "get",
+        "post",
+        "put",
+        "delete",
+        "patch",
+        "options",
+        "head",
+    },
 }
 _WHO = re.compile(r"req:(g\.|session|.*(user|auth|token|login|meta|headers|cookies))", re.I)
 _NAMES = {"__name__", "__qualname__", "__module__", "__doc__"}

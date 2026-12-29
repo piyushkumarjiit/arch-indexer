@@ -693,6 +693,34 @@ HONEST_CASES: list[tuple[str, dict[str, str]]] = [
             )
         },
     ),
+    (
+        "ninja_stacked_route_ok",
+        {
+            "app.py": (
+                "import ninja\n"
+                "from django.contrib.auth.decorators import login_required\n"
+                "router = ninja.Router()\n"
+                "@router.get('/p')\n"
+                "@router.get('/p2')\n"
+                "@login_required\n"
+                "def p(request): return 'OPEN'\n"
+            )
+        },
+    ),
+    (
+        "fa_stacked_route_ok",
+        {
+            "app.py": (
+                "from fastapi import FastAPI\n"
+                "from django.contrib.auth.decorators import login_required\n"
+                "app = FastAPI()\n"
+                "@app.get('/p')\n"
+                "@app.get('/p2')\n"
+                "@login_required\n"
+                "async def p(): return 'OPEN'\n"
+            )
+        },
+    ),
 ]
 
 
