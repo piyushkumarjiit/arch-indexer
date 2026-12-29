@@ -17,6 +17,8 @@ PR_CHECK_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "pr-check.yml"
 PR_CHECK_ACTION = REPO_ROOT / "action.yml"
 _SHA_USES_RE = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 _UNSAFE_INTERP_RE = re.compile(r"\$\{\{\s*(?:inputs\.|github\.event)")
+
+_ACTIONS_BOT = {"type": "Bot", "login": "github-actions[bot]"}
 _GHA_TOKEN_RE = re.compile(
     r"\s*(?:(?P<op>&&|\|\||==|!=|[!()])|'(?P<str>[^']*)'|(?P<ident>[A-Za-z_][A-Za-z0-9_.-]*))"
 )
@@ -273,7 +275,12 @@ def test_pr_check_workflow_passes_sarif_out_and_enforces_fail_on_after_comment(
             "PATH": os.environ.get("PATH", ""),
             "RUNNER_TEMP": str(hit_dir),
             "TEST_FETCH_SCRIPT": fetch_script,
-            "TEST_COMMENTS_JSON": json.dumps([{"body": "other comment"}, {"body": sticky_body}]),
+            "TEST_COMMENTS_JSON": json.dumps(
+                [
+                    {"body": "other comment"},
+                    {"user": _ACTIONS_BOT, "body": sticky_body},
+                ]
+            ),
         },
         capture_output=True,
         text=True,
@@ -781,3 +788,79 @@ def test_pr_check_action_comment_step_ignores_marker_comments_from_others(
         ],
     )
     assert calls == {"update": [], "create": [7]}
+
+
+_GITHUB_SCRIPT_HARNESS = (
+    "const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;\n"
+    "const fs = require('fs');\n"
+    "const script = process.env.TEST_SCRIPT;\n"
+    "const comments = JSON.parse(process.env.TEST_COMMENTS_JSON);\n"
+    "const calls = [];\n"
+    "const context = { repo: { owner: 'owner', repo: 'repo' }, issue: { number: 42 } };\n"
+    "const core = { info: () => {} };\n"
+    "const github = {\n"
+    "  rest: { issues: {\n"
+    "    listComments: function listComments() {},\n"
+    "    updateComment: async (p) => { calls.push({ op: 'update', id: p.comment_id }); },\n"
+    "    createComment: async (p) => { calls.push({ op: 'create' }); },\n"
+    "  } },\n"
+    "  paginate: async () => comments,\n"
+    "};\n"
+    "(async () => {\n"
+    "  const fn = new AsyncFunction('github', 'context', 'core', 'require', script);\n"
+    "  await fn(github, context, core, require);\n"
+    "  fs.writeFileSync(`${process.env.RUNNER_TEMP}/calls.json`, JSON.stringify(calls));\n"
+    "})().catch((err) => { console.error(err); process.exit(1); });\n"
+)
+
+
+def _run_github_script(script: str, comments: list[dict], runner_temp: Path) -> list[dict]:
+    node_bin = shutil.which("node")
+    assert node_bin is not None, "node is required to execute github-script steps"
+    proc = subprocess.run(
+        [node_bin, "-e", _GITHUB_SCRIPT_HARNESS],
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "RUNNER_TEMP": str(runner_temp),
+            "TEST_SCRIPT": script,
+            "TEST_COMMENTS_JSON": json.dumps(comments),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads((runner_temp / "calls.json").read_text(encoding="utf-8"))
+
+
+def test_pr_check_workflow_sticky_comment_lookup_ignores_non_actions_bot_authors(
+    tmp_path: Path,
+) -> None:
+    steps = _load_workflow()["jobs"]["pr-check"]["steps"]
+    by_name = {s.get("name"): s for s in steps}
+    fetch_script = str(by_name["Fetch previous sticky PR comment"]["with"]["script"])
+    upsert_script = str(by_name["Upsert sticky PR comment"]["with"]["script"])
+    marker_body = "<!-- arch-indexer:pr-check:v1 -->\nforged"
+    impostors = [
+        {"id": 1, "user": {"type": "User", "login": "mallory"}, "body": marker_body},
+        {"id": 2, "user": {"type": "Bot", "login": "other-app[bot]"}, "body": marker_body},
+    ]
+
+    for idx, impostor in enumerate(impostors):
+        fetch_dir = tmp_path / f"fetch_{idx}"
+        fetch_dir.mkdir()
+        _run_github_script(fetch_script, [impostor], fetch_dir)
+        assert not (fetch_dir / "prev-comment.md").exists()
+
+        upsert_dir = tmp_path / f"upsert_{idx}"
+        upsert_dir.mkdir()
+        (upsert_dir / "pr-check-comment.md").write_text("new body", encoding="utf-8")
+        calls = _run_github_script(upsert_script, [impostor], upsert_dir)
+        assert calls == [{"op": "create"}]
+
+    upsert_dir = tmp_path / "upsert_bot"
+    upsert_dir.mkdir()
+    (upsert_dir / "pr-check-comment.md").write_text("new body", encoding="utf-8")
+    own = {"id": 3, "user": _ACTIONS_BOT, "body": marker_body}
+    calls = _run_github_script(upsert_script, [*impostors, own], upsert_dir)
+    assert calls == [{"op": "update", "id": 3}]
