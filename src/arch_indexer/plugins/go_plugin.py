@@ -4348,6 +4348,8 @@ class GoPlugin(LanguagePlugin):
                                     r_fw,
                                     (rel_path, enclosing_fq or "", sub.start_byte),
                                 )
+                                if router_auth is not None:
+                                    router_auth.pop(pname, None)
                             if is_pb_serve_event:
                                 routers[f"{pname}.Router"] = (
                                     "pocketbase",
@@ -4522,6 +4524,7 @@ class GoPlugin(LanguagePlugin):
                         )
                         if rnode is None:
                             continue
+                        bound_router = False
                         if (
                             chain := resolve_chain(
                                 rnode,
@@ -4537,12 +4540,14 @@ class GoPlugin(LanguagePlugin):
                                 (rel_path, enclosing_fq or "", lnode.start_byte),
                             )
                             router_auth[lname] = (chain[4], chain[5])
+                            bound_router = True
                         elif (r_fw := router_info_from_rhs(rnode)) is not None:
                             routers[lname] = (
                                 r_fw,
                                 (rel_path, enclosing_fq or "", lnode.start_byte),
                             )
                             router_auth.pop(lname, None)
+                            bound_router = True
                         elif lname in router_auth:
                             router_auth[lname] = (router_auth[lname][0], [])
                         unwrapped = (
@@ -4561,11 +4566,12 @@ class GoPlugin(LanguagePlugin):
                                 ret_fw = router_info_from_type(ret_type) or embedded_gin_fw(
                                     resolved_ret
                                 )
-                                if lname not in routers and ret_fw is not None:
+                                if not bound_router and ret_fw is not None:
                                     routers[lname] = (
                                         ret_fw,
                                         (rel_path, enclosing_fq or "", lnode.start_byte),
                                     )
+                                    router_auth.pop(lname, None)
                         elif unwrapped is not None and unwrapped.type == "composite_literal":
                             tnode = unwrapped.child_by_field_name("type")
                             ttext = _unwrap_type_name(tnode, source_bytes)
@@ -4577,11 +4583,12 @@ class GoPlugin(LanguagePlugin):
                                 lit_fw = router_info_from_type(ttext) or embedded_gin_fw(
                                     resolved_lit
                                 )
-                                if lname not in routers and lit_fw is not None:
+                                if not bound_router and lit_fw is not None:
                                     routers[lname] = (
                                         lit_fw,
                                         (rel_path, enclosing_fq or "", lnode.start_byte),
                                     )
+                                    router_auth.pop(lname, None)
 
             elif node.type == "var_spec":
                 tnode = node.child_by_field_name("type")
@@ -4599,6 +4606,7 @@ class GoPlugin(LanguagePlugin):
                                         r_fw,
                                         (rel_path, enclosing_fq or "", sub.start_byte),
                                     )
+                                    router_auth.pop(vname, None)
 
             elif node.type == "composite_literal" and has_cobra:
                 tnode = node.child_by_field_name("type")

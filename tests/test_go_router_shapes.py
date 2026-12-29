@@ -290,6 +290,22 @@ _ATTACK_WIRING_CASES: list[tuple[str, dict[str, str], list[str]]] = [
         ),
         ["/x"],
     ),
+    (
+        "p4_05_embed_shadow_outer_router_call",
+        _gin_main(
+            '_ = r\ns := gin.New()\ns.Use(Guard())\n{\n\ts := NewServer()\n\ts.GET("/x", h)\n}\n_ = s',
+            _EMBED_SERVER,
+        ),
+        ["/x"],
+    ),
+    (
+        "p4_06_embed_shadow_outer_router_lit",
+        _gin_main(
+            '_ = r\ns := gin.New()\ns.Use(Guard())\n{\n\ts := &Server{Engine: gin.New()}\n\ts.GET("/x", h)\n}\n_ = s',
+            _EMBED_SERVER,
+        ),
+        ["/x"],
+    ),
 ]
 
 
