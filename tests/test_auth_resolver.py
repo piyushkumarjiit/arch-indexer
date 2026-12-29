@@ -3437,7 +3437,7 @@ def test_library_guard_without_line_stores_empty_string():
 
 
 def test_summarized_helper_preserves_refusal_line():
-    from arch_indexer.core.auth_resolver import HONO_SEMANTICS, NEXT_APP_SEMANTICS
+    from arch_indexer.core.auth_resolver import HONO_SEMANTICS, NEXT_ROUTE_SEMANTICS
 
     helper_throw = (
         "export function requireUser(req) {\n"
@@ -3456,7 +3456,7 @@ def test_summarized_helper_preserves_refusal_line():
     res_assign = resolve_guards(
         [GuardRef("GET", "src/route.ts")],
         _make_resolver({"src/route.ts": route_assign, "src/helper.ts": helper_throw}),
-        NEXT_APP_SEMANTICS,
+        NEXT_ROUTE_SEMANTICS,
     )
     assert res_assign.status == AUTH_STATUS_PROTECTED
     assert res_assign.auth_evidence == ["src/helper.ts:3"]
@@ -3470,7 +3470,7 @@ def test_summarized_helper_preserves_refusal_line():
     res_stmt = resolve_guards(
         [GuardRef("GET", "src/route.ts")],
         _make_resolver({"src/route.ts": route_stmt, "src/helper.ts": helper_throw}),
-        NEXT_APP_SEMANTICS,
+        NEXT_ROUTE_SEMANTICS,
     )
     assert res_stmt.status == AUTH_STATUS_PROTECTED
     assert res_stmt.auth_evidence == ["src/helper.ts:3"]
@@ -3494,7 +3494,7 @@ def test_summarized_helper_preserves_refusal_line():
 
 
 def test_finally_cleanup_does_not_overwrite_refusal_line():
-    from arch_indexer.core.auth_resolver import NEXT_APP_SEMANTICS
+    from arch_indexer.core.auth_resolver import NEXT_ROUTE_SEMANTICS
 
     src = (
         "export function GET(req) {\n"
@@ -3511,14 +3511,14 @@ def test_finally_cleanup_does_not_overwrite_refusal_line():
     res = resolve_guards(
         [GuardRef("GET", "src/route.ts")],
         _make_resolver({"src/route.ts": src}),
-        NEXT_APP_SEMANTICS,
+        NEXT_ROUTE_SEMANTICS,
     )
     assert res.status == AUTH_STATUS_PROTECTED
     assert res.auth_evidence == ["src/route.ts:4"]
 
 
 def test_non_refusal_helper_inside_refusal_does_not_overwrite_line():
-    from arch_indexer.core.auth_resolver import NEXT_APP_SEMANTICS
+    from arch_indexer.core.auth_resolver import NEXT_ROUTE_SEMANTICS
 
     format_src = (
         "export function formatError(req) {\n"
@@ -3538,7 +3538,7 @@ def test_non_refusal_helper_inside_refusal_does_not_overwrite_line():
     res_next = resolve_guards(
         [GuardRef("GET", "src/route.ts")],
         _make_resolver({"src/route.ts": next_route, "src/format.ts": format_src}),
-        NEXT_APP_SEMANTICS,
+        NEXT_ROUTE_SEMANTICS,
     )
     assert res_next.status == AUTH_STATUS_PROTECTED
     assert res_next.auth_evidence == ["src/route.ts:3"]
@@ -3554,7 +3554,7 @@ def test_non_refusal_helper_inside_refusal_does_not_overwrite_line():
     res_throw = resolve_guards(
         [GuardRef("GET", "src/route.ts")],
         _make_resolver({"src/route.ts": throw_route, "src/format.ts": format_src}),
-        NEXT_APP_SEMANTICS,
+        NEXT_ROUTE_SEMANTICS,
     )
     assert res_throw.status == AUTH_STATUS_PROTECTED
     assert res_throw.auth_evidence == ["src/route.ts:3"]
@@ -3578,7 +3578,7 @@ def test_non_refusal_helper_inside_refusal_does_not_overwrite_line():
 
 
 def test_send_inside_declaration_or_condition_and_caught_throw_in_helper():
-    from arch_indexer.core.auth_resolver import NEXT_APP_SEMANTICS
+    from arch_indexer.core.auth_resolver import NEXT_ROUTE_SEMANTICS
 
     decl_guard = (
         "export function guard(req, res, next) {\n"
@@ -3631,14 +3631,14 @@ def test_send_inside_declaration_or_condition_and_caught_throw_in_helper():
     res_caught = resolve_guards(
         [GuardRef("GET", "src/route.ts")],
         _make_resolver({"src/route.ts": caught_helper}),
-        NEXT_APP_SEMANTICS,
+        NEXT_ROUTE_SEMANTICS,
     )
     assert res_caught.status == AUTH_STATUS_PROTECTED
     assert res_caught.auth_evidence == ["src/route.ts:10"]
 
 
 def test_next_exits_abort_rejected_promise_and_catch_swallow_lines():
-    from arch_indexer.core.auth_resolver import NEXT_APP_SEMANTICS
+    from arch_indexer.core.auth_resolver import NEXT_ROUTE_SEMANTICS
 
     libs = {
         "redirect": ResolvedTarget(
@@ -3674,7 +3674,7 @@ def test_next_exits_abort_rejected_promise_and_catch_swallow_lines():
         res = resolve_guards(
             [GuardRef("GET", "src/route.ts")],
             _make_resolver({"src/route.ts": src}, libraries=libs),
-            NEXT_APP_SEMANTICS,
+            NEXT_ROUTE_SEMANTICS,
         )
         assert res.status == AUTH_STATUS_PROTECTED
         assert res.auth_evidence == ["src/route.ts:3"]
@@ -3692,7 +3692,7 @@ def test_next_exits_abort_rejected_promise_and_catch_swallow_lines():
     res_rej = resolve_guards(
         [GuardRef("GET", "src/route.ts")],
         _make_resolver({"src/route.ts": promise_reject_src}),
-        NEXT_APP_SEMANTICS,
+        NEXT_ROUTE_SEMANTICS,
     )
     assert res_rej.status == AUTH_STATUS_PROTECTED
     assert res_rej.auth_evidence == ["src/route.ts:4"]
@@ -3714,7 +3714,7 @@ def test_next_exits_abort_rejected_promise_and_catch_swallow_lines():
         res_swallow = resolve_guards(
             [GuardRef("GET", "src/route.ts")],
             _make_resolver({"src/route.ts": swallow_src}),
-            NEXT_APP_SEMANTICS,
+            NEXT_ROUTE_SEMANTICS,
         )
         assert res_swallow.status == AUTH_STATUS_PROTECTED
         assert res_swallow.auth_evidence == ["src/route.ts:8"]
