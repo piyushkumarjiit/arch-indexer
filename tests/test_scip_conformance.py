@@ -1309,12 +1309,7 @@ def test_csharp_invocations_and_generics_are_real_calls_not_mentions(tmp_path: P
         "  }\n"
         "}\n"
     )
-    lib_src = (
-        "class Svc {\n"
-        "  public void Bar() {}\n"
-        "  public void Gen<T>() {}\n"
-        "}\n"
-    )
+    lib_src = "class Svc {\n  public void Bar() {}\n  public void Gen<T>() {}\n}\n"
     app_sha = _write_repo_file(repo, "App.cs", app_src)
     lib_sha = _write_repo_file(repo, "Svc.cs", lib_src)
 
@@ -1368,7 +1363,10 @@ def test_csharp_invocations_and_generics_are_real_calls_not_mentions(tmp_path: P
 
 def test_jsx_closing_tag_is_not_counted_as_call(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
-    app_src = "export function App() {\n  return (\n    <Widget>\n      <span />\n    </Widget>\n  );\n}\n"
+    app_src = (
+        "export function App() {\n  return (\n    <Widget>\n"
+        "      <span />\n    </Widget>\n  );\n}\n"
+    )
     widget_src = "export function Widget() {\n  return null;\n}\n"
     app_sha = _write_repo_file(repo, "App.tsx", app_src)
     widget_sha = _write_repo_file(repo, "Widget.tsx", widget_src)

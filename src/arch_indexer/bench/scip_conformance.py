@@ -154,7 +154,11 @@ def _terminal_name_node(node: Node | None) -> Node | None:
             node = node.child_by_field_name("name")
         elif ntype == "generic_function":
             node = node.child_by_field_name("function")
-        elif ntype in ("scoped_type_identifier", "jsx_namespace_name", "conditional_access_expression"):
+        elif ntype in (
+            "scoped_type_identifier",
+            "jsx_namespace_name",
+            "conditional_access_expression",
+        ):
             named = [c for c in node.children if c.is_named]
             node = named[-1] if named else None
         elif ntype in ("generic_type", "generic_name", "index_expression"):
