@@ -300,11 +300,13 @@ class ScopeOptions:
 
 @dataclass(frozen=True)
 class PrCheckOptions:
-    """Configurable PR check suppression options from ``.arch-indexer.toml`` ``[pr_check]``."""
+    """Configurable PR check options from ``.arch-indexer.toml`` ``[pr_check]``."""
 
     ignore_categories: tuple[str, ...] = ()
     ignore_paths: tuple[str, ...] = ()
     ignore_finding_ids: tuple[str, ...] = ()
+    sensitive_paths: tuple[str, ...] = ()
+    sensitive_parts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1094,6 +1096,8 @@ def load_rule_overrides(repo_path: Path | str) -> RepoRuleConfig:
     ignore_categories: tuple[str, ...] = ()
     ignore_paths: tuple[str, ...] = ()
     ignore_finding_ids: tuple[str, ...] = ()
+    sensitive_paths: tuple[str, ...] = ()
+    sensitive_parts: tuple[str, ...] = ()
     raw_pr_check = data.get("pr_check")
     if raw_pr_check is not None:
         if not isinstance(raw_pr_check, dict):
@@ -1104,6 +1108,12 @@ def load_rule_overrides(repo_path: Path | str) -> RepoRuleConfig:
         ignore_paths = _parse_string_list(raw_pr_check.get("ignore_paths"), "pr_check.ignore_paths")
         ignore_finding_ids = _parse_string_list(
             raw_pr_check.get("ignore_finding_ids"), "pr_check.ignore_finding_ids"
+        )
+        sensitive_paths = _parse_string_list(
+            raw_pr_check.get("sensitive_paths"), "pr_check.sensitive_paths"
+        )
+        sensitive_parts = _parse_string_list(
+            raw_pr_check.get("sensitive_parts"), "pr_check.sensitive_parts"
         )
 
     sidecars = parse_sink_overrides(data.get("sidecars"), section="sidecars")
@@ -1133,6 +1143,8 @@ def load_rule_overrides(repo_path: Path | str) -> RepoRuleConfig:
             ignore_categories=ignore_categories,
             ignore_paths=ignore_paths,
             ignore_finding_ids=ignore_finding_ids,
+            sensitive_paths=sensitive_paths,
+            sensitive_parts=sensitive_parts,
         ),
         external_sinks=external_sinks,
         sidecars=sidecars,

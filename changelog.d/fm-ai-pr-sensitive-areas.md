@@ -1,0 +1,1 @@
+- **pr-check sensitive areas**: Added optional `[pr_check]` `sensitive_paths` (glob list) and `sensitive_parts` (part name/ID list) in `.arch-indexer.toml`. When configured and touched, `pr-check` emits `sensitive_areas` in JSON (`"<area> (changed)"` or `"<area> (reached)"`) and a single `Sensitive areas touched:` line in Markdown without affecting findings or exit codes.

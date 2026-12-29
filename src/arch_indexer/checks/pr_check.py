@@ -25,7 +25,7 @@ import yaml
 
 from arch_indexer.blast_radius import compute_blast_radius
 from arch_indexer.checks.ai_audit import _is_infra_path, _is_public_allowlisted_route
-from arch_indexer.checks.arch import ArchCheckReport, check_arch
+from arch_indexer.checks.arch import ArchCheckReport, _resolve_mod_to_part, check_arch
 from arch_indexer.core.auth_status import (
     AUTH_STATUS_NOT_DETERMINED,
     AUTH_STATUS_OPTIONAL,
@@ -938,6 +938,99 @@ def _merge_blast_radius(head_br: dict[str, Any], del_br: dict[str, Any] | None) 
     }
 
 
+def _graph_file_to_mod(graph: Mapping[str, Any]) -> dict[str, str]:
+    return {
+        str(f["path"]): str(f["module_id"])
+        for f in graph.get("files", ())
+        if isinstance(f, Mapping) and f.get("path") and f.get("module_id")
+    }
+
+
+def _collect_sensitive_areas(
+    *,
+    pr_opts: Any,
+    changed_files: set[str],
+    rename_map: Mapping[str, str],
+    head_br: Mapping[str, Any],
+    del_br: Mapping[str, Any] | None,
+    repo: Path,
+    head_docs: Path,
+    head_graph: Mapping[str, Any],
+    repo_cfg: Any,
+    base_dir: Path,
+    base_docs: Path,
+    base_graph: Mapping[str, Any],
+    base_cfg: Any,
+) -> list[str]:
+    if not pr_opts.sensitive_paths and not pr_opts.sensitive_parts:
+        return []
+
+    touched_files = set(changed_files) | set(rename_map.keys())
+    reached_files = {
+        str(item["file_path"])
+        for br in (head_br, del_br)
+        if br
+        for key in ("impacted_symbols", "impacted_entrypoints")
+        for item in br.get(key, ())
+        if isinstance(item, Mapping) and item.get("file_path")
+    }
+
+    hits: dict[str, str] = {}
+    for pattern in pr_opts.sensitive_paths:
+        if any(matches_any_glob(f, (pattern,)) for f in touched_files):
+            hits[pattern] = "changed"
+        elif any(matches_any_glob(f, (pattern,)) for f in reached_files):
+            hits.setdefault(pattern, "reached")
+
+    if pr_opts.sensitive_parts:
+        head_m2p = _resolve_mod_to_part(repo, head_docs, head_graph, repo_cfg)
+        base_m2p = _resolve_mod_to_part(base_dir, base_docs, base_graph, base_cfg)
+        part_lookup: dict[str, str] = {}
+        for pid in (*head_m2p.values(), *base_m2p.values()):
+            part_lookup[pid] = pid
+            part_lookup[pid.removeprefix("part:")] = pid
+        for part in (*head_graph.get("parts", ()), *base_graph.get("parts", ())):
+            if isinstance(part, Mapping) and part.get("id"):
+                pid = str(part["id"])
+                part_lookup[pid] = pid
+                part_lookup[pid.removeprefix("part:")] = pid
+                if part.get("name"):
+                    part_lookup[str(part["name"])] = pid
+        for pname, _ in (*repo_cfg.part_overrides, *base_cfg.part_overrides):
+            part_lookup.setdefault(pname, f"part:{pname}")
+
+        head_f2m = _graph_file_to_mod(head_graph)
+        base_f2m = _graph_file_to_mod(base_graph)
+        changed_parts = {
+            pid
+            for pid in (
+                *(head_m2p.get(head_f2m[f]) for f in touched_files if f in head_f2m),
+                *(base_m2p.get(base_f2m[f]) for f in touched_files if f in base_f2m),
+            )
+            if pid
+        }
+        reached_parts = {
+            pid
+            for pid in (
+                *(head_m2p.get(m) for m in head_br.get("impacted_modules", ())),
+                *(base_m2p.get(m) for m in (del_br.get("impacted_modules", ()) if del_br else ())),
+            )
+            if pid
+        }
+        for name in pr_opts.sensitive_parts:
+            pid = part_lookup.get(name)
+            if pid is None:
+                raise ValueError(
+                    f".arch-indexer.toml: pr_check.sensitive_parts references unknown part {name!r}"
+                )
+            if pid in changed_parts:
+                hits[name] = "changed"
+            elif pid in reached_parts:
+                hits.setdefault(name, "reached")
+
+    return [f"{label} ({how})" for label, how in hits.items()]
+
+
 def _evaluate_passed(findings: Sequence[dict[str, Any]], fail_on: str) -> bool:
     if fail_on == "none":
         return True
@@ -1040,6 +1133,7 @@ def run_pr_check(
             },
             "limitations": [],
             "coverage_diagnostics": [],
+            "sensitive_areas": [],
         }
 
     with tempfile.TemporaryDirectory(prefix="arch-pr-check-") as tmp:
@@ -1215,6 +1309,21 @@ def run_pr_check(
         findings.extend(_collect_new_boundary_findings(base_graph, head_graph))
 
     pr_opts = repo_cfg.pr_check_options
+    sensitive_areas = _collect_sensitive_areas(
+        pr_opts=pr_opts,
+        changed_files=changed_files,
+        rename_map=rename_map,
+        head_br=head_br,
+        del_br=del_br,
+        repo=repo,
+        head_docs=head_docs,
+        head_graph=head_graph,
+        repo_cfg=repo_cfg,
+        base_dir=base_dir,
+        base_docs=base_docs,
+        base_graph=base_graph,
+        base_cfg=base_cfg,
+    )
     _apply_suppressions(
         findings,
         pr_opts.ignore_categories,
@@ -1267,4 +1376,5 @@ def run_pr_check(
             *([login_limitation] if login_limitation else ()),
         ],
         "coverage_diagnostics": coverage_diagnostics,
+        "sensitive_areas": sensitive_areas,
     }

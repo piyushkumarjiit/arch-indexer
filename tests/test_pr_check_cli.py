@@ -546,3 +546,50 @@ def test_markdown_footer_feedback_placeholders_survive_rendering() -> None:
         "Maintainers/reviewers can label findings via /arch-fp <id> [reason], "
         "/arch-tp <id>, or /arch-miss <category> <description>."
     )
+
+
+def test_pr_check_render_sensitive_areas_and_escaping() -> None:
+    base_report = _sample_report([])
+    md_plain = format_pr_check_markdown(base_report)
+    assert "Sensitive areas touched" not in md_plain
+
+    report_with_empty = {**base_report, "sensitive_areas": []}
+    assert format_pr_check_markdown(report_with_empty) == md_plain
+
+    report_with_areas = {
+        **base_report,
+        "sensitive_areas": ["auth/** (changed)", "billing|core (reached)"],
+    }
+    md_areas = format_pr_check_markdown(report_with_areas)
+    assert "Sensitive areas touched: `auth/**` (changed), `billing\\|core` (reached)" in md_areas
+
+
+def test_pr_check_cli_sensitive_areas_advisory_with_fail_on_all(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _init_repo(tmp_path)
+    _commit(
+        repo,
+        {
+            ".arch-indexer.toml": '[pr_check]\nsensitive_paths = ["auth/**"]\n',
+            "auth/login.py": "def login():\n    return True\n",
+        },
+        "touch auth",
+    )
+    capsys.readouterr()
+    rc = main(
+        [
+            "pr-check",
+            str(repo),
+            "--base",
+            "HEAD^1",
+            "--offline",
+            "--format",
+            "both",
+            "--fail-on",
+            "all",
+        ]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "Sensitive areas touched: `auth/**` (changed)" in out

@@ -1107,3 +1107,114 @@ def test_ambiguous_tier1_does_not_block_tier2_pairing() -> None:
         changed_symbols={"app_a.routes.list_a", "app_c.routes.list_c"},
     )
     assert findings_public == []
+
+
+def test_sensitive_paths_changed_reached_rename_and_unconfigured(tmp_path: Path) -> None:
+    repo = _init_repo(
+        tmp_path,
+        {
+            "shared/util.py": "def helper():\n    return 1\n",
+            "auth/login.py": (
+                "from shared.util import helper\ndef do_login():\n    return helper()\n"
+            ),
+            "auth/legacy.py": "def old_auth():\n    return True\n",
+            "other/ok.py": "def ok():\n    return 2\n",
+        },
+    )
+    _commit_files(repo, {"other/ok.py": "def ok():\n    return 3\n"}, "unconfigured edit")
+    unconfigured = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True)
+    assert unconfigured["sensitive_areas"] == []
+
+    # Configure sensitive_paths including a glob that matches no files today.
+    _commit_files(
+        repo,
+        {
+            ".arch-indexer.toml": ('[pr_check]\nsensitive_paths = ["auth/**", "nonexistent/**"]\n'),
+            "shared/util.py": "def helper():\n    return 99\n",
+        },
+        "reach auth via shared util",
+    )
+    reached = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True, fail_on="all")
+    assert reached["sensitive_areas"] == ["auth/** (reached)"]
+    assert reached["summary"]["passed"] is True
+
+    # Directly change a file in auth/ -> changed (not reached).
+    _commit_files(
+        repo,
+        {
+            "auth/login.py": (
+                "from shared.util import helper\ndef do_login():\n    return helper() + 1\n"
+            )
+        },
+        "edit auth directly",
+    )
+    changed = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True, fail_on="all")
+    assert changed["sensitive_areas"] == ["auth/** (changed)"]
+    assert changed["summary"]["passed"] is True
+
+    # Rename a file out of auth/ -> old path still counts as changed.
+    _git(repo, "mv", "auth/legacy.py", "other/legacy.py")
+    _git(repo, "commit", "-m", "move file out of auth")
+    moved_out = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True)
+    assert moved_out["sensitive_areas"] == ["auth/** (changed)"]
+
+
+def test_sensitive_parts_and_config_validation(tmp_path: Path) -> None:
+    repo = _init_repo(
+        tmp_path,
+        {
+            ".arch-indexer.toml": (
+                '[parts.auth]\npaths = ["auth/**"]\n[pr_check]\nsensitive_parts = ["auth"]\n'
+            ),
+            "shared/__init__.py": "",
+            "shared/util.py": "def helper():\n    return 1\n",
+            "auth/__init__.py": "",
+            "auth/login.py": (
+                "from shared.util import helper\ndef do_login():\n    return helper()\n"
+            ),
+        },
+    )
+    _commit_files(repo, {"shared/util.py": "def helper():\n    return 2\n"}, "reach auth part")
+    reached = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True)
+    assert reached["sensitive_areas"] == ["auth (reached)"]
+
+    _commit_files(
+        repo,
+        {
+            "auth/login.py": (
+                "from shared.util import helper\ndef do_login():\n    return helper() + 1\n"
+            )
+        },
+        "change auth part",
+    )
+    changed = run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True)
+    assert changed["sensitive_areas"] == ["auth (changed)"]
+
+    # Unknown part name raises ValueError.
+    _commit_files(
+        repo,
+        {
+            ".arch-indexer.toml": (
+                '[parts.auth]\npaths = ["auth/**"]\n'
+                '[pr_check]\nsensitive_parts = ["does_not_exist"]\n'
+            ),
+            "shared/util.py": "def helper():\n    return 3\n",
+        },
+        "unknown sensitive part",
+    )
+    with pytest.raises(ValueError, match="does_not_exist"):
+        run_pr_check(repo, base="HEAD^1", head="HEAD", offline=True)
+
+    # Wrong TOML types raise ValueError.
+    bad_repo = tmp_path / "bad_cfg"
+    bad_repo.mkdir()
+    (bad_repo / ".arch-indexer.toml").write_text(
+        '[pr_check]\nsensitive_paths = "auth/**"\n', encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="sensitive_paths"):
+        load_rule_overrides(bad_repo)
+    (bad_repo / ".arch-indexer.toml").write_text(
+        "[pr_check]\nsensitive_parts = [123]\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="sensitive_parts"):
+        load_rule_overrides(bad_repo)

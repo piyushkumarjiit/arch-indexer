@@ -39,6 +39,13 @@ def _code(value: Any) -> str:
     return f"`{_table_safe(value)}`"
 
 
+def _format_sensitive_area(item: str) -> str:
+    for suffix in (" (changed)", " (reached)"):
+        if item.endswith(suffix):
+            return f"{_code(item[: -len(suffix)])}{suffix}"
+    return _code(item)
+
+
 def _sort_findings(findings: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     return sorted(
         findings,
@@ -238,9 +245,10 @@ def format_pr_check_markdown(report: Mapping[str, Any]) -> str:
         for d in (report.get("coverage_diagnostics") or ())
         if isinstance(d, Mapping) and str(d.get("reason", "")) in _COVERAGE_WARNING_REASONS
     ]
+    sensitive_areas = [str(a) for a in (report.get("sensitive_areas") or ()) if a]
 
     if report.get("status") == "no_code_changes" or (
-        not active and not entrypoints and not coverage_warnings
+        not active and not entrypoints and not coverage_warnings and not sensitive_areas
     ):
         return (
             f"{_STICKY_MARKER}\n"
@@ -278,6 +286,9 @@ def format_pr_check_markdown(report: Mapping[str, Any]) -> str:
         )
         + " |",
     ]
+    if sensitive_areas:
+        rendered_areas = ", ".join(_format_sensitive_area(a) for a in sensitive_areas)
+        body_lines.extend(["", f"Sensitive areas touched: {rendered_areas}"])
 
     in_diff = _sort_findings([f for f in active if f.get("in_diff")])
     untouched = _sort_findings([f for f in active if not f.get("in_diff")])
