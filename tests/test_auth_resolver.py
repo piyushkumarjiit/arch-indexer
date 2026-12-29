@@ -3515,3 +3515,63 @@ def test_finally_cleanup_does_not_overwrite_refusal_line():
     )
     assert res.status == AUTH_STATUS_PROTECTED
     assert res.auth_evidence == ["src/route.ts:4"]
+
+
+def test_non_refusal_helper_inside_refusal_does_not_overwrite_line():
+    from arch_indexer.core.auth_resolver import NEXT_APP_SEMANTICS
+
+    format_src = (
+        "export function formatError(req) {\n"
+        "  return { error: 'unauthorized' };\n"
+        "}\n"
+        "export const formatArrow = (req) => ({ error: 'unauthorized' });\n"
+    )
+
+    next_route = (
+        "export function GET(req) {\n"
+        "  if (!req.user) {\n"
+        "    return NextResponse.json(formatError(req), { status: 401 });\n"
+        "  }\n"
+        "  return Response.json({ ok: true });\n"
+        "}\n"
+    )
+    res_next = resolve_guards(
+        [GuardRef("GET", "src/route.ts")],
+        _make_resolver({"src/route.ts": next_route, "src/format.ts": format_src}),
+        NEXT_APP_SEMANTICS,
+    )
+    assert res_next.status == AUTH_STATUS_PROTECTED
+    assert res_next.auth_evidence == ["src/route.ts:3"]
+
+    throw_route = (
+        "export function GET(req) {\n"
+        "  if (!req.user) {\n"
+        "    throw new UnauthorizedError(formatArrow(req));\n"
+        "  }\n"
+        "  return Response.json({ ok: true });\n"
+        "}\n"
+    )
+    res_throw = resolve_guards(
+        [GuardRef("GET", "src/route.ts")],
+        _make_resolver({"src/route.ts": throw_route, "src/format.ts": format_src}),
+        NEXT_APP_SEMANTICS,
+    )
+    assert res_throw.status == AUTH_STATUS_PROTECTED
+    assert res_throw.auth_evidence == ["src/route.ts:3"]
+
+    express_guard = (
+        "export function guard(req, res, next) {\n"
+        "  if (!req.user) {\n"
+        "    res.status(401).json(formatError(req));\n"
+        "    return;\n"
+        "  }\n"
+        "  next();\n"
+        "}\n"
+    )
+    res_exp = resolve_guards(
+        [GuardRef("guard", "src/auth.ts")],
+        _make_resolver({"src/auth.ts": express_guard, "src/format.ts": format_src}),
+        EXPRESS_SEMANTICS,
+    )
+    assert res_exp.status == AUTH_STATUS_PROTECTED
+    assert res_exp.auth_evidence == ["src/auth.ts:3"]

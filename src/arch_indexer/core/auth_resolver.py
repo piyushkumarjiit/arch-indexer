@@ -565,6 +565,15 @@ class TypeScriptReader:
         finally:
             self.env = self.env.parents
 
+    def _is_refusal(self, v: Val) -> bool:
+        if v.kind == "promise":
+            if not v.data[0]:
+                return v.data[1].kind == "err" and bool(v.data[1].data)
+            v = v.data[1]
+        if self.ctx.framework.nest_guard:
+            return v.kind == "lit" and v.data is False
+        return v.kind == "resp" and v.data is True
+
     def stmt(self, n: Node | None) -> None:
         t = n.type if n else "comment"
         if t in {"statement_block", "else_clause"}:
@@ -575,13 +584,14 @@ class TypeScriptReader:
             if not was_sent and self.fp and n is not None:
                 self.at = f"{self.fp}:{n.start_point[0] + 1}"
             self.ev(_kids(n)[0])
-            if was_sent:
+            if was_sent or not self.sent:
                 self.at = prev_at
         elif t in {"return_statement", "throw_statement"}:
             was_sent = self.sent
             prev_at = self.at
             val = self.ev(_kids(n)[0]) if _kids(n) else UNDEF
-            if not was_sent and self.fp and n is not None and self.at == prev_at:
+            is_refusal = t == "throw_statement" or bool(self.sent) or self._is_refusal(val)
+            if is_refusal and not was_sent and self.fp and n is not None and self.at == prev_at:
                 self.at = f"{self.fp}:{n.start_point[0] + 1}"
             raise _Exit(t.split("_")[0], val)
         elif t == "if_statement":
@@ -1216,7 +1226,7 @@ class TypeScriptReader:
             last = i == len(found) - 1
             if last or (self._choose_kind("cmp") if "cmp" in seen else self.choose()):
                 self.seen |= seen
-                if at:
+                if at and not self.sent and (how == "throw" or self._is_refusal(val)):
                     self.at = at
                 if how == "return":
                     return val
@@ -1249,7 +1259,7 @@ class TypeScriptReader:
                 key = repr((how, val, "id" in self.seen, "cmp" in self.seen))
                 old = found.setdefault(key, [how, val, set(), ""])
                 old[2].update(self.seen)
-                if self.at and not old[3]:
+                if self.at and not old[3] and (how == "throw" or self._is_refusal(val)):
                     old[3] = self.at
                 if how == "unresolved":
                     return [tuple(old)]
@@ -1420,7 +1430,14 @@ class TypeScriptReader:
                 was_sent = self.sent
                 prev_at = self.at
                 got = self.ev(body)
-                if not was_sent and self.fp and body is not None and self.at == prev_at:
+                is_refusal = bool(self.sent) or self._is_refusal(got)
+                if (
+                    is_refusal
+                    and not was_sent
+                    and self.fp
+                    and body is not None
+                    and self.at == prev_at
+                ):
                     self.at = f"{self.fp}:{body.start_point[0] + 1}"
                 return got
             self.stmt(body)
