@@ -248,17 +248,18 @@ def build_inventory(
             "authenticated": authenticated,
             "unprotected_mutating": unprotected_mutating,
             "login_status": login_status,
-            "login_proof": login_proof(
-                {**row, "login_status": login_status},
-                lang,
-                guard_at=guard_at,
-            ),
             "data_stores": data_stores,
             "external_sinks": external_sinks,
             "sidecars": sidecars,
             "shared_resources": shared_resources,
             "dataflow_taint_count": taint_counts.get(ep_id, 0),
         }
+        if ep_kind == "http":
+            item_dict["login_proof"] = login_proof(
+                {**row, "login_status": login_status},
+                lang,
+                guard_at=guard_at,
+            )
         rp = route_proof(row, lang)
         if rp is not None:
             item_dict["route_proof"] = rp

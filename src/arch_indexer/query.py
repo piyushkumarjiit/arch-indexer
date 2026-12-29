@@ -279,14 +279,15 @@ def _entrypoint_dict(
         "symbol_fqname": row["symbol_fqname"],
         "auth_symbols": _json_list(row["auth_symbols_json"]),
         "login_status": login_status,
-        "login_proof": login_proof(
-            {**row, "login_status": login_status},
-            lang,
-            guard_at=guard_at,
-        ),
         "confidence": row.get("confidence"),
         "module": module,
     }
+    if str(row["kind"] or "").strip().lower() == "http":
+        item["login_proof"] = login_proof(
+            {**row, "login_status": login_status},
+            lang,
+            guard_at=guard_at,
+        )
     rp = route_proof(row, lang)
     if rp is not None:
         item["route_proof"] = rp

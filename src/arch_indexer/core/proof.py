@@ -87,11 +87,12 @@ def login_proof(row: Mapping[str, Any], lang: str = "", guard_at: str = "") -> s
 
     if status == AUTH_STATUS_PUBLIC:
         reason = row.get("auth_status_reason")
-        where = (
-            "no_guard_decorator_found"
-            if reason == AUTH_REASON_NO_GUARD_DECORATOR
-            else "no_guard_found"
-        )
+        if row.get("auth_status") != AUTH_STATUS_PUBLIC:
+            where = "marked_anonymous"
+        elif reason == AUTH_REASON_NO_GUARD_DECORATOR:
+            where = "no_guard_decorator_found"
+        else:
+            where = "no_guard_found"
         return label("rule", rule_name, where=where)
 
     reason = row.get("auth_status_reason")
@@ -102,10 +103,10 @@ def login_proof(row: Mapping[str, Any], lang: str = "", guard_at: str = "") -> s
 
 
 def _has_tables(conn: sqlite3.Connection, *names: str) -> bool:
-    placeholders = ", ".join("?" for _ in names)
     rows = conn.execute(
-        f"SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ({placeholders})",
-        names,
+        "SELECT name FROM sqlite_master WHERE type = 'table' "
+        "AND name IN (SELECT value FROM json_each(?))",
+        (json.dumps(list(names)),),
     ).fetchall()
     return len(rows) == len(names)
 
@@ -170,10 +171,10 @@ def decorator_guard_lines(
         return {}
 
     fq_list = sorted(fqnames)
-    sym_ph = ", ".join("?" for _ in fq_list)
     sym_rows = conn.execute(
-        f"SELECT fqname, name, file_path, start_line FROM symbols WHERE fqname IN ({sym_ph})",
-        fq_list,
+        "SELECT fqname, name, file_path, start_line FROM symbols "
+        "WHERE fqname IN (SELECT value FROM json_each(?))",
+        (json.dumps(fq_list),),
     ).fetchall()
     if not sym_rows:
         return {}
@@ -193,11 +194,11 @@ def decorator_guard_lines(
         return {}
 
     fp_list = sorted(file_paths)
-    fp_ph = ", ".join("?" for _ in fp_list)
     fact_rows = conn.execute(
-        f"SELECT file_path, line, name_text, name_fqname, extra_json "
-        f"FROM facts WHERE kind = 'decorator' AND file_path IN ({fp_ph})",
-        fp_list,
+        "SELECT file_path, line, name_text, name_fqname, extra_json "
+        "FROM facts WHERE kind = 'decorator' "
+        "AND file_path IN (SELECT value FROM json_each(?))",
+        (json.dumps(fp_list),),
     ).fetchall()
     if not fact_rows:
         return {}

@@ -433,3 +433,95 @@ def test_cli_mcp_inventory_parity_and_compact_json(tmp_path: Path) -> None:
         assert '", "' not in raw_text
     finally:
         handlers.close()
+
+
+def test_command_and_job_rows_have_no_login_proof(tmp_path: Path) -> None:
+    repo = tmp_path / "jobs"
+    repo.mkdir()
+    (repo / "tasks.py").write_text("def run():\n    return None\n", encoding="utf-8")
+    store = _index(repo, tmp_path / "cache")
+    try:
+        with IndexStore(store.db_path) as rw:
+            rw.conn.execute(
+                "INSERT INTO entrypoints(kind, name, method, route_or_trigger, file_path, line, "
+                "symbol_fqname, auth_symbols_json, auth_status) VALUES "
+                "('command', 'run', '', 'run', 'tasks.py', 1, 'tasks.run', '[]', NULL),"
+                "('job', 'run', '', 'nightly', 'tasks.py', 1, 'tasks.run', '[]', NULL),"
+                "('http', 'run', 'GET', '/run', 'tasks.py', 1, 'tasks.run', '[]', 'public')"
+            )
+            rw.conn.commit()
+        eps, _ = query_entrypoints(store.conn)
+        inv = build_inventory(store.conn)
+    finally:
+        store.close()
+    by_kind = {ep["kind"]: ep for ep in eps}
+    assert "login_proof" not in by_kind["command"]
+    assert "login_proof" not in by_kind["job"]
+    assert by_kind["http"]["login_proof"] == "rule:python.login no_guard_found"
+    inv_by_kind = {item["kind"]: item for item in inv["items"]}
+    assert "login_proof" not in inv_by_kind["command"]
+    assert "login_proof" not in inv_by_kind["job"]
+    assert inv_by_kind["http"]["login_proof"] == "rule:python.login no_guard_found"
+
+
+def test_public_only_because_marked_anonymous_says_marked_anonymous() -> None:
+    assert (
+        login_proof(
+            {
+                "auth_status": AUTH_STATUS_NOT_DETERMINED,
+                "auth_status_reason": AUTH_REASON_UNRESOLVED_GUARD,
+                "login_status": AUTH_STATUS_PUBLIC,
+            },
+            "python",
+        )
+        == "rule:python.login marked_anonymous"
+    )
+    assert (
+        login_proof(
+            {"auth_status": None, "login_status": AUTH_STATUS_PUBLIC},
+            "python",
+        )
+        == "rule:python.login marked_anonymous"
+    )
+    assert (
+        login_proof(
+            {"auth_status": AUTH_STATUS_PUBLIC, "login_status": AUTH_STATUS_PUBLIC},
+            "python",
+        )
+        == "rule:python.login no_guard_found"
+    )
+
+
+def test_decorator_guard_lines_with_40000_symbol_names() -> None:
+    from arch_indexer.core.proof import decorator_guard_lines
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE symbols (fqname TEXT, name TEXT, file_path TEXT, start_line INTEGER)"
+    )
+    conn.execute(
+        "CREATE TABLE facts (kind TEXT, file_path TEXT, line INTEGER, name_text TEXT, "
+        "name_fqname TEXT, extra_json TEXT)"
+    )
+    count = 40000
+    conn.executemany(
+        "INSERT INTO symbols VALUES (?, ?, ?, 2)",
+        [(f"m{i}.v{i}", f"v{i}", f"m{i}.py") for i in range(count)],
+    )
+    conn.executemany(
+        "INSERT INTO facts VALUES ('decorator', ?, 1, 'login_required', "
+        "'flask_login.login_required', ?)",
+        [
+            (f"m{i}.py", json.dumps({"target_line": 2, "target_name": f"v{i}"}))
+            for i in range(count)
+        ],
+    )
+    rows = [
+        {"id": i, "symbol_fqname": f"m{i}.v{i}", "auth_symbols_json": '["login_required"]'}
+        for i in range(count)
+    ]
+    hits = decorator_guard_lines(conn, rows)
+    conn.close()
+    assert len(hits) == count
+    assert hits[0] == "m0.py:1"
+    assert hits[count - 1] == f"m{count - 1}.py:1"
