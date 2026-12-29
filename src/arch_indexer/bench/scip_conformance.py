@@ -10,8 +10,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from tree_sitter import Node
+
+from arch_indexer.facts.columns import LineColumns
+from arch_indexer.storage.state import _parser_for_suffix
+
 _REEXPORT_FILES = frozenset({"__init__.py", "index.ts", "index.tsx", "index.js", "mod.rs"})
 _CONSTRUCTOR_KINDS = frozenset({"class", "struct", "interface", "record"})
+_CONSTRUCTOR_NAMES = frozenset({"<constructor>", "__init__"})
 _COVERAGE_FLOOR = 0.50
 
 
@@ -87,9 +93,20 @@ def _load_index(db_path: Path) -> dict[str, Any]:
         unresolved = {
             (r[0], int(r[1])) for r in conn.execute("SELECT file_path, line FROM unresolved_refs")
         }
+        call_ref_cols: dict[tuple[str, str, int], list[int]] = defaultdict(list)
+        for r in conn.execute(
+            "SELECT symbol_fqname, file_path, line, col FROM \"references\" WHERE ref_kind = 'call'"
+        ):
+            call_ref_cols[(r[0], r[1], int(r[2]))].append(int(r[3]))
     finally:
         conn.close()
-    return {"files": files, "symbols": symbols, "edges": edges, "unresolved": unresolved}
+    return {
+        "files": files,
+        "symbols": symbols,
+        "edges": edges,
+        "unresolved": unresolved,
+        "call_ref_cols": call_ref_cols,
+    }
 
 
 def _short_name(fqname: str) -> str:
@@ -99,6 +116,222 @@ def _short_name(fqname: str) -> str:
 
 def _is_reexport(path: str) -> bool:
     return Path(path).name in _REEXPORT_FILES
+
+
+_TERMINAL_NAME_TYPES = frozenset(
+    {
+        "identifier",
+        "property_identifier",
+        "private_property_identifier",
+        "field_identifier",
+        "type_identifier",
+        "jsx_identifier",
+        "super",
+        "this",
+    }
+)
+
+
+def _terminal_name_node(node: Node | None) -> Node | None:
+    """Unwrap dotted, generic, or parenthesized targets to the called name node."""
+    while node is not None:
+        ntype = node.type
+        if ntype in _TERMINAL_NAME_TYPES:
+            return node
+        if ntype == "attribute":
+            node = node.child_by_field_name("attribute")
+        elif ntype == "member_expression":
+            node = node.child_by_field_name("property")
+        elif ntype in ("field_access", "selector_expression", "field_expression"):
+            node = node.child_by_field_name("field")
+        elif ntype in (
+            "scoped_identifier",
+            "member_access_expression",
+            "qualified_name",
+            "qualified_type",
+            "member_binding_expression",
+        ):
+            node = node.child_by_field_name("name")
+        elif ntype == "generic_function":
+            node = node.child_by_field_name("function")
+        elif ntype in (
+            "scoped_type_identifier",
+            "jsx_namespace_name",
+            "conditional_access_expression",
+        ):
+            named = [c for c in node.children if c.is_named]
+            node = named[-1] if named else None
+        elif ntype in ("generic_type", "generic_name", "index_expression"):
+            named = [c for c in node.children if c.is_named]
+            node = named[0] if named else None
+        elif ntype in ("parenthesized_expression", "non_null_expression"):
+            named = [c for c in node.children if c.is_named]
+            node = named[0] if len(named) == 1 else None
+        else:
+            return None
+    return None
+
+
+def _extract_call_positions(
+    root: Node, lines: LineColumns
+) -> tuple[set[tuple[int, int]], list[tuple[tuple[int, int], tuple[int, int]]]]:
+    """Collect (1-based line, 0-based str col) of call targets and unparsed spans."""
+    positions: set[tuple[int, int]] = set()
+    uncertain_spans: list[tuple[tuple[int, int], tuple[int, int]]] = []
+    pending: list[Node] = [root]
+    while pending:
+        node = pending.pop()
+        ntype = node.type
+        target: Node | None = None
+        if ntype in ("call", "call_expression", "invocation_expression"):
+            target = _terminal_name_node(node.child_by_field_name("function"))
+        elif ntype == "new_expression":
+            target = _terminal_name_node(node.child_by_field_name("constructor"))
+        elif ntype == "decorator":
+            named = [c for c in node.children if c.is_named]
+            if named and named[0].type not in ("call", "call_expression"):
+                target = _terminal_name_node(named[0])
+        elif ntype in (
+            "jsx_self_closing_element",
+            "jsx_opening_element",
+            "method_invocation",
+            "annotation",
+            "marker_annotation",
+        ):
+            target = _terminal_name_node(node.child_by_field_name("name"))
+        elif ntype == "object_creation_expression":
+            target = _terminal_name_node(node.child_by_field_name("type"))
+        elif ntype == "explicit_constructor_invocation":
+            target = _terminal_name_node(node.child_by_field_name("constructor"))
+        elif ntype == "type_conversion_expression":
+            type_node = node.child_by_field_name("type")
+            if type_node is not None and type_node.type == "generic_type":
+                target = _terminal_name_node(type_node)
+        elif ntype == "macro_invocation":
+            target = _terminal_name_node(node.child_by_field_name("macro"))
+            for child in node.children:
+                if child.type == "token_tree":
+                    sr, sb = child.start_point
+                    er, eb = child.end_point
+                    uncertain_spans.append(
+                        ((sr + 1, lines.col(sr, sb)), (er + 1, lines.col(er, eb)))
+                    )
+
+        if target is not None:
+            row, byte_col = target.start_point
+            positions.add((row + 1, lines.col(row, byte_col)))
+
+        for child in node.children:
+            if child.is_named:
+                pending.append(child)
+    return positions, uncertain_spans
+
+
+class _SourceCallCache:
+    """Lazily parse source files with tree-sitter and report unreadable/unparsed files."""
+
+    def __init__(self, repo_root: Path | None) -> None:
+        self._repo_root = repo_root
+        self._cache: dict[
+            str, tuple[set[tuple[int, int]], list[tuple[tuple[int, int], tuple[int, int]]]] | None
+        ] = {}
+        self.unparsed_files: list[str] = []
+
+    def classify_call(self, file_path: str, line: int, cols: list[int]) -> str:
+        if self._repo_root is None:
+            return "call"
+        if not cols:
+            return "uncertain"
+        parsed = self._get_positions(file_path)
+        if parsed is None:
+            return "uncertain"
+        positions, uncertain_spans = parsed
+        if any((line, col) in positions for col in cols):
+            return "call"
+        if any(start <= (line, col) <= end for col in cols for start, end in uncertain_spans):
+            return "uncertain"
+        return "mention"
+
+    def _get_positions(
+        self, file_path: str
+    ) -> tuple[set[tuple[int, int]], list[tuple[tuple[int, int], tuple[int, int]]]] | None:
+        if file_path in self._cache:
+            return self._cache[file_path]
+        assert self._repo_root is not None
+        full_path = self._repo_root / file_path
+        try:
+            source_bytes = full_path.read_bytes()
+        except OSError:
+            self._cache[file_path] = None
+            self.unparsed_files.append(file_path)
+            return None
+        parser = _parser_for_suffix(Path(file_path).suffix.lower())
+        if parser is None:
+            self._cache[file_path] = None
+            self.unparsed_files.append(file_path)
+            return None
+        try:
+            tree = parser.parse(source_bytes)
+        except Exception:
+            self._cache[file_path] = None
+            self.unparsed_files.append(file_path)
+            return None
+        if tree is None or tree.root_node is None or tree.root_node.has_error:
+            self._cache[file_path] = None
+            self.unparsed_files.append(file_path)
+            return None
+        lines = LineColumns(source_bytes)
+        positions = _extract_call_positions(tree.root_node, lines)
+        self._cache[file_path] = positions
+        return positions
+
+
+def _build_constructor_map(
+    symbols: dict[str, list[dict[str, Any]]],
+) -> dict[tuple[str, str, int, int], _TargetSymbol]:
+    """Map constructor symbols (<constructor> / __init__) to their owning class target."""
+    classes_by_file: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for sym_list in symbols.values():
+        for s in sym_list:
+            if s["file_path"] and (s["kind"] or "") in _CONSTRUCTOR_KINDS:
+                classes_by_file[s["file_path"]].append(s)
+
+    ctor_map: dict[tuple[str, str, int, int], _TargetSymbol] = {}
+    for sym_list in symbols.values():
+        for s in sym_list:
+            short = _short_name(s["name"] or s["fqname"])
+            if short not in _CONSTRUCTOR_NAMES or not s["file_path"]:
+                continue
+            fp = s["file_path"]
+            fqname = s["fqname"]
+            candidates: list[dict[str, Any]] = []
+            if "." in fqname:
+                parent_fq = fqname.rsplit(".", 1)[0]
+                candidates = [
+                    c
+                    for c in symbols.get(parent_fq, ())
+                    if c["file_path"] == fp and (c["kind"] or "") in _CONSTRUCTOR_KINDS
+                ]
+            if not candidates:
+                candidates = [
+                    c
+                    for c in classes_by_file.get(fp, ())
+                    if c["start_line"] <= s["start_line"] <= c["end_line"]
+                ]
+            if not candidates:
+                continue
+            cls = min(
+                candidates,
+                key=lambda c: (c["end_line"] - c["start_line"], c["start_line"]),
+            )
+            ctor_map[(fqname, fp, int(s["start_line"]), int(s["end_line"]))] = _TargetSymbol(
+                file_path=cls["file_path"],
+                start_line=int(cls["start_line"]),
+                end_line=int(cls["end_line"]),
+                name=_short_name(cls["name"] or cls["fqname"]),
+                kind=cls["kind"] or "class",
+            )
+    return ctor_map
 
 
 def _classify_wrong(a_edge: _ResolvedEdge, b_edge: _ResolvedEdge) -> str:
@@ -168,6 +401,8 @@ def _collect_side_edges(
     *,
     compiler_only: bool,
     lang_files: set[str],
+    ctor_map: dict[tuple[str, str, int, int], _TargetSymbol] | None = None,
+    source_cache: _SourceCallCache | None = None,
 ) -> dict[str, Any]:
     in_repo: list[_ResolvedEdge] = []
     seen_keys: set[tuple[str, int, tuple[_TargetSymbol, ...]]] = set()
@@ -175,6 +410,8 @@ def _collect_side_edges(
     excluded_non_call = 0
     excluded_non_compiler_file = 0
     ambiguous_origin = 0
+    mentions = 0
+    uncertain = 0
 
     for edge in data["edges"]:
         fp = edge["file_path"]
@@ -200,9 +437,23 @@ def _collect_side_edges(
         valid_syms = [s for s in in_repo_syms if s["file_path"] in matching_sha_files]
         if not valid_syms:
             continue
-        targets = tuple(
-            sorted(
-                {
+
+        if compiler_only and source_cache is not None:
+            cols = data["call_ref_cols"].get((edge["callee_fqname"], fp, edge["line"]), [])
+            ref_kind = source_cache.classify_call(fp, edge["line"], cols)
+            if ref_kind == "mention":
+                mentions += 1
+                continue
+            if ref_kind == "uncertain":
+                uncertain += 1
+
+        target_set: set[_TargetSymbol] = set()
+        for s in valid_syms:
+            ctor_key = (s["fqname"], s["file_path"], int(s["start_line"]), int(s["end_line"]))
+            if ctor_map is not None and ctor_key in ctor_map:
+                target_set.add(ctor_map[ctor_key])
+            else:
+                target_set.add(
                     _TargetSymbol(
                         file_path=s["file_path"],
                         start_line=int(s["start_line"]),
@@ -210,8 +461,10 @@ def _collect_side_edges(
                         name=_short_name(s["name"] or edge["callee_fqname"]),
                         kind=s["kind"] or "",
                     )
-                    for s in valid_syms
-                },
+                )
+        targets = tuple(
+            sorted(
+                target_set,
                 key=lambda t: (t.file_path, t.start_line, t.end_line, t.name, t.kind),
             )
         )
@@ -234,43 +487,21 @@ def _collect_side_edges(
         "excluded_non_call": excluded_non_call,
         "excluded_non_compiler_file": excluded_non_compiler_file,
         "ambiguous_origin": ambiguous_origin,
+        "mentions": mentions,
+        "uncertain": uncertain,
     }
 
 
-def _score_language(
-    lang: str,
-    a_data: dict[str, Any],
-    b_data: dict[str, Any],
+def _match_edges(
+    a_edges_all: list[_ResolvedEdge],
+    b_edges_all: list[_ResolvedEdge],
+    b_unresolved: set[tuple[str, int]],
 ) -> dict[str, Any]:
-    a_lang = {p for p, f in a_data["files"].items() if f["language"] == lang}
-    b_lang = {p for p, f in b_data["files"].items() if f["language"] == lang}
-    all_lang_files = a_lang | b_lang
-    covered = {
-        p
-        for p in a_lang & b_lang
-        if a_data["files"][p]["tier"] == "scip"
-        and a_data["files"][p]["sha256"] == b_data["files"][p]["sha256"]
-    }
-    matching_sha_files = {
-        p
-        for p in a_data["files"].keys() & b_data["files"].keys()
-        if a_data["files"][p]["sha256"] == b_data["files"][p]["sha256"]
-    }
-    total_files = len(all_lang_files)
-    file_coverage = (len(covered) / total_files) if total_files else 0.0
-
-    a_side = _collect_side_edges(
-        a_data, covered, matching_sha_files, compiler_only=True, lang_files=a_lang
-    )
-    b_side = _collect_side_edges(
-        b_data, covered, matching_sha_files, compiler_only=False, lang_files=b_lang
-    )
-
     a_by_line: dict[tuple[str, int], list[_ResolvedEdge]] = defaultdict(list)
     b_by_line: dict[tuple[str, int], list[_ResolvedEdge]] = defaultdict(list)
-    for e in a_side["in_repo"]:
+    for e in a_edges_all:
         a_by_line[(e.call_file, e.call_line)].append(e)
-    for e in b_side["in_repo"]:
+    for e in b_edges_all:
         b_by_line[(e.call_file, e.call_line)].append(e)
 
     matched = wrong = missed = 0
@@ -338,15 +569,97 @@ def _score_language(
         for idx, ae in enumerate(unmatched_a):
             missed += 1
             if idx not in paired_a:
-                kind = _classify_missed(ae, b_data["unresolved"])
+                kind = _classify_missed(ae, b_unresolved)
                 mismatch_counts[kind] += 1
                 mismatch_examples[kind].add(site)
 
+    return {
+        "matched": matched,
+        "wrong": wrong,
+        "missed": missed,
+        "not_judged_no_compiler_link": not_judged_no_compiler_link,
+        "not_judged_other_name": not_judged_other_name,
+        "not_judged_other_name_sites": not_judged_other_name_sites,
+        "mismatch_counts": mismatch_counts,
+        "mismatch_examples": mismatch_examples,
+    }
+
+
+def _score_language(
+    lang: str,
+    a_data: dict[str, Any],
+    b_data: dict[str, Any],
+    *,
+    a_ctor_map: dict[tuple[str, str, int, int], _TargetSymbol],
+    b_ctor_map: dict[tuple[str, str, int, int], _TargetSymbol],
+    source_cache: _SourceCallCache | None = None,
+) -> dict[str, Any]:
+    a_lang = {p for p, f in a_data["files"].items() if f["language"] == lang}
+    b_lang = {p for p, f in b_data["files"].items() if f["language"] == lang}
+    all_lang_files = a_lang | b_lang
+    covered = {
+        p
+        for p in a_lang & b_lang
+        if a_data["files"][p]["tier"] == "scip"
+        and a_data["files"][p]["sha256"] == b_data["files"][p]["sha256"]
+    }
+    matching_sha_files = {
+        p
+        for p in a_data["files"].keys() & b_data["files"].keys()
+        if a_data["files"][p]["sha256"] == b_data["files"][p]["sha256"]
+    }
+    total_files = len(all_lang_files)
+    file_coverage = (len(covered) / total_files) if total_files else 0.0
+
+    unparsed_before = len(source_cache.unparsed_files) if source_cache is not None else 0
+    a_side = _collect_side_edges(
+        a_data,
+        covered,
+        matching_sha_files,
+        compiler_only=True,
+        lang_files=a_lang,
+        ctor_map=a_ctor_map,
+        source_cache=source_cache,
+    )
+    b_side = _collect_side_edges(
+        b_data,
+        covered,
+        matching_sha_files,
+        compiler_only=False,
+        lang_files=b_lang,
+        ctor_map=b_ctor_map,
+    )
+    unparsed_lang = (
+        sorted(set(source_cache.unparsed_files[unparsed_before:]))
+        if source_cache is not None
+        else []
+    )
+
+    new_res = _match_edges(a_side["in_repo"], b_side["in_repo"], b_data["unresolved"])
+
+    a_old = _collect_side_edges(
+        a_data, covered, matching_sha_files, compiler_only=True, lang_files=a_lang
+    )
+    b_old = _collect_side_edges(
+        b_data, covered, matching_sha_files, compiler_only=False, lang_files=b_lang
+    )
+    old_res = _match_edges(a_old["in_repo"], b_old["in_repo"], b_data["unresolved"])
+
+    matched = new_res["matched"]
+    wrong = new_res["wrong"]
+    missed = new_res["missed"]
+    not_judged_no_compiler_link = new_res["not_judged_no_compiler_link"]
+    not_judged_other_name = new_res["not_judged_other_name"]
     not_judged = not_judged_no_compiler_link + not_judged_other_name
     judged = matched + wrong
     too_low = file_coverage < _COVERAGE_FLOOR
     precision = None if too_low or judged == 0 else round(matched / judged, 4)
     recall = None if too_low or (matched + missed) == 0 else round(matched / (matched + missed), 4)
+    old_total = old_res["matched"] + old_res["missed"]
+    old_recall = None if too_low or old_total == 0 else round(old_res["matched"] / old_total, 4)
+
+    mismatch_counts = new_res["mismatch_counts"]
+    mismatch_examples = new_res["mismatch_examples"]
     mismatches = [
         {
             "kind": kind,
@@ -363,15 +676,20 @@ def _score_language(
         "coverage_too_low": too_low,
         "precision": precision,
         "recall": recall,
+        "old_recall": old_recall,
         "matched": matched,
         "judged": judged,
         "wrong": wrong,
         "missed": missed,
+        "mentions": a_side["mentions"],
+        "uncertain": a_side["uncertain"],
+        "unparsed_files": len(unparsed_lang),
+        "unparsed_file_examples": unparsed_lang[:5],
         "not_judged": not_judged,
         "not_judged_no_compiler_link": not_judged_no_compiler_link,
         "not_judged_other_name": not_judged_other_name,
         "not_judged_other_name_examples": [
-            f"{f}:{ln}" for f, ln in sorted(not_judged_other_name_sites)[:3]
+            f"{f}:{ln}" for f, ln in sorted(new_res["not_judged_other_name_sites"])[:3]
         ],
         "outside_repo_compiler": a_side["outside"],
         "outside_repo_fast": b_side["outside"],
@@ -382,19 +700,39 @@ def _score_language(
     }
 
 
-def compare_indexes(compiler_db: Path, fast_db: Path) -> dict[str, Any]:
+def compare_indexes(
+    compiler_db: Path, fast_db: Path, repo_root: Path | None = None
+) -> dict[str, Any]:
     """Compare call edges in a fast-reader index against a SCIP compiler index."""
     a_data = _load_index(compiler_db)
     b_data = _load_index(fast_db)
+    a_ctor_map = _build_constructor_map(a_data["symbols"])
+    b_ctor_map = _build_constructor_map(b_data["symbols"])
+    source_cache = _SourceCallCache(repo_root) if repo_root is not None else None
+
     langs = sorted(
         {f["language"] for f in a_data["files"].values()}
         | {f["language"] for f in b_data["files"].values()}
     )
-    lang_reports = {lang: _score_language(lang, a_data, b_data) for lang in langs}
+    lang_reports = {
+        lang: _score_language(
+            lang,
+            a_data,
+            b_data,
+            a_ctor_map=a_ctor_map,
+            b_ctor_map=b_ctor_map,
+            source_cache=source_cache,
+        )
+        for lang in langs
+    }
     origin_notes = [
         "call_edges and references have no tier/origin column; compiler ground truth keeps "
         "only edge_kind='call' in files with tier='scip'.",
     ]
+    if repo_root is None:
+        origin_notes.append(
+            "No --repo provided; compiler call_edges were not filtered for mentions."
+        )
     if any(r["ambiguous_origin_edges"] > 0 for r in lang_reports.values()):
         origin_notes.append(
             "External-target calls in tier='scip' files cannot be told apart from merged "
@@ -424,10 +762,15 @@ def format_report(report: dict[str, Any]) -> str:
         else:
             prec = "n/a" if stats["precision"] is None else f"{stats['precision'] * 100:.1f}%"
             rec = "n/a" if stats["recall"] is None else f"{stats['recall'] * 100:.1f}%"
+            old_rec = (
+                "n/a" if stats.get("old_recall") is None else f"{stats['old_recall'] * 100:.1f}%"
+            )
             lines.append(
-                f"{lang}: coverage={cov_str} precision={prec} recall={rec} "
+                f"{lang}: coverage={cov_str} precision={prec} recall={rec} old_recall={old_rec} "
                 f"matched={stats['matched']} judged={stats['judged']} wrong={stats['wrong']} "
-                f"missed={stats['missed']} not_judged={stats['not_judged']} "
+                f"missed={stats['missed']} mentions={stats.get('mentions', 0)} "
+                f"uncertain={stats.get('uncertain', 0)} "
+                f"not_judged={stats['not_judged']} "
                 f"not_judged_no_compiler_link={stats['not_judged_no_compiler_link']} "
                 f"not_judged_other_name={stats['not_judged_other_name']} "
                 f"outside_repo={stats['outside_repo_compiler']}/{stats['outside_repo_fast']}"
@@ -435,6 +778,9 @@ def format_report(report: dict[str, Any]) -> str:
             if stats["not_judged_other_name_examples"]:
                 ex = ", ".join(stats["not_judged_other_name_examples"])
                 lines.append(f"  not_judged_other_name: {stats['not_judged_other_name']} ({ex})")
+        if stats.get("unparsed_files"):
+            ex = ", ".join(stats.get("unparsed_file_examples", ()))
+            lines.append(f"  unparsed_files: {stats['unparsed_files']} ({ex})")
         if (
             stats["excluded_non_compiler_file_edges"]
             or stats["excluded_non_call_edges"]
@@ -457,9 +803,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compare fast-reader call edges against SCIP.")
     parser.add_argument("--compiler-index", required=True, type=Path, help="Compiler index.db")
     parser.add_argument("--fast-index", required=True, type=Path, help="Fast-reader index.db")
+    parser.add_argument(
+        "--repo",
+        type=Path,
+        default=None,
+        help="Source repository root for tree-sitter call-site verification",
+    )
     parser.add_argument("--json", type=Path, default=None, help="Optional JSON output path")
     args = parser.parse_args(argv)
-    report = compare_indexes(args.compiler_index, args.fast_index)
+    report = compare_indexes(args.compiler_index, args.fast_index, repo_root=args.repo)
     print(format_report(report))
     if args.json is not None:
         args.json.parent.mkdir(parents=True, exist_ok=True)
