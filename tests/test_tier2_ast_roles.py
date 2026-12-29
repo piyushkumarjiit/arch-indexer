@@ -125,7 +125,8 @@ def test_typescript_tier2_ref_role_constructor_and_method_call(tmp_path: Path) -
     assert app_roles[("helper.Client", 1)] == RefRole.IMPORT.value
     assert app_roles[("helper.Client", 5)] == RefRole.CONSTRUCTOR_CALL.value
     assert app_roles[("helper.Client", 6)] == RefRole.CONSTRUCTOR_CALL.value
-    assert app_roles[("c1.query", 7)] == RefRole.METHOD_CALL.value
+    # c1 is declared as `new Client()`, so the call links to the declared method.
+    assert app_roles[("helper.Client.query", 7)] == RefRole.METHOD_CALL.value
     assert app_roles[("c2.query", 8)] == RefRole.METHOD_CALL.value
     assert app_roles[("c2.query", 9)] == RefRole.METHOD_CALL.value
     assert app_roles[("helper.fetchData", 10)] == RefRole.METHOD_CALL.value
