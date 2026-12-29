@@ -657,7 +657,8 @@ def test_own_zero_arg_factory_with_non_router_field_is_partial(tmp_path: Path) -
             "func h(w http.ResponseWriter, r *http.Request) {}\n"
             "func build() {\n\ts := &Server{r: chi.NewRouter()}\n"
             '\ts.r.Get("/x", h)\n\treg = map[*Server]bool{s: true}\n}\n'
-            'func main() {\n\tbuild()\n\tfor k := range reg {\n\t\troot.Mount("/api", k.r)\n\t}\n}\n',
+            "func main() {\n\tbuild()\n\tfor k := range reg {\n"
+            '\t\troot.Mount("/api", k.r)\n\t}\n}\n',
         ),
         (
             "r8_named_map_literal_key",
@@ -669,7 +670,8 @@ def test_own_zero_arg_factory_with_non_router_field_is_partial(tmp_path: Path) -
             "func h(w http.ResponseWriter, r *http.Request) {}\n"
             "func build() {\n\ts := &Server{r: chi.NewRouter()}\n"
             '\ts.r.Get("/x", h)\n\treg = Reg{s: true}\n}\n'
-            'func main() {\n\tbuild()\n\tfor k := range reg {\n\t\troot.Mount("/api", k.r)\n\t}\n}\n',
+            "func main() {\n\tbuild()\n\tfor k := range reg {\n"
+            '\t\troot.Mount("/api", k.r)\n\t}\n}\n',
         ),
         (
             "r9_own_http_pkg_server_handler",
@@ -726,7 +728,7 @@ def test_escaping_struct_router_is_partial(
             'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
             "type App struct{ chi.Router }\n"
             "func h(w http.ResponseWriter, r *http.Request) {}\n"
-            "func main() {\n\ta := &App{chi.NewRouter()}\n\ta.Get(\"/x\", h)\n"
+            'func main() {\n\ta := &App{chi.NewRouter()}\n\ta.Get("/x", h)\n'
             '\thttp.ListenAndServe(":8080", a)\n}\n',
         ),
         (
