@@ -77,6 +77,7 @@ from arch_indexer.plugins.py_value_types import (
     PyValueTypes,
     _bound_targets,
     _collect_import_bindings,
+    _scope_bindings,
     py_api_signature_hash,
 )
 
@@ -5387,6 +5388,7 @@ class PythonPlugin(LanguagePlugin):
 
         unit_classes = local_classes or set()
         class_attr_types: dict[str, dict[str, str | None]] = {}
+        class_body_bindings: dict[str, set[str]] = {}
 
         def is_argument_parser(fn_text: str) -> bool:
             if "." not in fn_text:
@@ -6217,7 +6219,18 @@ class PythonPlugin(LanguagePlugin):
                             or mod_def_counts.get(head, 0) > 1
                             or (head in bound_names and mod_def_counts.get(head, 0) > 0)
                         )
-                        if not uncertain and enclosing_func_fq is not None:
+                        if (
+                            not uncertain
+                            and enclosing_func_fq is None
+                            and enclosing_class_fq is not None
+                            and head in class_body_bindings.get(enclosing_class_fq, ())
+                        ):
+                            uncertain = True
+                        if (
+                            not uncertain
+                            and var_scope is not None
+                            and var_scope is not module_var_scope
+                        ):
                             if (
                                 var_scope is not None
                                 and var_scope.lookup(head, dec_expr.start_byte)[0]
@@ -6631,7 +6644,10 @@ class PythonPlugin(LanguagePlugin):
             elif node.type in ("function_definition", "class_definition"):
                 name_node = node.child_by_field_name("name")
                 if name_node is not None:
-                    child_scope = f"{scope}.{_get_node_text(name_node, source_bytes)}"
+                    def_name = _get_node_text(name_node, source_bytes)
+                    if var_scope is not None and enclosing_func_fq is not None:
+                        var_scope.bind(def_name, None, node.start_byte)
+                    child_scope = f"{scope}.{def_name}"
                     if node.type == "function_definition":
                         child_lexical_scopes = (child_scope, *lexical_scopes)
                         child_func_fq = child_scope
@@ -6684,6 +6700,10 @@ class PythonPlugin(LanguagePlugin):
                                     "auth_symbols_json": "[]",
                                 }
                             )
+                        cls_body = node.child_by_field_name("body")
+                        class_body_bindings[child_class_fq] = (
+                            set(_scope_bindings(cls_body)) if cls_body is not None else set()
+                        )
                         class_attr_types[child_class_fq] = collect_class_attrs(
                             node, child_class_fq, (child_class_fq, *lexical_scopes)
                         )

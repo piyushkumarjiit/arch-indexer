@@ -256,6 +256,46 @@ def test_bare_decorator_no_link_when_uncertain_or_builtin_or_external(tmp_path: 
                 "        return 1\n"
                 "    return inner\n"
             ),
+            "app/shadow_nested_class_param.py": (
+                "from app.auth import admins_only\n\n"
+                "def make_handler(admins_only):\n"
+                "    class Handler:\n"
+                "        @admins_only\n"
+                "        def handle(self):\n"
+                "            return 1\n"
+                "    return Handler\n"
+            ),
+            "app/shadow_nested_class_local.py": (
+                "from app.auth import admins_only\n\n"
+                "def make_handler():\n"
+                "    admins_only = lambda f: f\n"
+                "    class Handler:\n"
+                "        @admins_only\n"
+                "        def handle(self):\n"
+                "            return 1\n"
+                "    return Handler\n"
+            ),
+            "app/shadow_local_def.py": (
+                "from app.auth import admins_only\n\n"
+                "def outer():\n"
+                "    def admins_only(fn):\n"
+                "        return fn\n"
+                "    def inner_factory():\n"
+                "        @admins_only\n"
+                "        def inner():\n"
+                "            return 1\n"
+                "        return inner\n"
+                "    return inner_factory\n"
+            ),
+            "app/shadow_class_body_def.py": (
+                "from app.auth import admins_only\n\n"
+                "class Handler:\n"
+                "    def admins_only(fn):\n"
+                "        return fn\n\n"
+                "    @admins_only\n"
+                "    def handle(self):\n"
+                "        return 1\n"
+            ),
             "app/rebound_in_file.py": (
                 "from app.auth import admins_only\n\n"
                 "@admins_only\n"
@@ -310,6 +350,10 @@ def test_bare_decorator_no_link_when_uncertain_or_builtin_or_external(tmp_path: 
     disallowed_files = {
         "app/shadow_param.py",
         "app/shadow_local.py",
+        "app/shadow_nested_class_param.py",
+        "app/shadow_nested_class_local.py",
+        "app/shadow_local_def.py",
+        "app/shadow_class_body_def.py",
         "app/rebound_in_file.py",
         "app/rebound_def.py",
         "app/conflicting_imports.py",

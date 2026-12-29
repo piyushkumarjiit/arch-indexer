@@ -271,6 +271,12 @@ def _build_scope_info(scope_node: Node) -> dict[str, Any]:
     stack: list[Node] = [scope_node]
     while stack:
         node = stack.pop()
+        if node is not scope_node and node.type in ("function_definition", "class_definition"):
+            name_node = node.child_by_field_name("name")
+            if name_node is not None:
+                nm = _strip_ws(_text(name_node))
+                if nm:
+                    assigned_counts[nm] = assigned_counts.get(nm, 0) + 1
         if node.type == "call":
             fn = node.child_by_field_name("function")
             fn_name = _text(fn).strip()
