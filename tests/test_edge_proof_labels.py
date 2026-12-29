@@ -473,9 +473,10 @@ def test_cli_refs_via_dispatch_in_scip_file_is_rule_not_compiler(tmp_path: Path,
             ],
         )
         store.conn.execute(
-            "INSERT INTO symbol_relations (source_fqname, target_fqname, kind, file_path, line) "
-            "VALUES (?, ?, ?, ?, ?)",
-            ("src.a.Impl.run", "src.a.Port.run", "overrides", "src/a.ts", 5),
+            "INSERT INTO symbol_relations "
+            "(source_fqname, target_fqname, kind, file_path, line, tier) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("src.a.Impl.run", "src.a.Port.run", "overrides", "src/a.ts", 5, "scip"),
         )
         store.conn.commit()
 
@@ -567,7 +568,8 @@ def test_blast_radius_does_not_mutate_cached_graph_index_bounds(tmp_path: Path) 
             {"id": "ds:pg", "boundary": "data_store", "rule_id": "builtin:sql.pg"},
         ],
     }
-    graph_path = db_path.parent / "graph.json"
+    graph_path = repo / "docs" / "graph.json"
+    graph_path.parent.mkdir(parents=True, exist_ok=True)
     graph_path.write_text(json.dumps(graph), encoding="utf-8")
 
     handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
