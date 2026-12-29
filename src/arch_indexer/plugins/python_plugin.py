@@ -5637,6 +5637,7 @@ class PythonPlugin(LanguagePlugin):
             attrs: dict[str, str | None] = {}
             init_assigned: set[str] = set()
             poisoned: set[str] = set()
+            other_assigns: list[tuple[str, str | None]] = []
             body = class_node.child_by_field_name("body")
             if body is None:
                 return attrs
@@ -5691,34 +5692,39 @@ class PythonPlugin(LanguagePlugin):
                 return None
 
             for stmt in body.named_children:
-                inner = (
-                    stmt.named_children[0]
-                    if stmt.type == "expression_statement" and stmt.named_children
-                    else stmt
-                )
+                is_static = False
+                if stmt.type == "expression_statement" and stmt.named_children:
+                    inner = stmt.named_children[0]
+                elif stmt.type == "decorated_definition":
+                    is_static = any(
+                        _get_node_text(d, source_bytes).strip() == "@staticmethod"
+                        for d in stmt.named_children
+                        if d.type == "decorator"
+                    )
+                    inner = stmt.child_by_field_name("definition") or stmt
+                else:
+                    inner = stmt
                 if inner.type == "assignment":
                     targets = python_target_names(inner.child_by_field_name("left"), source_bytes)
                     if len(targets) == 1 and "." not in targets[0]:
                         cls_fq = resolve_type_class(inner.child_by_field_name("type"), scopes)
                         if cls_fq is not None:
                             attrs[targets[0]] = cls_fq
-                elif inner.type == "function_definition":
+                elif inner.type == "function_definition" and not is_static:
                     fn_name_n = inner.child_by_field_name("name")
                     fn_body = inner.child_by_field_name("body")
-                    if (
-                        fn_name_n is None
-                        or fn_body is None
-                        or _get_node_text(fn_name_n, source_bytes).strip() != "__init__"
-                    ):
+                    if fn_name_n is None or fn_body is None:
                         continue
-                    init_scope = _VarScope()
-                    init_scopes = (f"{class_fq}.__init__", *scopes)
-                    bind_function_params(inner, init_scope, init_scopes, class_fq)
+                    fn_name = _get_node_text(fn_name_n, source_bytes).strip()
+                    is_init = fn_name == "__init__"
+                    fn_scope = _VarScope()
+                    fn_scopes = (f"{class_fq}.{fn_name}", *scopes)
+                    bind_function_params(inner, fn_scope, fn_scopes, class_fq)
 
-                    def _clear_init_targets(
+                    def _clear_fn_targets(
                         targets: list[str],
                         eff_byte: int,
-                        scope: _VarScope = init_scope,
+                        scope: _VarScope = fn_scope,
                     ) -> None:
                         for tgt in targets:
                             clean = tgt.lstrip("*")
@@ -5745,37 +5751,46 @@ class PythonPlugin(LanguagePlugin):
                                 tgt = targets[0]
                                 right = wn.child_by_field_name("right")
                                 is_factory, cls_fq = resolve_type_binding(
-                                    wn.child_by_field_name("type"), init_scopes
+                                    wn.child_by_field_name("type"), fn_scopes
                                 )
                                 if cls_fq is None:
                                     is_factory, cls_fq = resolve_rhs_binding(
                                         right,
-                                        init_scopes,
+                                        fn_scopes,
                                         class_fq,
-                                        init_scope,
+                                        fn_scope,
                                         wn.start_byte,
                                     )
                                 if tgt.startswith("self.") and tgt.count(".") == 1:
                                     attr_name = tgt[5:]
                                     attr_cls = None if is_factory else cls_fq
-                                    _record_init_attr(
-                                        attr_name,
-                                        attr_cls,
-                                        is_none_literal=(
-                                            attr_cls is None
-                                            and right is not None
-                                            and right.type == "none"
-                                        ),
-                                    )
+                                    if is_init:
+                                        _record_init_attr(
+                                            attr_name,
+                                            attr_cls,
+                                            is_none_literal=(
+                                                attr_cls is None
+                                                and right is not None
+                                                and right.type == "none"
+                                            ),
+                                        )
+                                    else:
+                                        other_assigns.append((attr_name, attr_cls))
                                 elif "." not in tgt:
-                                    init_scope.bind(tgt, cls_fq, wn.end_byte, is_factory=is_factory)
+                                    fn_scope.bind(tgt, cls_fq, wn.end_byte, is_factory=is_factory)
                             else:
-                                _clear_init_targets(targets, wn.end_byte)
+                                _clear_fn_targets(targets, wn.end_byte)
                         else:
                             mutated = _non_assign_targets(wn)
                             if mutated is not None:
-                                _clear_init_targets(*mutated)
+                                _clear_fn_targets(*mutated)
                         w_stack.extend(reversed(wn.children))
+            # A self.<attr> assignment outside __init__ keeps the link only when it
+            # rebinds the same known type; anything else makes the attr unknown.
+            for attr_name, attr_cls in other_assigns:
+                if attr_cls is None or attrs.get(attr_name) != attr_cls:
+                    poisoned.add(attr_name)
+                    attrs[attr_name] = None
             return attrs
 
         def resolve_call_target(
