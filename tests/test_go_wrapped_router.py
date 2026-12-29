@@ -341,3 +341,68 @@ def test_own_zero_arg_factory_wrapping_a_router_field_is_partial(tmp_path: Path)
     )
     assert [(ep["method"], ep["route_or_trigger"]) for ep in eps] == [("GET", "/ok")]
     assert eps[0]["confidence"] == "partial"
+
+
+@pytest.mark.parametrize(
+    ("name", "code"),
+    [
+        (
+            "chi_router_factory",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            'func NewRouter(cfg string) chi.Router {\n\tr := chi.NewRouter()\n\tr.Get("/in", h)\n\treturn r\n}\n'
+            'func main() {\n\tr := NewRouter("cfg")\n\tr.Get("/x", h)\n}\n',
+        ),
+        (
+            "chi_router_factory_chained",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            "func NewRouter() chi.Router {\n\tr := chi.NewRouter()\n\treturn r\n}\n"
+            'func main() {\n\tNewRouter().Get("/x", h)\n}\n',
+        ),
+        (
+            "mux_router_factory",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/gorilla/mux"\n)\n'
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            "func NewRouter(s string) *mux.Router {\n\treturn mux.NewRouter()\n}\n"
+            'func main() {\n\tr := NewRouter("a")\n\tr.HandleFunc("/x", h)\n}\n',
+        ),
+        (
+            "gin_irouter_factory",
+            'package main\nimport "github.com/gin-gonic/gin"\n'
+            "func h(c *gin.Context) {}\n"
+            "func NewR() gin.IRouter {\n\treturn gin.New()\n}\n"
+            'func main() {\n\tr := NewR()\n\tr.GET("/x", h)\n}\n',
+        ),
+        (
+            "chi_router_struct_field",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            "type Server struct{ r chi.Router }\n"
+            'func main() {\n\ts := &Server{r: chi.NewRouter()}\n\ts.r.Get("/x", h)\n}\n',
+        ),
+        (
+            "chi_router_embedded",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            "type App struct{ chi.Router }\n"
+            'func main() {\n\ta := &App{chi.NewRouter()}\n\ta.Get("/x", h)\n}\n',
+        ),
+    ],
+)
+def test_traced_interface_and_root_router_factories_stay_exact(
+    tmp_path: Path,
+    name: str,
+    code: str,
+) -> None:
+    """Factories and struct literals traced to a fresh root router stay exact."""
+    eps = _index_go(
+        tmp_path,
+        name,
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": code,
+        },
+    )
+    assert eps
+    assert all(ep["confidence"] == "exact" for ep in eps)

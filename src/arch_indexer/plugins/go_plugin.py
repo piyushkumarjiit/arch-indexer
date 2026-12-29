@@ -1300,6 +1300,85 @@ def _is_root_router_type(type_text: str) -> bool:
     return any(k in norm for k in ("gin.engine", "echo.echo", "chi.mux", "http.servemux"))
 
 
+def _router_info_from_ctor_call(
+    node: Node | None,
+    source_bytes: bytes,
+    raw_imports_by_local: dict[str, str],
+    *,
+    has_pocketbase: bool = False,
+) -> str | None:
+    if node is None or node.type != "call_expression":
+        return None
+    fn = node.child_by_field_name("function")
+    if fn is None:
+        return None
+    fn_txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
+    head, _, tail = fn_txt.rpartition(".")
+    resolved_pkg = raw_imports_by_local.get(head, "")
+    if fn_txt in ("gin.Default", "gin.New") or (
+        "gin-gonic/gin" in resolved_pkg and tail in ("Default", "New")
+    ):
+        return "gin"
+    if fn_txt == "echo.New" or ("labstack/echo" in resolved_pkg and tail == "New"):
+        return "echo"
+    if fn_txt == "chi.NewRouter" or ("go-chi/chi" in resolved_pkg and tail == "NewRouter"):
+        return "chi"
+    if fn_txt in ("http.NewServeMux", "mux.NewRouter") or (
+        "gorilla/mux" in resolved_pkg and tail == "NewRouter"
+    ):
+        return "net_http"
+    if ("pocketbase/tools/router" in resolved_pkg and tail == "NewRouter") or (
+        has_pocketbase and not resolved_pkg and fn_txt == "router.NewRouter"
+    ):
+        return "pocketbase"
+    return None
+
+
+def _composite_literal_root_fields(
+    lit_node: Node,
+    source_bytes: bytes,
+    raw_imports: dict[str, str],
+    has_pocketbase: bool,
+    fresh_roots: AbstractSet[NodeId],
+    scope: dict[str, NodeId],
+) -> tuple[bool, set[str]]:
+    body = lit_node.child_by_field_name("body")
+    if body is None:
+        return False, set()
+    has_unkeyed = False
+    keyed_fields: set[str] = set()
+
+    def _is_root_val(val_node: Node | None) -> bool:
+        if val_node is None:
+            return False
+        if val_node.type == "literal_element" and val_node.named_children:
+            val_node = val_node.named_children[0]
+        if (
+            _router_info_from_ctor_call(
+                val_node, source_bytes, raw_imports, has_pocketbase=has_pocketbase
+            )
+            is not None
+        ):
+            return True
+        if val_node.type == "identifier":
+            nid = scope.get(_get_node_text(val_node, source_bytes).strip())
+            if nid is not None and nid in fresh_roots:
+                return True
+        return False
+
+    for elem in body.named_children:
+        if elem.type == "keyed_element":
+            knode = elem.child_by_field_name("key")
+            vnode = elem.child_by_field_name("value")
+            if knode is not None and _is_root_val(vnode):
+                ktxt = _get_node_text(knode, source_bytes).strip()
+                if ktxt:
+                    keyed_fields.add(ktxt)
+        elif elem.type == "literal_element" and _is_root_val(elem):
+            has_unkeyed = True
+    return has_unkeyed, keyed_fields
+
+
 def _struct_field_router_info(
     expr_text: str,
     local_types: dict[str, str],
@@ -2109,7 +2188,7 @@ class GoPlugin(LanguagePlugin):
             context_parsed_files, internal_import_map, include_tests
         )
         own_guards = self._collect_own_guards(context_parsed_files, internal_import_map)
-        mount_graph, ret_types = self._collect_chi_mounts(
+        mount_graph, ret_types, fresh_roots, fresh_root_factories = self._collect_chi_mounts(
             context_parsed_files,
             internal_import_map,
             pkg_consts,
@@ -2151,6 +2230,8 @@ class GoPlugin(LanguagePlugin):
                 non_callable_fqnames=non_callable_fqnames,
                 route_helpers=route_helpers,
                 own_guards=own_guards,
+                fresh_roots=fresh_roots,
+                fresh_root_factories=fresh_root_factories,
                 helper_handlers=helper_handlers,
                 pending_handlers=pending_handlers,
             )
@@ -2183,6 +2264,8 @@ class GoPlugin(LanguagePlugin):
                     struct_embeds=struct_embeds,
                     non_callable_fqnames=non_callable_fqnames,
                     route_helpers=route_helpers,
+                    fresh_roots=fresh_roots,
+                    fresh_root_factories=fresh_root_factories,
                     helper_handlers=helper_handlers,
                     pending_handlers=[],
                 )
@@ -2585,7 +2668,7 @@ class GoPlugin(LanguagePlugin):
         struct_fields: dict[tuple[str, str], str] | None = None,
         struct_embeds: dict[str, list[str]] | None = None,
         own_guards: AbstractSet[str] = frozenset(),
-    ) -> tuple[MountGraph[GoGuard], dict[str, str]]:
+    ) -> tuple[MountGraph[GoGuard], dict[str, str], frozenset[NodeId], frozenset[str]]:
         """Build a shared ``MountGraph`` for Go routers, mounts, groups, and ordered guards."""
 
         def is_root_router_or_embed(type_text: str) -> bool:
@@ -2593,6 +2676,7 @@ class GoPlugin(LanguagePlugin):
                 _is_root_router_type(b) for b in (struct_embeds or {}).get(type_text, ())
             )
 
+        fresh_roots: set[NodeId] = set()
         fns: list[tuple[str, str, Node, bytes, str, dict[str, str], dict[str, str], bool]] = []
         ret_types: dict[str, str] = {}
         # A login wrapped round one server proves nothing for a router another server may serve.
@@ -2856,15 +2940,20 @@ class GoPlugin(LanguagePlugin):
                         txt = text(n, src)
                         nid: NodeId = (rel_path, fq, txt)
                         if (
-                            sf := _struct_field_router_info(
-                                txt,
-                                ltypes,
-                                recv_struct_fq,
-                                struct_fields or {},
-                                has_pocketbase=_has_pb,
-                                raw_imports=raw_imps,
+                            nid not in fresh_roots
+                            and (
+                                sf := _struct_field_router_info(
+                                    txt,
+                                    ltypes,
+                                    recv_struct_fq,
+                                    struct_fields or {},
+                                    has_pocketbase=_has_pb,
+                                    raw_imports=raw_imps,
+                                )
                             )
-                        ) is not None and not sf[1]:
+                            is not None
+                            and not sf[1]
+                        ):
                             graph.mark_unknown_parent(nid)
                         return nid
                     return (rel_path, fq, text(n, src))  # a package variable
@@ -2975,6 +3064,14 @@ class GoPlugin(LanguagePlugin):
                             graph.mark_unknown_parent(synth_up)
                             has_parent.add(key)
                             graph.add_mount(synth_up, key, prefix=gp[0], order_pos=ln.start_byte)
+                        if (
+                            rn is not None
+                            and _router_info_from_ctor_call(
+                                rn, src, raw_imps, has_pocketbase=_has_pb
+                            )
+                            is not None
+                        ):
+                            fresh_roots.add(key)
                         unwrapped = (
                             rn.child_by_field_name("operand")
                             if rn is not None and rn.type == "unary_expression"
@@ -2985,10 +3082,23 @@ class GoPlugin(LanguagePlugin):
                                 unwrapped.child_by_field_name("type"), src
                             ):
                                 lit_fq = self._resolve_type_fqname(ttxt, mod, imports)
-                                ltypes[text(ln, src)] = lit_fq
+                                ln_txt = text(ln, src)
+                                ltypes[ln_txt] = lit_fq
+                                has_unkeyed, keyed_fields = _composite_literal_root_fields(
+                                    unwrapped, src, raw_imps, _has_pb, fresh_roots, scope
+                                )
+                                for kf in keyed_fields:
+                                    fresh_roots.add((rel_path, fq, f"{ln_txt}.{kf}"))
+                                emb_simple = {
+                                    b.rsplit(".", 1)[-1]
+                                    for b in (struct_embeds or {}).get(lit_fq, ())
+                                }
+                                if has_unkeyed or (keyed_fields & emb_simple):
+                                    fresh_roots.add(key)
                                 if (
                                     alias_of is None
                                     and key not in has_parent
+                                    and key not in fresh_roots
                                     and not is_root_router_or_embed(lit_fq)
                                 ):
                                     graph.mark_unknown_parent(key)
@@ -3066,11 +3176,47 @@ class GoPlugin(LanguagePlugin):
                             else:
                                 returned_router.setdefault(fq, []).append(ret_nid)
                         elif r0.type == "call_expression":
-                            for r_arg in _arg_nodes(r0.child_by_field_name("arguments")):
-                                if (ret_nid := router_of(r_arg)) is not None:
-                                    returned_router.setdefault(fq, []).append(ret_nid)
-                                    heuristic_ret.add((fq, ret_nid))
-                                    break
+                            if (
+                                _router_info_from_ctor_call(
+                                    r0, src, raw_imps, has_pocketbase=_has_pb
+                                )
+                                is not None
+                            ):
+                                synth_root: NodeId = (rel_path, fq, r0.start_byte)
+                                fresh_roots.add(synth_root)
+                                returned_router.setdefault(fq, []).append(synth_root)
+                            else:
+                                for r_arg in _arg_nodes(r0.child_by_field_name("arguments")):
+                                    if (ret_nid := router_of(r_arg)) is not None:
+                                        returned_router.setdefault(fq, []).append(ret_nid)
+                                        heuristic_ret.add((fq, ret_nid))
+                                        break
+                        else:
+                            unwrapped_r0 = (
+                                r0.child_by_field_name("operand")
+                                if r0.type == "unary_expression"
+                                else r0
+                            )
+                            if unwrapped_r0 is not None and unwrapped_r0.type == "composite_literal":
+                                has_unkeyed, keyed_fields = _composite_literal_root_fields(
+                                    unwrapped_r0, src, raw_imps, _has_pb, fresh_roots, scope
+                                )
+                                r0_ttxt = _unwrap_type_name(
+                                    unwrapped_r0.child_by_field_name("type"), src
+                                )
+                                r0_fq = (
+                                    self._resolve_type_fqname(r0_ttxt, mod, imports)
+                                    if r0_ttxt
+                                    else ""
+                                )
+                                emb_simple = {
+                                    b.rsplit(".", 1)[-1]
+                                    for b in (struct_embeds or {}).get(r0_fq, ())
+                                }
+                                if has_unkeyed or (keyed_fields & emb_simple):
+                                    synth_root = (rel_path, fq, r0.start_byte)
+                                    fresh_roots.add(synth_root)
+                                    returned_router.setdefault(fq, []).append(synth_root)
                 if node.type == "call_expression":
                     fn_node = node.child_by_field_name("function")
                     recv, _, mname = text(fn_node, src).rpartition(".")
@@ -3273,9 +3419,18 @@ class GoPlugin(LanguagePlugin):
             for tgt in factory_targets(t):
                 graph.add_mount(up_nid, tgt, prefix=mp, prefix_known=mk, order_pos=pos)
 
+        fresh_root_factories: set[str] = {
+            fn_fq
+            for fn_fq, rets in returned_router.items()
+            if non_nil_returns[fn_fq] == 1
+            and len(rets) == 1
+            and rets[0] in fresh_roots
+            and rets[0] not in has_parent
+        }
         for key_nid, t in deferred_ret_binds:
             ambiguous = non_nil_returns[t] != 1 or len(returned_router.get(t, ())) != 1
             mounted = False
+            is_fresh_root = False
             for tgt in returned_router.get(t, ()):
                 if tgt in has_parent:
                     if ambiguous:
@@ -3284,15 +3439,22 @@ class GoPlugin(LanguagePlugin):
                         graph.add_mount(tgt, key_nid, order_pos=sys.maxsize)
                     mounted = True
                     continue
+                if not ambiguous and tgt in fresh_roots:
+                    is_fresh_root = True
+                    fresh_roots.add(key_nid)
                 # A fresh router has no address of its own: ``key_nid`` is that same router.
                 for g in graph.guards_on(tgt):
                     if ambiguous or (t, tgt) in heuristic_ret:
                         g = tuple((m, False) for m, _ in g)
                     graph.add_guard(key_nid, order_pos=0, guard=g)
-            if not mounted and not is_root_router_or_embed(ret_types.get(t, "")):
+            if (
+                not mounted
+                and not is_fresh_root
+                and not is_root_router_or_embed(ret_types.get(t, ""))
+            ):
                 graph.mark_unknown_parent(key_nid)
 
-        return graph, ret_types
+        return graph, ret_types, frozenset(fresh_roots), frozenset(fresh_root_factories)
 
     def _collect_route_helpers(
         self,
@@ -3739,6 +3901,8 @@ class GoPlugin(LanguagePlugin):
         non_callable_fqnames: frozenset[str] = frozenset(),
         route_helpers: dict[str, _RouteHelper] | None = None,
         own_guards: AbstractSet[str] = frozenset(),
+        fresh_roots: AbstractSet[NodeId] = frozenset(),
+        fresh_root_factories: AbstractSet[str] = frozenset(),
         helper_handlers: dict[tuple[str, int, int], tuple[str, str]] | None = None,
         pending_handlers: list[tuple[dict[str, Any], tuple[str, int, int]]] | None = None,
     ) -> None:
@@ -4353,31 +4517,9 @@ class GoPlugin(LanguagePlugin):
             )
 
         def router_info_from_rhs(node: Node | None) -> str | None:
-            if node is None or node.type != "call_expression":
-                return None
-            fn = node.child_by_field_name("function")
-            if fn is None:
-                return None
-            fn_txt = re.sub(r"\s+", "", _get_node_text(fn, source_bytes))
-            head, _, tail = fn_txt.rpartition(".")
-            resolved_pkg = raw_imports_by_local.get(head, "")
-            if fn_txt in ("gin.Default", "gin.New") or (
-                "gin-gonic/gin" in resolved_pkg and tail in ("Default", "New")
-            ):
-                return "gin"
-            if fn_txt == "echo.New" or ("labstack/echo" in resolved_pkg and tail == "New"):
-                return "echo"
-            if fn_txt == "chi.NewRouter" or ("go-chi/chi" in resolved_pkg and tail == "NewRouter"):
-                return "chi"
-            if fn_txt in ("http.NewServeMux", "mux.NewRouter") or (
-                "gorilla/mux" in resolved_pkg and tail == "NewRouter"
-            ):
-                return "net_http"
-            if ("pocketbase/tools/router" in resolved_pkg and tail == "NewRouter") or (
-                has_pocketbase and not resolved_pkg and fn_txt == "router.NewRouter"
-            ):
-                return "pocketbase"
-            return None
+            return _router_info_from_ctor_call(
+                node, source_bytes, raw_imports_by_local, has_pocketbase=has_pocketbase
+            )
 
         def is_proven_non_router_type(resolved_type: str) -> bool:
             if not resolved_type:
@@ -4681,11 +4823,18 @@ class GoPlugin(LanguagePlugin):
                                 lit_fw = router_info_from_type(ttext) or embedded_gin_fw(
                                     resolved_lit
                                 )
-                                if not bound_router and lit_fw is not None:
-                                    routers[lname] = (
-                                        lit_fw,
-                                        (rel_path, enclosing_fq or "", lnode.start_byte),
+                                lit_nid = (rel_path, enclosing_fq or "", lnode.start_byte)
+                                if lit_fw is None and lit_nid in fresh_roots:
+                                    lit_fw = next(
+                                        (
+                                            fw
+                                            for b in struct_embeds.get(resolved_lit, ())
+                                            if (fw := router_info_from_type(b)) is not None
+                                        ),
+                                        None,
                                     )
+                                if not bound_router and lit_fw is not None:
+                                    routers[lname] = (lit_fw, lit_nid)
                                     router_auth.pop(lname, None)
                                     non_router_vars.discard(lname)
                                     bound_router = True
@@ -4976,6 +5125,7 @@ class GoPlugin(LanguagePlugin):
                             resolve_fn_node=resolve_fn_node,
                             ret_types=ret_types,
                             struct_embeds=struct_embeds,
+                            fresh_root_factories=fresh_root_factories,
                             add_ep=add_ep,
                         )
 
@@ -5097,6 +5247,7 @@ class GoPlugin(LanguagePlugin):
         resolve_fn_node: Any = None,
         ret_types: dict[str, str] | None = None,
         struct_embeds: dict[str, list[str]] | None = None,
+        fresh_root_factories: AbstractSet[str] = frozenset(),
         add_ep: Any,
     ) -> None:
         if not args:
@@ -5133,7 +5284,8 @@ class GoPlugin(LanguagePlugin):
                         op_int
                         and op_fq in known_fqnames
                         and (
-                            _is_root_router_type(op_ret)
+                            op_fq in fresh_root_factories
+                            or _is_root_router_type(op_ret)
                             or any(_is_root_router_type(b) for b in op_embeds or ())
                             # The project's own router struct, holding no router inside
                             # that could carry a prefix, is its own root.
