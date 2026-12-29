@@ -33,6 +33,7 @@ from arch_indexer.core.auth_status import (
     AUTH_STATUS_PROTECTED,
     combine_auth_statuses,
 )
+from arch_indexer.core.litestar_logins import LitestarLogins
 from arch_indexer.core.plugin_types import IndexUnit
 from arch_indexer.core.source_scope import is_test_path, is_vendor_path
 from arch_indexer.synthetic import module_symbol_fqname, shared_module_names
@@ -1229,6 +1230,7 @@ def _extract_controller_decorator_pack(
     if not controllers and not imported_files:
         return []
     class_auth = _extract_class_auth_map(controllers, pack, repo_root, conn)
+    logins = LitestarLogins(conn, repo_root) if pack.framework == "litestar" else None
     rust_mounts = _collect_rust_mount_prefixes(pack, repo_root, conn, imported_files)
     rust_cfg_test_spans: dict[str, list[tuple[int, int]]] = {}
 
@@ -1280,6 +1282,14 @@ def _extract_controller_decorator_pack(
                 continue
             dec_auth = _extract_decorator_auth([dec], (), pack.auth_kwargs)
             auth_json = json.dumps(list(dict.fromkeys([*base_auth, *dec_auth])))
+            status: dict[str, Any] = {}
+            if logins is not None and (base_auth or dec_auth):
+                # A guard's name says nothing about what it does: only its code is proof.
+                proven = logins.route(fp_s, dec, owner, int(sl))
+                status["auth_status"] = (
+                    AUTH_STATUS_PROTECTED if proven else AUTH_STATUS_NOT_DETERMINED
+                )
+                status["auth_status_reason"] = None if proven else AUTH_REASON_UNRESOLVED_GUARD
             for prefix in prefixes:
                 for method, sub_path in parsed:
                     routes.append(
@@ -1296,6 +1306,7 @@ def _extract_controller_decorator_pack(
                             "auth_symbols_json": auth_json,
                             "confidence": "exact",
                             "rule_id": pack.id,
+                            **status,
                         }
                     )
     return routes
