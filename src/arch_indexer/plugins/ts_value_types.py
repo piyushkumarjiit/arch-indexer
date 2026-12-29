@@ -294,7 +294,13 @@ class TsValueTypes:
 
     def _member(self, val: tuple[Any, ...] | None, name: str) -> Any:
         got = self._member_lookup(val, name, 0)
-        return None if got is _UNKNOWN else got
+        if got is _UNKNOWN:
+            return None
+        if got is not None and got[0] == "this":
+            return val
+        if got is not None and got[0] == "promise" and got[1][0] == "this":
+            return ("promise", val)
+        return got
 
     def _member_lookup(self, val: tuple[Any, ...] | None, name: str, depth: int) -> Any:
         val = self._norm(val)
@@ -771,7 +777,7 @@ class TsValueTypes:
 
 
 def _hash_inferred_returns(fn: Node, h: Any) -> None:
-    """Hash the body of an unannotated function/method for cross-file api_hash."""
+    """Hash the body of an unannotated value-returning function/method for cross-file api_hash."""
     if fn.child_by_field_name("return_type") is not None:
         return
     if fn.type.startswith("generator") or any(c.type == "*" for c in fn.children):
@@ -779,8 +785,23 @@ def _hash_inferred_returns(fn: Node, h: Any) -> None:
     body = fn.child_by_field_name("body")
     if body is None:
         return
-    h.update(b"=>" if body.type != "statement_block" else b"{")
-    h.update(body.text)
+    if body.type != "statement_block":
+        h.update(b"=>")
+        h.update(body.text)
+        return
+    stack = [body]
+    has_value_return = False
+    while stack:
+        cur = stack.pop()
+        if cur.type == "return_statement":
+            if _named_children(cur):
+                has_value_return = True
+                break
+        elif cur.type not in _FN_TYPES and cur.type not in _CLS_TYPES:
+            stack.extend(cur.named_children)
+    if has_value_return:
+        h.update(b"{")
+        h.update(body.text)
 
 
 def _hash_decl_signature(decl: Node, h: Any, assigned: dict[str, list[int]] | None = None) -> None:

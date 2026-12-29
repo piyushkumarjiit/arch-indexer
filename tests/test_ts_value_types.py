@@ -462,6 +462,8 @@ def test_inherited_this_return_preserves_receiver(tmp_path: Path) -> None:
     files = {
         "src/chain.ts": (
             "export class Base {\n"
+            "  readonly self = this;\n"
+            "  readonly fluent = this.inferredChain();\n"
             "  chain(): this { return this; }\n"
             "  inferredChain() { return this; }\n"
             "  aliasedChain() { const self = this; return self; }\n"
@@ -474,6 +476,8 @@ def test_inherited_this_return_preserves_receiver(tmp_path: Path) -> None:
             "  s.chain().run();\n"
             "  new Sub().inferredChain().run();\n"
             "  s.aliasedChain().run();\n"
+            "  new Sub().self.run();\n"
+            "  s.fluent.run();\n"
             "}\n"
         ),
     }
@@ -483,7 +487,7 @@ def test_inherited_this_return_preserves_receiver(tmp_path: Path) -> None:
     assert "src.chain.Base.chain" in calls
     assert "src.chain.Base.inferredChain" in calls
     assert "src.chain.Base.aliasedChain" in calls
-    assert calls.count("src.chain.Sub.run") == 3
+    assert calls.count("src.chain.Sub.run") == 5
     assert "src.chain.Base.run" not in calls
 
 
@@ -849,3 +853,17 @@ def test_api_hash_invalidates_on_inferred_body_local_change(tmp_path: Path) -> N
     assert "src.types.B.run" in incr_calls
     assert "src.types.A.run" not in incr_calls
     assert incr_calls == full_calls
+
+
+def test_api_hash_stable_for_unannotated_void_body_edit() -> None:
+    import tree_sitter_typescript as tsts
+    from tree_sitter import Language, Parser
+
+    from arch_indexer.plugins.ts_value_types import ts_api_signature_hash
+
+    parser = Parser(Language(tsts.language_typescript()))
+    src1 = b"export function main() {\n  const x = 1;\n  return;\n}\n"
+    src2 = b"export function main() {\n  const x = 2;\n  return;\n}\n"
+    h1 = ts_api_signature_hash(parser.parse(src1).root_node)
+    h2 = ts_api_signature_hash(parser.parse(src2).root_node)
+    assert h1 == h2
