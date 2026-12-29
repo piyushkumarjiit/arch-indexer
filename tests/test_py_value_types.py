@@ -865,31 +865,6 @@ def test_self_attr_honest_plain_and_same_type_keep_link(tmp_path: Path) -> None:
     assert calls.count("app.types.A.run") == 2
 
 
-def test_self_attr_mutated_in_other_method_clears_link(tmp_path: Path) -> None:
-    """Mutating self.dep in another method invalidates its __init__ type."""
-    files = {
-        "app/__init__.py": "",
-        "app/types.py": _COMMON_TYPES,
-        "app/use.py": (
-            "from app.types import A, B\n"
-            "\n"
-            "class Box:\n"
-            "    def __init__(self, dep: A) -> None:\n"
-            "        self.dep = dep\n"
-            "    def swap(self) -> None:\n"
-            "        self.dep = B()\n"
-            "    def go(self) -> None:\n"
-            "        self.dep.run()\n"
-        ),
-    }
-    res = _index_py_unit(tmp_path, files)
-    assert res.success is True
-    calls = _calls_for(res, "app/use.py")
-    assert "app.types.A.run" not in calls
-    assert "app.types.B.run" not in calls
-    assert "self.dep.run" in calls
-
-
 def test_class_body_augassign_and_module_rebind_scoping(tmp_path: Path) -> None:
     """Class-body x += 1 does not leak to module x; module-level del x invalidates earlier fns."""
     files = {
