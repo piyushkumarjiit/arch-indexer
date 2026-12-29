@@ -491,6 +491,34 @@ def test_inherited_this_return_preserves_receiver(tmp_path: Path) -> None:
     assert "src.chain.Base.run" not in calls
 
 
+def test_inherited_static_field_keeps_the_declaring_class(tmp_path: Path) -> None:
+    files = {
+        "src/stat.ts": (
+            "export class Base {\n"
+            "  static readonly inst = this;\n"
+            "  static readonly made = this.fluent();\n"
+            "  static fluent() { return this; }\n"
+            "  static make(): void {}\n"
+            "}\n"
+            "export class Sub extends Base {\n"
+            "  static make(): void {}\n"
+            "}\n"
+            "export function useField(): void {\n"
+            "  Sub.inst.make();\n"
+            "  Sub.made.make();\n"
+            "}\n"
+            "export function useCall(): void {\n"
+            "  Sub.fluent().make();\n"
+            "}\n"
+        ),
+    }
+    res = _index_ts_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "src/stat.ts")
+    assert calls.count("src.stat.Base.make") == 2
+    assert calls.count("src.stat.Sub.make") == 1
+
+
 def test_multiple_bases_order_and_agreement(tmp_path: Path) -> None:
     files = {
         "src/untyped.ts": (
@@ -810,10 +838,7 @@ def test_api_hash_invalidates_on_inferred_body_local_change(tmp_path: Path) -> N
         encoding="utf-8",
     )
     (repo / "src" / "consumer.ts").write_text(
-        "import { make } from './provider';\n"
-        "export function runIt(): void {\n"
-        "  make().run();\n"
-        "}\n",
+        "import { make } from './provider';\nexport function runIt(): void {\n  make().run();\n}\n",
         encoding="utf-8",
     )
     cache_dir = tmp_path / "cache"

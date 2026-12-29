@@ -296,11 +296,12 @@ class TsValueTypes:
         got = self._member_lookup(val, name, 0)
         if got is _UNKNOWN:
             return None
-        if got is not None and got[0] == "this":
-            return val
-        if got is not None and got[0] == "promise" and got[1][0] == "this":
-            return ("promise", val)
-        return got
+        inner = got[1] if got is not None and got[0] == "promise" else got
+        if inner is None or inner[0] != "this":
+            return got
+        # A static field is set once, on the class that declares it; others follow the receiver.
+        own = ("static", inner[1], inner[2]) if inner[3] else val
+        return own if inner is got else ("promise", own)
 
     def _member_lookup(self, val: tuple[Any, ...] | None, name: str, depth: int) -> Any:
         val = self._norm(val)
