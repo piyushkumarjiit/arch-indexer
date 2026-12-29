@@ -1,0 +1,394 @@
+"""Tests for TypeScript declared value-type call resolution, PR 4, and api_hash incremental."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+from unittest.mock import patch
+
+from arch_indexer.config import RepoCachePaths
+from arch_indexer.core.store import IndexStore
+from arch_indexer.indexer import run_index
+from arch_indexer.plugins.base import IndexUnit
+from arch_indexer.plugins.typescript_plugin import TypeScriptPlugin
+
+
+def _index_ts_unit(tmp_path: Path, files: dict[str, str]):
+    for rel, content in files.items():
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+    unit = IndexUnit(
+        unit_id="typescript:test",
+        name="test",
+        language="typescript",
+        root_dir=tmp_path,
+        files=[tmp_path / rel for rel in files],
+    )
+    return TypeScriptPlugin().index_unit_tier2(unit)
+
+
+def _calls_for(res, rel_path: str) -> list[str]:
+    return [
+        r["symbol_fqname"]
+        for r in res.references
+        if r["file_path"] == rel_path and r["ref_kind"] == "call"
+    ]
+
+
+_COMMON_CLASSES = (
+    "export class A { run(): void {} }\n"
+    "export class B { run(): void {} }\n"
+    "export class Child extends A { run(): void {} }\n"
+)
+
+
+def test_pr1_declared_type_shapes_positive(tmp_path: Path) -> None:
+    files = {
+        "src/models.ts": (
+            "export class BaseRepo {\n"
+            "  save(): void {}\n"
+            "}\n"
+            "export class UserRepo extends BaseRepo {\n"
+            "  find(id: string): UserRepo { return this; }\n"
+            "}\n"
+            "export class Service {\n"
+            "  constructor(private readonly repo: UserRepo) {}\n"
+            "  get getterRepo(): UserRepo { return this.repo; }\n"
+            "  async getAsyncRepo(): Promise<UserRepo> { return this.repo; }\n"
+            "  async work(paramRepo: UserRepo): Promise<void> {\n"
+            "    paramRepo.save();\n"
+            "    this.repo.find('1').save();\n"
+            "    this.getterRepo.save();\n"
+            "    const awaited = await this.getAsyncRepo();\n"
+            "    awaited.save();\n"
+            "    const created = new UserRepo();\n"
+            "    created.save();\n"
+            "    const typedLocal: UserRepo = created;\n"
+            "    typedLocal.save();\n"
+            "  }\n"
+            "}\n"
+            "export const globalRepo: UserRepo = new UserRepo();\n"
+        ),
+        "src/consumer.ts": (
+            "import { globalRepo } from './models';\n"
+            "export function useModuleValue(): void {\n"
+            "  globalRepo.save();\n"
+            "}\n"
+        ),
+    }
+    res = _index_ts_unit(tmp_path, files)
+    assert res.success is True
+
+    model_calls = _calls_for(res, "src/models.ts")
+    assert model_calls.count("src.models.BaseRepo.save") == 6
+    assert "src.models.UserRepo.find" in model_calls
+    assert "src.models.Service.getAsyncRepo" in model_calls
+
+    consumer_calls = _calls_for(res, "src/consumer.ts")
+    assert consumer_calls == ["src.models.BaseRepo.save"]
+
+
+def test_section6_lookalikes_stay_unresolved_or_exact(tmp_path: Path) -> None:
+    files = {
+        "src/types.ts": _COMMON_CLASSES,
+        "src/cases.ts": (
+            "import { A, B, Child } from './types';\n"
+            "import { Ext } from 'external-pkg';\n"
+            "function over(x: string): A;\n"
+            "function over(x: number): B;\n"
+            "function over(x: string | number): A | B { return new A(); }\n"
+            "export function unionParam(v: A | B) { v.run(); }\n"
+            "export function anyParam(v: any) { v.run(); }\n"
+            "export function genericParam<T>(v: T) { (v as any); }\n"
+            "export function typeParamNamedA<A>(v: A) {\n"
+            "  (v as unknown as { run(): void }).run();\n"
+            "}\n"
+            "export function narrowedInstanceof(v: A) {\n"
+            "  if (v instanceof Child) { v.run(); }\n"
+            "}\n"
+            "export function overloadedCall() {\n"
+            "  const v = over('x');\n"
+            "  v.run();\n"
+            "}\n"
+            "export function reassignedLet(flag: boolean) {\n"
+            "  let v = new A();\n"
+            "  if (flag) { v = new Child(); }\n"
+            "  v.run();\n"
+            "}\n"
+            "export function ternaryExpr(flag: boolean) {\n"
+            "  const v = flag ? new A() : new B();\n"
+            "  v.run();\n"
+            "}\n"
+            "export function innerBlockShadow(v: A) {\n"
+            "  { const v = new B(); v.run(); }\n"
+            "}\n"
+            "export function innerCallbackShadow(v: A, xs: any[]) {\n"
+            "  xs.forEach((v: any) => v.run());\n"
+            "}\n"
+            "export class Holder {\n"
+            "  dep: A = new A();\n"
+            "  objMethod() {\n"
+            "    return { dep: new B(), m() { this.dep.run(); } };\n"
+            "  }\n"
+            "  nestedFn() {\n"
+            "    return function () { this.dep.run(); };\n"
+            "  }\n"
+            "}\n"
+        ),
+    }
+    res = _index_ts_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "src/cases.ts")
+    # Only innerBlockShadow resolves to B.run.
+    assert "src.types.A.run" not in calls
+    assert "src.types.Child.run" not in calls
+    assert calls.count("src.types.B.run") == 1
+
+
+def test_section6_external_parent_stops_search(tmp_path: Path) -> None:
+    files = {
+        "src/types.ts": _COMMON_CLASSES,
+        "src/ext.ts": (
+            "import { Ext } from 'external-pkg';\n"
+            "export class S extends Ext {\n"
+            "  go() { this.dep.run(); }\n"
+            "}\n"
+        ),
+    }
+    res = _index_ts_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "src/ext.ts")
+    assert "src.types.A.run" not in calls
+    assert "src.types.B.run" not in calls
+    assert "this.dep.run" in calls
+
+
+def test_pr4_case_insensitive_import_does_not_match_locally_bound(tmp_path: Path) -> None:
+    files = {
+        "src/types.ts": _COMMON_CLASSES,
+        "src/pr4.ts": (
+            "import { A, B } from './types';\nexport function f(a: B): void {\n  a.run();\n}\n"
+        ),
+    }
+    res = _index_ts_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "src/pr4.ts")
+    assert "src.types.A.run" not in calls
+    assert calls == ["src.types.B.run"]
+
+
+def test_review_fixes_reassignment_and_out_of_scope_shapes(tmp_path: Path) -> None:
+    files = {
+        "src/types.ts": _COMMON_CLASSES,
+        "src/review.ts": (
+            "import { A, B, Child } from './types';\n"
+            "export function c14ArrayDestr() {\n"
+            "  let v = new A();\n"
+            "  [v] = [new B()];\n"
+            "  v.run();\n"
+            "}\n"
+            "export function c23ObjDestr(obj: { v: B }) {\n"
+            "  let v = new A();\n"
+            "  ({ v } = obj);\n"
+            "  v.run();\n"
+            "}\n"
+            "export function c15AugAssign(flag: boolean) {\n"
+            "  let v: A | null = new A();\n"
+            "  v ||= new B();\n"
+            "  v.run();\n"
+            "}\n"
+            "export function c20AnnotatedLetReassigned() {\n"
+            "  let v: A = new A();\n"
+            "  v = new Child();\n"
+            "  v.run();\n"
+            "}\n"
+            "export function pr2ShapesLeftOut(xs: A[], holder: { a: A }) {\n"
+            "  const { a } = holder;\n"
+            "  a.run();\n"
+            "  for (const x of xs) { x.run(); }\n"
+            "  const cast = (xs as unknown as A);\n"
+            "  cast.run();\n"
+            "}\n"
+        ),
+    }
+    res = _index_ts_unit(tmp_path, files)
+    assert res.success is True
+    calls = _calls_for(res, "src/review.ts")
+    assert "src.types.A.run" not in calls
+    assert "src.types.B.run" not in calls
+    assert "src.types.Child.run" not in calls
+
+
+def test_ts_value_types_ignores_super_expression(tmp_path: Path) -> None:
+    from arch_indexer.plugins.ts_value_types import TsValueTypes
+
+    src = b"class A { run() {} }\nclass Sub extends A { go() { super.run(); } }\n"
+    plugin = TypeScriptPlugin()
+    tree = plugin._get_parser_for_path("src/a.ts").parse(src)
+    vt = TsValueTypes(
+        lambda _r: (src, tree.root_node),
+        lambda _s, _c: (False, "", ""),
+        lambda r, s: (r, s),
+        lambda _r: "src.a",
+        {"src.a.A.run"},
+        lambda _n, _b: ([], ""),
+        lambda _n, _b: frozenset(),
+    )
+    stack = [tree.root_node]
+    member_nodes = []
+    while stack:
+        n = stack.pop()
+        stack.extend(n.named_children)
+        if n.type == "member_expression":
+            member_nodes.append(n)
+    assert len(member_nodes) == 1
+    assert vt.target("src/a.ts", member_nodes[0]) is None
+
+
+def test_login_safety_routes_stay_public(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "package.json").write_text(
+        '{"name": "login-safety", "dependencies": {"express": "4.18.0"}}\n',
+        encoding="utf-8",
+    )
+    (repo / "src" / "auth.ts").write_text(
+        "export class AuthService {\n"
+        "  verify(req: any): void {}\n"
+        "  tryUser(req: any): any { return null; }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "app.ts").write_text(
+        "import express from 'express';\n"
+        "import { AuthService } from './auth';\n"
+        "export class Controller {\n"
+        "  constructor(private readonly auth: AuthService) {}\n"
+        "  register(app: any, opts: { strict: boolean }): void {\n"
+        "    app.get('/public-cond', (req: any, res: any) => {\n"
+        "      if (opts.strict) { this.auth.verify(req); }\n"
+        "      res.send('ok');\n"
+        "    });\n"
+        "    app.get('/public-try', (req: any, res: any) => {\n"
+        "      const u = this.auth.tryUser(req);\n"
+        "      res.send(u ? 'hi' : 'anon');\n"
+        "    });\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cache_dir = tmp_path / "cache"
+    rc = run_index(repo, offline=True, tier2_only=True, cache_dir=cache_dir)
+    assert rc in (0, 2)
+
+    db_path = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir).index_db
+    with IndexStore(db_path, read_only=True) as store:
+        eps = store.get_entrypoint_records()
+        refs = [
+            r["symbol_fqname"] for r in store.query_dicts('SELECT symbol_fqname FROM "references"')
+        ]
+    by_route = {ep["route_or_trigger"]: ep for ep in eps}
+    assert by_route["/public-cond"]["auth_status"] != "protected"
+    assert by_route["/public-try"]["auth_status"] != "protected"
+    assert "src.auth.AuthService.verify" in refs
+    assert "src.auth.AuthService.tryUser" in refs
+
+
+def test_incremental_plain_widens_on_signature_change_and_skips_on_body_edit(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "package.json").write_text('{"name": "incr-ts"}\n', encoding="utf-8")
+    (repo / "src" / "types.ts").write_text(_COMMON_CLASSES, encoding="utf-8")
+    (repo / "src" / "provider.ts").write_text(
+        "import { A, B } from './types';\nexport function plain(): A {\n  return new A();\n}\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "consumer.ts").write_text(
+        "import { plain } from './provider';\nexport function go(): void {\n  plain().run();\n}\n",
+        encoding="utf-8",
+    )
+    cache_dir = tmp_path / "cache"
+    run_index(repo, offline=True, tier2_only=True, cache_dir=cache_dir)
+
+    db_path = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir).index_db
+    with IndexStore(db_path, read_only=True) as store:
+        calls = [
+            r["symbol_fqname"]
+            for r in store.query_dicts(
+                'SELECT symbol_fqname FROM "references" WHERE file_path = ?',
+                ("src/consumer.ts",),
+            )
+        ]
+    assert "src.types.A.run" in calls
+
+    # 1. Body-only edit in provider.ts should NOT widen to consumer.ts
+    (repo / "src" / "provider.ts").write_text(
+        "import { A, B } from './types';\n"
+        "export function plain(): A {\n"
+        "  const inst = new A();\n"
+        "  return inst;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    extracted_paths: list[str] = []
+    orig_extract = TypeScriptPlugin.extract_definitions
+
+    def spy_extract(self, unit: IndexUnit):
+        extracted_paths.extend(p.name for p in unit.files)
+        return orig_extract(self, unit)
+
+    with patch.object(TypeScriptPlugin, "extract_definitions", spy_extract):
+        run_index(repo, offline=True, tier2_only=True, cache_dir=cache_dir)
+    assert "provider.ts" in extracted_paths
+    assert "consumer.ts" not in extracted_paths
+
+    # 2. Signature change in provider.ts (A -> B) MUST widen to consumer.ts
+    (repo / "src" / "provider.ts").write_text(
+        "import { A, B } from './types';\nexport function plain(): B {\n  return new B();\n}\n",
+        encoding="utf-8",
+    )
+    run_index(repo, offline=True, tier2_only=True, cache_dir=cache_dir)
+    with IndexStore(db_path, read_only=True) as store:
+        incr_calls = [
+            r["symbol_fqname"]
+            for r in store.query_dicts(
+                'SELECT symbol_fqname FROM "references" WHERE file_path = ?',
+                ("src/consumer.ts",),
+            )
+        ]
+
+    full_cache = tmp_path / "full_cache"
+    run_index(repo, offline=True, tier2_only=True, force_full=True, cache_dir=full_cache)
+    full_db = RepoCachePaths.from_repo(repo, cache_dir_override=full_cache).index_db
+    with IndexStore(full_db, read_only=True) as store:
+        full_calls = [
+            r["symbol_fqname"]
+            for r in store.query_dicts(
+                'SELECT symbol_fqname FROM "references" WHERE file_path = ?',
+                ("src/consumer.ts",),
+            )
+        ]
+
+    assert "src.types.B.run" in incr_calls
+    assert "src.types.A.run" not in incr_calls
+    assert incr_calls == full_calls
+
+
+def test_old_db_without_api_hash_opens_and_migrates(tmp_path: Path) -> None:
+    db_path = tmp_path / "old.db"
+    with IndexStore(db_path) as store:
+        store.conn.execute("CREATE TABLE files_old AS SELECT * FROM files")
+    with sqlite3.connect(db_path) as conn:
+        cols = [r[1] for r in conn.execute('PRAGMA table_info("files")').fetchall()]
+        if "api_hash" in cols:
+            conn.execute("ALTER TABLE files DROP COLUMN api_hash")
+
+    with IndexStore(db_path, read_only=True) as ro_store:
+        assert ro_store.get_file_records() == []
+
+    with IndexStore(db_path) as rw_store:
+        cols_after = {r[1] for r in rw_store.conn.execute('PRAGMA table_info("files")').fetchall()}
+        assert "api_hash" in cols_after

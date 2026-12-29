@@ -1,0 +1,3 @@
+type: added
+
+TypeScript method calls on typed values (parameters, class/interface fields and getters, constructor properties, declared return types, `new`, `await`, annotated/inferred locals, and module values) now resolve against declared types in `ts_value_types.py` under strict uncertainty rules, and `_resolve_symbol_ref` no longer matches imported names case-insensitively when the receiver name is locally bound. Incremental re-indexing now tracks a per-file `api_hash` on `files` so edits that change a TypeScript file's cross-file type surface re-index importing files while body-only edits do not.

@@ -70,6 +70,7 @@ def test_schema_creation_and_column_names(tmp_path: Path):
         "fallback_reason",
         "unit_id",
         "ecosystem",
+        "api_hash",
     ]
 
     # Verify column names for symbols
