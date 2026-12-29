@@ -73,6 +73,11 @@ from arch_indexer.plugins.base import (
     module_with_parents,
     relations_from_inherits_facts,
 )
+from arch_indexer.plugins.py_value_types import (
+    PyValueTypes,
+    _collect_import_bindings,
+    py_api_signature_hash,
+)
 
 
 def _get_node_text(node: Node, source_bytes: bytes) -> str:
@@ -4068,8 +4073,17 @@ class PythonPlugin(LanguagePlugin):
     def name(self) -> str:
         return "python"
 
+    def api_signature_hash(self, rel: str, data: bytes) -> str | None:
+        """Return a hash of a Python file's cross-file type surface."""
+        tree = self.parser.parse(data)
+        return py_api_signature_hash(tree.root_node)
+
     def partial_reindex_paths(
-        self, path_by_rel: dict[str, Path], changed_rels: list[str]
+        self,
+        path_by_rel: dict[str, Path],
+        changed_rels: list[str],
+        *,
+        api_changed_rels: list[str] | None = None,
     ) -> list[str]:
         """Add files that import a changed file, directly or not: their guards may differ."""
 
@@ -4091,7 +4105,13 @@ class PythonPlugin(LanguagePlugin):
             new = importers.get(_stem(todo.pop()), set()) - found
             found |= new
             todo += new
-        return sorted(found & routed)
+        api_rels = changed_rels if api_changed_rels is None else api_changed_rels
+        api_found, api_todo = set(api_rels), list(api_rels)
+        while api_todo:
+            new = importers.get(_stem(api_todo.pop()), set()) - api_found
+            api_found |= new
+            api_todo += new
+        return sorted((found & routed) | api_found)
 
     def detect(
         self,
@@ -4267,6 +4287,7 @@ class PythonPlugin(LanguagePlugin):
             sha256 = hashlib.sha256(source_bytes).hexdigest()
 
             module_name, _, _, _ = _module_info(repo_root, rel_path, self._root_cache)
+            tree = self.parser.parse(source_bytes)
 
             file_records.append(
                 {
@@ -4278,10 +4299,10 @@ class PythonPlugin(LanguagePlugin):
                     "tier": IndexingTier.TIER2.value,
                     "fallback_reason": "tool_unavailable",
                     "ecosystem": ecosystem_for_language("python"),
+                    "api_hash": py_api_signature_hash(tree.root_node),
                 }
             )
 
-            tree = self.parser.parse(source_bytes)
             columns = LineColumns(source_bytes)
             self._collect_definitions(
                 tree.root_node,
@@ -4691,6 +4712,7 @@ class PythonPlugin(LanguagePlugin):
             resolver,
             include_tests=include_tests,
         )
+        value_types = PyValueTypes(resolver, known_fqnames, parsed_by_path)
         del parsed_by_path
 
         local_classes = {s["fqname"] for s in symbol_records if s.get("kind") == "class"}
@@ -4757,6 +4779,7 @@ class PythonPlugin(LanguagePlugin):
                 local_classes=local_classes,
                 include_tests=include_tests,
                 tree_index=tree_index,
+                value_types=value_types,
             )
             del tree_index
 
@@ -5289,6 +5312,7 @@ class PythonPlugin(LanguagePlugin):
         local_classes: set[str] | None = None,
         include_tests: bool = False,
         tree_index: _TreeIndex | None = None,
+        value_types: PyValueTypes | None = None,
     ) -> None:
         """Extract imports, call references, entrypoints and facts for a Python file."""
         if tree_index is None:
@@ -5296,7 +5320,9 @@ class PythonPlugin(LanguagePlugin):
         enclosing_func_by_id = tree_index.enclosing_func_by_id
         columns = LineColumns(source_bytes)
         imported_pkgs = collect_imported_packages(root, "python", source_bytes)
+        mod_import_conflicts = _collect_import_bindings(root)
         file_imports: dict[str, str] = {}  # local_alias -> target_fqname
+        file_import_conflicts: set[str] = set()
         bound_names: set[str] = set()
         argparse_modules: set[str] = set()  # local names bound to the argparse module
         argument_parser_names: set[str] = set()  # local names bound to ArgumentParser
@@ -5644,6 +5670,19 @@ class PythonPlugin(LanguagePlugin):
                         inst = resolver._resolve_instance_class(module_name, recv_text)
                         if inst is not None:
                             recv_cls = f"{inst[0]}.{inst[1]}"
+                if recv_cls is None and value_types is not None:
+                    recv_cls = value_types.resolve_receiver(
+                        rel_path,
+                        root,
+                        recv_text,
+                        scopes,
+                        class_fq,
+                        var_scope,
+                        at_byte,
+                        lookup_var_class_fn=lookup_var_class,
+                        resolve_symbol_fn=resolve_symbol_fqname,
+                        is_known_class_fn=is_known_class,
+                    )
                 if recv_cls is not None:
                     member_fq = resolver.resolve_class_member(recv_cls, attr_name, known_fqnames)
                     if member_fq is not None:
@@ -5700,7 +5739,15 @@ class PythonPlugin(LanguagePlugin):
                         "ref_role": RefRole.IMPORT.value,
                     }
                 )
-                file_imports[local_name] = resolved_target
+                if (
+                    local_name.split(".", 1)[0] not in mod_import_conflicts
+                    and local_name not in file_import_conflicts
+                ):
+                    if local_name in file_imports and file_imports[local_name] != resolved_target:
+                        file_imports.pop(local_name, None)
+                        file_import_conflicts.add(local_name)
+                    else:
+                        file_imports[local_name] = resolved_target
             else:
                 unresolved_refs.append(
                     {
@@ -5885,6 +5932,43 @@ class PythonPlugin(LanguagePlugin):
                                     cls_fq = orm.model_fq
                                 elif orm is not None and orm.kind == "queryset":
                                     cls_fq, is_queryset = orm.model_fq, True
+                            if (
+                                cls_fq is None
+                                and value_types is not None
+                                and enclosing_func_fq is not None
+                                and not value_types.is_changed(rel_path, root, tgt, node.start_byte)
+                            ):
+                                cls_fq = value_types.resolve_call_return(
+                                    right,
+                                    lookup_scopes,
+                                    enclosing_class_fq,
+                                    var_scope,
+                                    resolve_call_target_fn=resolve_call_target,
+                                )
+                                if (
+                                    cls_fq is None
+                                    and right is not None
+                                    and right.type == "attribute"
+                                ):
+                                    right_text = _get_node_text(right, source_bytes).strip()
+                                    if "(" not in right_text and lookup_var_class(
+                                        right_text.split(".", 1)[0],
+                                        var_scope,
+                                        enclosing_class_fq,
+                                        node.start_byte,
+                                    ):
+                                        cls_fq = value_types.resolve_receiver(
+                                            rel_path,
+                                            root,
+                                            right_text,
+                                            lookup_scopes,
+                                            enclosing_class_fq,
+                                            var_scope,
+                                            node.start_byte,
+                                            lookup_var_class_fn=lookup_var_class,
+                                            resolve_symbol_fn=resolve_symbol_fqname,
+                                            is_known_class_fn=is_known_class,
+                                        )
                             if enclosing_func_fq is not None or cls_fq is not None:
                                 var_scope.bind(
                                     tgt,
@@ -5898,6 +5982,23 @@ class PythonPlugin(LanguagePlugin):
                         first_cls = (
                             orm.model_fq if orm is not None and orm.kind == "tuple0" else None
                         )
+                        if (
+                            first_cls is None
+                            and value_types is not None
+                            and enclosing_func_fq is not None
+                            and targets
+                            and not value_types.is_changed(
+                                rel_path, root, targets[0], node.start_byte
+                            )
+                        ):
+                            first_cls = value_types.resolve_call_return(
+                                right,
+                                lookup_scopes,
+                                enclosing_class_fq,
+                                var_scope,
+                                resolve_call_target_fn=resolve_call_target,
+                                inner="tuple",
+                            )
                         for idx, tgt in enumerate(targets):
                             if "." not in tgt or (tgt.startswith("self.") and tgt.count(".") == 1):
                                 var_scope.bind(tgt, first_cls if idx == 0 else None, eff_byte)
@@ -5923,6 +6024,24 @@ class PythonPlugin(LanguagePlugin):
                                                 ),
                                             }
                                         )
+
+            elif node.type == "named_expression" and var_scope is not None:
+                nm_node = node.child_by_field_name("name")
+                val_node = node.child_by_field_name("value")
+                if nm_node is not None and val_node is not None:
+                    nm_text = _get_node_text(nm_node, source_bytes).strip()
+                    cls_fq: str | None = None
+                    if value_types is not None and not value_types.is_changed(
+                        rel_path, root, nm_text, node.start_byte
+                    ):
+                        cls_fq = value_types.resolve_call_return(
+                            val_node,
+                            lookup_scopes,
+                            enclosing_class_fq,
+                            var_scope,
+                            resolve_call_target_fn=resolve_call_target,
+                        )
+                    var_scope.bind(nm_text, cls_fq, node.end_byte)
 
             # 2. Calls
             elif node.type == "call":
