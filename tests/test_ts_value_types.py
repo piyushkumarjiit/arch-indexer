@@ -463,6 +463,8 @@ def test_inherited_this_return_preserves_receiver(tmp_path: Path) -> None:
         "src/chain.ts": (
             "export class Base {\n"
             "  chain(): this { return this; }\n"
+            "  inferredChain() { return this; }\n"
+            "  aliasedChain() { const self = this; return self; }\n"
             "  run(): void {}\n"
             "}\n"
             "export class Sub extends Base {\n"
@@ -470,6 +472,8 @@ def test_inherited_this_return_preserves_receiver(tmp_path: Path) -> None:
             "}\n"
             "export function useSub(s: Sub): void {\n"
             "  s.chain().run();\n"
+            "  new Sub().inferredChain().run();\n"
+            "  s.aliasedChain().run();\n"
             "}\n"
         ),
     }
@@ -477,7 +481,9 @@ def test_inherited_this_return_preserves_receiver(tmp_path: Path) -> None:
     assert res.success is True
     calls = _calls_for(res, "src/chain.ts")
     assert "src.chain.Base.chain" in calls
-    assert "src.chain.Sub.run" in calls
+    assert "src.chain.Base.inferredChain" in calls
+    assert "src.chain.Base.aliasedChain" in calls
+    assert calls.count("src.chain.Sub.run") == 3
     assert "src.chain.Base.run" not in calls
 
 
@@ -783,5 +789,63 @@ def test_api_hash_invalidates_on_inferred_return_statement_change(tmp_path: Path
         ]
 
     assert incr_calls.count("src.types.B.run") == 2
+    assert "src.types.A.run" not in incr_calls
+    assert incr_calls == full_calls
+
+
+def test_api_hash_invalidates_on_inferred_body_local_change(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "types.ts").write_text(_COMMON_CLASSES, encoding="utf-8")
+    (repo / "src" / "provider.ts").write_text(
+        "import { A, B } from './types';\n"
+        "export function make() {\n"
+        "  const x = new A();\n"
+        "  return x;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "consumer.ts").write_text(
+        "import { make } from './provider';\n"
+        "export function runIt(): void {\n"
+        "  make().run();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cache_dir = tmp_path / "cache"
+    run_index(repo, offline=True, tier2_only=True, cache_dir=cache_dir)
+    db_path = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir).index_db
+
+    (repo / "src" / "provider.ts").write_text(
+        "import { A, B } from './types';\n"
+        "export function make() {\n"
+        "  const x = new B();\n"
+        "  return x;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    run_index(repo, offline=True, tier2_only=True, cache_dir=cache_dir)
+    with IndexStore(db_path, read_only=True) as store:
+        incr_calls = [
+            r["symbol_fqname"]
+            for r in store.query_dicts(
+                'SELECT symbol_fqname FROM "references" WHERE file_path = ?',
+                ("src/consumer.ts",),
+            )
+        ]
+
+    full_cache = tmp_path / "full_cache"
+    run_index(repo, offline=True, tier2_only=True, force_full=True, cache_dir=full_cache)
+    full_db = RepoCachePaths.from_repo(repo, cache_dir_override=full_cache).index_db
+    with IndexStore(full_db, read_only=True) as store:
+        full_calls = [
+            r["symbol_fqname"]
+            for r in store.query_dicts(
+                'SELECT symbol_fqname FROM "references" WHERE file_path = ?',
+                ("src/consumer.ts",),
+            )
+        ]
+
+    assert "src.types.B.run" in incr_calls
     assert "src.types.A.run" not in incr_calls
     assert incr_calls == full_calls

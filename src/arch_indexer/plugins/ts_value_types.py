@@ -302,10 +302,10 @@ class TsValueTypes:
             if name not in val[2]:
                 return None
             return self._member_lookup(val[1], name, depth)
-        if val is None or depth > 6 or val[0] not in ("decl", "static"):
+        if val is None or depth > 6 or val[0] not in ("decl", "static", "this"):
             return _UNKNOWN
-        static = val[0] == "static"
-        _, rel, decl = val
+        static = val[3] if val[0] == "this" else val[0] == "static"
+        _, rel, decl = val[:3]
         body = decl if decl.type == "object_type" else decl.child_by_field_name("body")
         if body is None:
             return _UNKNOWN
@@ -467,6 +467,8 @@ class TsValueTypes:
             return False
         if a[0] in ("decl", "static"):
             return a[1] == b[1] and a[2].id == b[2].id
+        if a[0] == "this":
+            return a[1] == b[1] and a[2].id == b[2].id and a[3] == b[3]
         if a[0] == "pick":
             return a[2] == b[2] and self._same(a[1], b[1])
         return False
@@ -537,7 +539,12 @@ class TsValueTypes:
             return ("type", rel, rt)
         if rt is not None:
             return None
-        return self._inferred_return(rel, fn)
+        res = self._inferred_return(rel, fn)
+        if res is not None and res[0] == "this":
+            return val[4] if val[0] == "method" else None
+        if res is not None and res[0] == "promise" and res[1][0] == "this":
+            return ("promise", val[4]) if val[0] == "method" else None
+        return res
 
     def _this(self, rel: str, node: Node) -> tuple[Any, ...] | None:
         cur = node.parent
@@ -556,7 +563,7 @@ class TsValueTypes:
                 static = cur.type == "class_static_block" or any(
                     c.type == "static" for c in cur.children
                 )
-                return ("static" if static else "decl", rel, body.parent)
+                return ("this", rel, body.parent, static)
             cur = cur.parent
         return None
 
@@ -764,7 +771,7 @@ class TsValueTypes:
 
 
 def _hash_inferred_returns(fn: Node, h: Any) -> None:
-    """Hash return statements of an unannotated function/method for cross-file api_hash."""
+    """Hash the body of an unannotated function/method for cross-file api_hash."""
     if fn.child_by_field_name("return_type") is not None:
         return
     if fn.type.startswith("generator") or any(c.type == "*" for c in fn.children):
@@ -772,19 +779,8 @@ def _hash_inferred_returns(fn: Node, h: Any) -> None:
     body = fn.child_by_field_name("body")
     if body is None:
         return
-    if body.type != "statement_block":
-        h.update(b"=>")
-        h.update(body.text)
-        return
-    stack = [body]
-    while stack:
-        cur = stack.pop()
-        if cur.type == "return_statement":
-            h.update(b"ret:")
-            h.update(cur.text)
-            h.update(b";")
-        elif cur.type not in _FN_TYPES and cur.type not in _CLS_TYPES:
-            stack.extend(cur.named_children)
+    h.update(b"=>" if body.type != "statement_block" else b"{")
+    h.update(body.text)
 
 
 def _hash_decl_signature(decl: Node, h: Any, assigned: dict[str, list[int]] | None = None) -> None:
