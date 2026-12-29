@@ -5295,7 +5295,6 @@ class PythonPlugin(LanguagePlugin):
         imported_pkgs = collect_imported_packages(root, "python", source_bytes)
         mod_import_conflicts = _collect_import_bindings(root)
         file_imports: dict[str, str] = {}  # local_alias -> target_fqname
-        file_import_conflicts: set[str] = set()
         bound_names: set[str] = set()
         argparse_modules: set[str] = set()  # local names bound to the argparse module
         argument_parser_names: set[str] = set()  # local names bound to ArgumentParser
@@ -5712,13 +5711,9 @@ class PythonPlugin(LanguagePlugin):
                         "ref_role": RefRole.IMPORT.value,
                     }
                 )
-                if (
-                    local_name.split(".", 1)[0] not in mod_import_conflicts
-                    and local_name not in file_import_conflicts
-                ):
+                if local_name.split(".", 1)[0] not in mod_import_conflicts:
                     if local_name in file_imports and file_imports[local_name] != resolved_target:
                         file_imports.pop(local_name, None)
-                        file_import_conflicts.add(local_name)
                     else:
                         file_imports[local_name] = resolved_target
             else:
