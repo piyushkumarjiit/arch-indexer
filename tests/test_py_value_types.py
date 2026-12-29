@@ -749,4 +749,6 @@ def test_three_function_level_conflicting_imports_stay_unlinked(tmp_path: Path) 
     res = _index_py_unit(tmp_path, files)
     assert res.success is True
     calls = _calls_for(res, "app.py")
+    assert "a.fn" not in calls
+    assert "b.fn" not in calls
     assert "c.fn" not in calls
