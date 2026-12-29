@@ -491,3 +491,53 @@ def test_own_zero_arg_factory_with_non_router_field_is_partial(tmp_path: Path) -
     )
     assert [(ep["method"], ep["route_or_trigger"]) for ep in eps] == [("GET", "/ok")]
     assert eps[0]["confidence"] == "partial"
+
+
+@pytest.mark.parametrize(
+    ("name", "code"),
+    [
+        (
+            "returned_struct_field",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct{ r chi.Router }\n"
+            "var root = chi.NewRouter()\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            'func New() *Server {\n\ts := &Server{r: chi.NewRouter()}\n\ts.r.Get("/x", h)\n\treturn s\n}\n'
+            'func main() {\n\ts := New()\n\troot.Mount("/api", s.r)\n}\n',
+        ),
+        (
+            "returned_embedded_struct",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type App struct{ chi.Router }\n"
+            "var root = chi.NewRouter()\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            'func New() *App {\n\ta := &App{chi.NewRouter()}\n\ta.Get("/x", h)\n\treturn a\n}\n'
+            'func main() {\n\ta := New()\n\troot.Mount("/api", a)\n}\n',
+        ),
+        (
+            "passed_as_arg",
+            'package main\nimport (\n\t"net/http"\n\t"github.com/go-chi/chi/v5"\n)\n'
+            "type Server struct{ r chi.Router }\n"
+            "var root = chi.NewRouter()\n"
+            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            'func mountIt(s *Server) { root.Mount("/api", s.r) }\n'
+            'func main() {\n\ts := &Server{r: chi.NewRouter()}\n\tmountIt(s)\n\ts.r.Get("/x", h)\n}\n',
+        ),
+    ],
+)
+def test_escaping_struct_router_is_partial(
+    tmp_path: Path,
+    name: str,
+    code: str,
+) -> None:
+    """Routers held in a struct that escapes its building function stay partial."""
+    eps = _index_go(
+        tmp_path,
+        name,
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": code,
+        },
+    )
+    assert [(ep["method"], ep["route_or_trigger"]) for ep in eps] == [("GET", "/x")]
+    assert eps[0]["confidence"] == "partial"

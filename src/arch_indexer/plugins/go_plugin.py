@@ -2678,6 +2678,9 @@ class GoPlugin(LanguagePlugin):
 
         fresh_roots: set[NodeId] = set()
         non_root_struct_fields: set[NodeId] = set()
+        struct_lit_roots: dict[NodeId, list[NodeId]] = {}
+        non_root_struct_lits: set[NodeId] = set()
+        escaped_struct_nids: set[NodeId] = set()
         fns: list[tuple[str, str, Node, bytes, str, dict[str, str], dict[str, str], bool]] = []
         ret_types: dict[str, str] = {}
         # A login wrapped round one server proves nothing for a router another server may serve.
@@ -3087,21 +3090,26 @@ class GoPlugin(LanguagePlugin):
                                 has_unkeyed, keyed_fields = _composite_literal_root_fields(
                                     unwrapped, src, raw_imps, _has_pb, fresh_roots, scope
                                 )
+                                lit_root_nids: list[NodeId] = []
                                 for kf in keyed_fields:
-                                    fresh_roots.add((rel_path, fq, f"{ln_txt}.{kf}"))
+                                    fnid: NodeId = (rel_path, fq, f"{ln_txt}.{kf}")
+                                    fresh_roots.add(fnid)
+                                    lit_root_nids.append(fnid)
                                 emb_simple = {
                                     b.rsplit(".", 1)[-1]
                                     for b in (struct_embeds or {}).get(lit_fq, ())
                                 }
                                 if has_unkeyed or (keyed_fields & emb_simple):
                                     fresh_roots.add(key)
+                                    lit_root_nids.append(key)
+                                if lit_root_nids:
+                                    struct_lit_roots[key] = lit_root_nids
                                 if (
                                     alias_of is None
                                     and key not in has_parent
-                                    and key not in fresh_roots
                                     and not is_root_router_or_embed(lit_fq)
                                 ):
-                                    graph.mark_unknown_parent(key)
+                                    non_root_struct_lits.add(key)
                         elif rn is not None and (t := callee(rn, src, mod, imports, ltypes)):
                             ltypes[text(ln, src)] = ret_types.get(t, t)
                             if t in fn_fqs:
@@ -3112,8 +3120,20 @@ class GoPlugin(LanguagePlugin):
 
                 if node.type in _GO_SCOPE_NODES:
                     scope, ltypes = dict(scope), dict(ltypes)
+                def _record_escaped_struct(n: Node | None) -> None:
+                    while n is not None and n.type in ("parenthesized_expression", "unary_expression"):
+                        n = (
+                            n.child_by_field_name("operand")
+                            if n.type == "unary_expression"
+                            else (n.named_children[0] if n.named_children else None)
+                        )
+                    if n is not None and n.type == "identifier":
+                        if (snid := scope.get(text(n, src))) is not None and snid in struct_lit_roots:
+                            escaped_struct_nids.add(snid)
+
                 if node.type in ("assignment_statement", "range_clause"):
                     lhs = node.child_by_field_name("left") or node
+                    lhs_escapes = False
                     for c in lhs.named_children:
                         if c.type in ("identifier", "selector_expression", "unary_expression"):
                             cname = _get_node_text(c, src).strip("*() ")
@@ -3123,6 +3143,26 @@ class GoPlugin(LanguagePlugin):
                                 graph.clear_guards_where(
                                     tnid, lambda g: tuple((m, False) for m, _ in g)
                                 )
+                            if c.type == "selector_expression" or (
+                                c.type == "identifier" and head_c not in scope
+                            ):
+                                lhs_escapes = True
+                    if lhs_escapes and node.type == "assignment_statement":
+                        rhs = node.child_by_field_name("right")
+                        for rv in rhs.named_children if rhs is not None else ():
+                            _record_escaped_struct(rv)
+                if node.type == "composite_literal":
+                    cbody = node.child_by_field_name("body")
+                    for elem in cbody.named_children if cbody is not None else ():
+                        if elem.type == "keyed_element":
+                            elem = elem.child_by_field_name("value")
+                        if (
+                            elem is not None
+                            and elem.type == "literal_element"
+                            and elem.named_children
+                        ):
+                            elem = elem.named_children[0]
+                        _record_escaped_struct(elem)
                 if node.type in ("parameter_declaration", "variadic_parameter_declaration"):
                     ttxt = _unwrap_type_name(node.child_by_field_name("type"), src)
                     for c in node.named_children:
@@ -3141,6 +3181,12 @@ class GoPlugin(LanguagePlugin):
                 if node.type == "return_statement":
                     saw_return = True
                     expr_list = [c for c in node.named_children]
+                    for rexp in (
+                        expr_list[0].named_children
+                        if expr_list and expr_list[0].type == "expression_list"
+                        else expr_list
+                    ):
+                        _record_escaped_struct(rexp)
                     p_ret = node.parent
                     while p_ret is not None and p_ret != decl and p_ret.type != "func_literal":
                         p_ret = p_ret.parent
@@ -3191,32 +3237,6 @@ class GoPlugin(LanguagePlugin):
                                         returned_router.setdefault(fq, []).append(ret_nid)
                                         heuristic_ret.add((fq, ret_nid))
                                         break
-                        else:
-                            unwrapped_r0 = (
-                                r0.child_by_field_name("operand")
-                                if r0.type == "unary_expression"
-                                else r0
-                            )
-                            if unwrapped_r0 is not None and unwrapped_r0.type == "composite_literal":
-                                has_unkeyed, keyed_fields = _composite_literal_root_fields(
-                                    unwrapped_r0, src, raw_imps, _has_pb, fresh_roots, scope
-                                )
-                                r0_ttxt = _unwrap_type_name(
-                                    unwrapped_r0.child_by_field_name("type"), src
-                                )
-                                r0_fq = (
-                                    self._resolve_type_fqname(r0_ttxt, mod, imports)
-                                    if r0_ttxt
-                                    else ""
-                                )
-                                emb_simple = {
-                                    b.rsplit(".", 1)[-1]
-                                    for b in (struct_embeds or {}).get(r0_fq, ())
-                                }
-                                if has_unkeyed or (keyed_fields & emb_simple):
-                                    synth_root = (rel_path, fq, r0.start_byte)
-                                    fresh_roots.add(synth_root)
-                                    returned_router.setdefault(fq, []).append(synth_root)
                 if node.type == "call_expression":
                     fn_node = node.child_by_field_name("function")
                     recv, _, mname = text(fn_node, src).rpartition(".")
@@ -3224,6 +3244,8 @@ class GoPlugin(LanguagePlugin):
                     up = router_of(op_node) or (rel_path, fq, node.start_byte)
                     op_gp, op_known = group_prefix(op_node)
                     args = _arg_nodes(node.child_by_field_name("arguments"))
+                    for carg in args:
+                        _record_escaped_struct(carg)
                     if (
                         mname in ("Use", "BindFunc", "Bind")
                         and op_node is not None
@@ -3429,10 +3451,16 @@ class GoPlugin(LanguagePlugin):
             for tgt in factory_targets(t):
                 graph.add_mount(up_nid, tgt, prefix=mp, prefix_known=mk, order_pos=pos)
 
-        fresh_roots.difference_update({nid for nid in fresh_roots if graph.has_incoming(nid)})
-        for nid in non_root_struct_fields:
-            if nid not in fresh_roots and not graph.has_incoming(nid):
-                graph.mark_unknown_parent(nid)
+        def _prune_fresh_roots() -> None:
+            for struct_nid, root_nids in struct_lit_roots.items():
+                if struct_nid in escaped_struct_nids:
+                    fresh_roots.difference_update(root_nids)
+            fresh_roots.difference_update({nid for nid in fresh_roots if graph.has_incoming(nid)})
+            for nid in non_root_struct_lits | non_root_struct_fields:
+                if nid not in fresh_roots and not graph.has_incoming(nid):
+                    graph.mark_unknown_parent(nid)
+
+        _prune_fresh_roots()
 
         fresh_root_factories: set[str] = {
             fn_fq
