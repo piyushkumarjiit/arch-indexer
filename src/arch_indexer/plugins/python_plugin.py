@@ -1493,18 +1493,26 @@ def _names_bound_in(scope: Node, source_bytes: bytes) -> set[str]:
         "as_pattern": "alias",
         "named_expression": "name",
     }
-    params = scope.child_by_field_name("parameters")
-    todo = [c for c in (params, scope.child_by_field_name("body")) if c is not None]
+    for param in getattr(scope.child_by_field_name("parameters"), "named_children", []):
+        # Only the parameter's own name: its annotation and default are not bound here.
+        name = param.child_by_field_name("name")
+        if name is None and param.type == "typed_parameter":
+            name = param.named_children[0] if param.named_children else None
+        found.update(re.findall(r"\w+", _get_node_text(name or param, source_bytes)))
+    body = scope.child_by_field_name("body")
+    todo = [body] if body is not None else []
     while todo:
         n = todo.pop()
         name = n.child_by_field_name(fields[n.type]) if n.type in fields else None
         if n.type in ("import_statement", "import_from_statement"):
             parts = [c for c in n.named_children if c.type in ("dotted_name", "aliased_import")]
         else:
-            parts = [n] if n.type.endswith("parameters") else [name] if name is not None else []
+            parts = [name] if name is not None else []
         for part in parts:
             found.update(re.findall(r"\w+", _get_node_text(part, source_bytes)))
-        todo += n.named_children
+        # A nested function, class or lambda binds its own names, not this scope's.
+        if n.type not in ("function_definition", "class_definition", "lambda"):
+            todo += n.named_children
     return found
 
 
