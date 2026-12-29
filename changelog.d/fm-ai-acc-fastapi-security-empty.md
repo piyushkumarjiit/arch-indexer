@@ -1,7 +1,3 @@
 type: fixed
 
-FastAPI routes now require proof that a `Depends`/`Security` dependency actually refuses
-anonymous callers (`src/arch_indexer/core/fastapi_login.py`) instead of trusting `Security(...)`,
-`auto_error=False` schemes, or unverified helper bodies. Handles scheme subclasses,
-`dependency_overrides`, `.dependencies` mutations, signature-hiding decorators, and auth-relevant
-`exception_handler` definitions.
+FastAPI routes are now shown as protected only when a `Depends` or `Security` dependency really refuses a caller who sends no login. A route is no longer counted as protected just because it uses `Security(...)`, a login scheme set to `auto_error=False`, or a helper whose body checks nothing.
