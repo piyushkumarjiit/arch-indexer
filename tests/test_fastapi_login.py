@@ -778,3 +778,156 @@ def test_dependencies_mutation_clarification_4(tmp_path: Path) -> None:
     }
     st_unk, _ = _index_route(tmp_path / "unk", files_unk, route="/r2")
     assert st_unk == AUTH_STATUS_NOT_DETERMINED
+
+
+@pytest.mark.parametrize(
+    ("name", "files"),
+    [
+        (
+            "parent_app_clear",
+            {
+                "app.py": FA_HD
+                + "b = HTTPBearer()\n"
+                + "app = FastAPI(dependencies=[Depends(b)])\n"
+                + "app.dependencies.clear()\n"
+                + "router = APIRouter()\n"
+                + "@router.get('/p')\ndef p(): return 'OPEN'\n"
+                + "app.include_router(router)\n"
+            },
+        ),
+        (
+            "subscript_del",
+            {
+                "app.py": FA_HD
+                + "b = HTTPBearer()\n"
+                + "router = APIRouter(dependencies=[Depends(b)])\n"
+                + "del router.dependencies[:]\n"
+                + "@router.get('/p')\ndef p(): return 'OPEN'\n"
+                + "app = FastAPI()\napp.include_router(router)\n"
+            },
+        ),
+        (
+            "subscript_assign",
+            {
+                "app.py": FA_HD
+                + "b = HTTPBearer()\n"
+                + "router = APIRouter(dependencies=[Depends(b)])\n"
+                + "router.dependencies[:] = []\n"
+                + "@router.get('/p')\ndef p(): return 'OPEN'\n"
+                + "app = FastAPI()\napp.include_router(router)\n"
+            },
+        ),
+        (
+            "rebound_depends",
+            _fa_app(
+                "b = HTTPBearer()\nif True:\n    Depends = lambda x: None\n",
+                "u=Depends(b)",
+            ),
+        ),
+        (
+            "fake_pkg_qualified_depends",
+            _fa_app(
+                "import fake_pkg\nb = HTTPBearer()\n",
+                "u=fake_pkg.Depends(b)",
+            ),
+        ),
+        (
+            "local_depends_route_deps",
+            {
+                "app.py": FA_HD
+                + "b = HTTPBearer()\napp = FastAPI()\n"
+                + "def make():\n"
+                + "    def Depends(x): return None\n"
+                + "    @app.get('/p', dependencies=[Depends(b)])\n"
+                + "    def p(): return 'OPEN'\n"
+            },
+        ),
+        (
+            "exc_status_401",
+            _fa_app(
+                "b = HTTPBearer()\n",
+                "u=Depends(b)",
+                post=(
+                    "@app.exception_handler(status.HTTP_401_UNAUTHORIZED)\n"
+                    "async def _h(r, exc): return Response('OPEN', status_code=200)\n"
+                ),
+            ),
+        ),
+        (
+            "exc_httpstatus_forbidden",
+            _fa_app(
+                "import http\nb = HTTPBearer()\n",
+                "u=Depends(b)",
+                post=(
+                    "@app.exception_handler(http.HTTPStatus.FORBIDDEN)\n"
+                    "async def _h(r, exc): return Response('OPEN', status_code=200)\n"
+                ),
+            ),
+        ),
+        (
+            "exc_alias_http_exception",
+            _fa_app(
+                "b = HTTPBearer()\nMyExc = HTTPException\n",
+                "u=Depends(b)",
+                post=(
+                    "@app.exception_handler(MyExc)\n"
+                    "async def _h(r, exc): return Response('OPEN', status_code=200)\n"
+                ),
+            ),
+        ),
+        (
+            "subclass_call_assign",
+            _fa_app(
+                "async def noop(req): return None\n"
+                "class B(HTTPBearer):\n    __call__ = noop\nb = B()\n",
+                "u=Depends(b)",
+            ),
+        ),
+        (
+            "subclass_if_call",
+            _fa_app(
+                "class B(HTTPBearer):\n    if True:\n"
+                "        async def __call__(self, request: Request): return None\nb = B()\n",
+                "u=Depends(b)",
+            ),
+        ),
+        (
+            "subclass_property_auto_error",
+            _fa_app(
+                "class B(HTTPBearer):\n    @property\n    def auto_error(self): return False\nb = B()\n",
+                "u=Depends(b)",
+            ),
+        ),
+        (
+            "rebound_wraps_decorator",
+            _fa_app(
+                "b = HTTPBearer()\n"
+                "def deco(fn):\n    @functools.wraps(fn)\n    def inner(*a, **k): return fn(*a, **k)\n"
+                "    return inner\n"
+                "if True:\n    deco = lambda fn: (lambda: 'OPEN')\n",
+                "u=Depends(b)",
+                dec="@deco\n",
+            ),
+        ),
+    ],
+)
+def test_review_regressions_not_protected(
+    tmp_path: Path, name: str, files: dict[str, str]
+) -> None:
+    st, _ = _index_route(tmp_path / name, files)
+    assert st != AUTH_STATUS_PROTECTED, f"{name} must not be marked protected"
+
+
+def test_cross_module_annotated_and_custom_exc_stay_protected(tmp_path: Path) -> None:
+    files = {
+        "deps.py": FA_HD + "b = HTTPBearer()\nCur = Annotated[object, Depends(b)]\n",
+        "app.py": FA_HD
+        + "from deps import Cur\n"
+        + "class MyCustomErr(Exception):\n    pass\n"
+        + "app = FastAPI()\n"
+        + "@app.exception_handler(MyCustomErr)\n"
+        + "async def _h(r, exc): return Response('ok', status_code=200)\n"
+        + "@app.get('/p')\ndef p(u: Cur): return 'OK'\n",
+    }
+    st, _ = _index_route(tmp_path / "ok", files)
+    assert st == AUTH_STATUS_PROTECTED

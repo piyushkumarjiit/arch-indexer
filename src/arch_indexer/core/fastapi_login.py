@@ -53,7 +53,6 @@ _MATTER_EXC_TARGETS = {
     "fastapi.exceptions.HTTPException",
     "starlette.exceptions.HTTPException",
 }
-_MATTER_EXC_NAMES = {"HTTPException", "StarletteHTTPException", "Exception"}
 
 
 def _parse(text: bytes) -> Node:
@@ -138,6 +137,15 @@ class FastApiLogins:
                     continue
                 p = n.parent
                 is_assign = p is not None and p.type == "assignment" and _f(p, "left") == n
+                is_del = p is not None and p.type == "delete_statement"
+                sp = p.parent if p is not None else None
+                is_sub_mut = (
+                    p is not None
+                    and p.type == "subscript"
+                    and _f(p, "value") == n
+                    and sp is not None
+                    and ((sp.type == "assignment" and _f(sp, "left") == p) or sp.type == "delete_statement")
+                )
                 is_mut = (
                     p is not None
                     and p.type == "attribute"
@@ -147,7 +155,7 @@ class FastApiLogins:
                     and p.parent.type == "call"
                     and _f(p.parent, "function") == p
                 )
-                if not (is_assign or is_mut):
+                if not (is_assign or is_del or is_sub_mut or is_mut):
                     continue
                 obj_text = _name(_f(n, "object"))
                 if re.fullmatch(r"[\w.]+", obj_text) and not self.project.replaced(mod, obj_text):
@@ -158,16 +166,19 @@ class FastApiLogins:
                 out.add(("*", "*"))
         return out
 
-    def deps_mutated(self, module: str, receiver: str) -> bool:
-        """Whether ``receiver`` (or an unknown object) had ``.dependencies`` mutated."""
+    def deps_mutated_target(self, target: tuple[str, ...] | None) -> bool:
+        """Whether ``target`` (or an unknown object) had ``.dependencies`` mutated."""
         if ("*", "*") in self.mutated_deps:
             return True
         if not self.mutated_deps:
             return False
-        target = self.project.resolve(module, receiver)
         return bool(
             target and target[0] == "internal" and (target[1], target[2]) in self.mutated_deps
         )
+
+    def deps_mutated(self, module: str, receiver: str) -> bool:
+        """Whether ``receiver`` (or an unknown object) had ``.dependencies`` mutated."""
+        return self.deps_mutated_target(self.project.resolve(module, receiver))
 
     @cached_property
     def bad_exception_handler(self) -> bool:
@@ -226,14 +237,27 @@ class FastApiLogins:
         if exc_node.type == "integer":
             return _txt(exc_node) in {"401", "403"}
         name = _name(exc_node)
-        if not re.fullmatch(r"[\w.]+", name):
+        if not re.fullmatch(r"[\w.]+", name) or self.project.replaced(module, name):
             return True
         target = self.project.resolve(module, name)
-        if target is not None:
-            if target[0] == "external":
-                return target[1] in _MATTER_EXC_TARGETS
-            return False
-        return name.rsplit(".", 1)[-1] in _MATTER_EXC_NAMES
+        if target is None:
+            return True
+        if target[0] == "external":
+            if target[1] in _MATTER_EXC_TARGETS:
+                return True
+            if (m := _STATUS.match(target[1])) and m[1] in {"401", "403"}:
+                return True
+            return target[1] in {"http.HTTPStatus.UNAUTHORIZED", "http.HTTPStatus.FORBIDDEN"}
+        if target[0] == "internal":
+            facts = self.project.facts(target[1])
+            if (
+                facts is not None
+                and target[2] in facts.classes
+                and not self.project.replaced(target[1], target[2])
+            ):
+                return False
+            return True
+        return True
 
     def _harmless_handler_ref(self, module: str, ref: Node | None) -> bool:
         if ref is None:
@@ -260,10 +284,17 @@ class FastApiLogins:
 
     def marker(self, module: str, marker: str) -> bool:
         """Whether ``marker`` always applies and is FastAPI's own."""
-        if marker not in MARKERS:
+        if (
+            marker == "?"
+            or marker.rsplit(".", 1)[-1] not in MARKERS
+            or not re.fullmatch(r"[\w.]+", marker)
+            or self.project.replaced(module, marker)
+        ):
             return False
         target = self.project.resolve(module, marker)
-        return target is None or (target[0] == "external" and target[1].startswith("fastapi."))
+        return bool(
+            target is not None and target[0] == "external" and target[1].startswith("fastapi.")
+        )
 
     # --- security schemes
 
@@ -310,10 +341,25 @@ class FastApiLogins:
             return None
         own: dict[str, Node | None] = {}
         for c in _kids(_f(node, "body")):
+            if c.type in {"comment", "pass_statement"}:
+                continue
+            if (
+                c.type == "expression_statement"
+                and len(_kids(c)) == 1
+                and _kids(c)[0].type == "string"
+            ):
+                continue
             d = _f(c, "definition") if c.type == "decorated_definition" else c
-            if d is not None and d.type == "function_definition":
-                own[_txt(_f(d, "name"))] = d if d is c else None
-        if own.keys() & {"__new__", "__getattribute__", "__init_subclass__"}:
+            if d is None or d.type != "function_definition":
+                return None
+            own[_txt(_f(d, "name"))] = d if d is c else None
+        if own.keys() & {
+            "auto_error",
+            "__new__",
+            "__getattribute__",
+            "__getattr__",
+            "__init_subclass__",
+        }:
             return None
         made = args
         if "__init__" in own:
@@ -412,6 +458,8 @@ class FastApiLogins:
         """Whether FastAPI still sees the handler's own parameters below ``decorators``."""
         for text in decorators:
             name = re.sub(r"\s+", "", re.split(r"[(#]", text, maxsplit=1)[0])
+            if self.project.replaced(module, name):
+                return False
             target = self.project.resolve(module, name)
             if target and target[0] == "internal":
                 node = _find_py_decl(self.root(target[1]), target[2])
@@ -562,6 +610,18 @@ class DependencyReader(PythonReader):
         deps = self.logins.project.parameter_dependencies(module, param)
         if len(deps) == 1 and self.logins.marker(deps[0][2], deps[0][0]):
             _marker, text, where = deps[0]
+            fn_node = param.parent.parent if param.parent is not None else None
+            if (
+                where == module
+                and fn_node is not None
+                and (
+                    self.logins.project.bound_locally(module, fn_node, _marker.split(".", 1)[0])
+                    or self.logins.project.bound_locally(
+                        module, fn_node, re.split(r"[.(]", text, 1)[0]
+                    )
+                )
+            ):
+                return UNKNOWN
             if self.logins._is_overridden(where, text):
                 return UNKNOWN
             if self.logins.scheme(where, text) == "optional":

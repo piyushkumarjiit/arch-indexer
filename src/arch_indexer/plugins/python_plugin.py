@@ -1283,9 +1283,9 @@ def _dependency_calls(node: Node | None, source_bytes: bytes) -> list[tuple[str,
         maybe = maybe or current.type in _MAYBE
         if current.type == "call":
             fn = current.child_by_field_name("function")
-            marker = _get_node_text(fn, source_bytes).rsplit(".", 1)[-1] if fn else ""
-            if marker in DEPENDENCY_MARKERS:
-                marker = "?" if maybe else marker
+            callee = re.sub(r"\s+", "", _get_node_text(fn, source_bytes)) if fn else ""
+            if callee.rsplit(".", 1)[-1] in DEPENDENCY_MARKERS:
+                marker = "?" if maybe else callee
                 arg = _first_argument(current, source_bytes, "dependency")
                 text = _get_node_text(arg, source_bytes).strip() if arg is not None else ""
                 found.append((marker, text, current))
@@ -3333,6 +3333,26 @@ class _Resolver:
 
         return variants
 
+    def mount_chain_deps_mutated(
+        self, module: str, receiver: str, func_scope: str | None = None
+    ) -> bool:
+        target = self.resolve_mount_target(module, receiver, func_scope=func_scope)
+        if target is None or target[0] != "internal":
+            return self.fastapi.deps_mutated(module, receiver)
+        stack = [target]
+        visited: set[_Target] = set()
+        while stack:
+            cur = stack.pop()
+            if cur in visited or cur[0] != "internal":
+                continue
+            visited.add(cur)
+            if self.fastapi.deps_mutated_target(cur):
+                return True
+            for parent_target, _, _, _ in self.mounts.get(cur, []):
+                if parent_target is not None and parent_target[0] == "internal":
+                    stack.append(parent_target)
+        return False
+
     def get_effective_route_paths_and_deps(
         self, module: str, receiver: str, route_path: str, func_scope: str | None = None
     ) -> list[tuple[str, list[tuple[str, str, str]]]]:
@@ -4903,6 +4923,8 @@ class PythonPlugin(LanguagePlugin):
             (marker, text, module_name, node) for marker, text, node in raw_deps if text
         ]
         for name, name_node in _annotation_names(params, source_bytes):
+            if resolver.bound_locally(module_name, func_node, _head(name)):
+                continue
             found.extend(
                 (marker, text, where, name_node)
                 for marker, text, where in resolver.alias_dependencies(module_name, name)
@@ -4927,7 +4949,13 @@ class PythonPlugin(LanguagePlugin):
             if (
                 text not in base_auth_symbols
                 and (sees_params or anchor in on_route)
-                and not resolver.bound_locally(where, func_node, _head(text))
+                and not (
+                    where == module_name
+                    and (
+                        resolver.bound_locally(module_name, func_node, _head(marker))
+                        or resolver.bound_locally(module_name, func_node, _head(text))
+                    )
+                )
                 and resolver.is_auth_dependency(where, marker, text)
             ):
                 base_auth_symbols.append(text)
@@ -4961,8 +4989,8 @@ class PythonPlugin(LanguagePlugin):
         seen_routes: set[tuple[str, tuple[str, ...]]] = set()
         for route_path, router_deps in route_variants:
             auth_symbols = list(base_auth_symbols)
-            deps_cancelled = recv_kind == "fastapi" and resolver.fastapi.deps_mutated(
-                module_name, receiver
+            deps_cancelled = recv_kind == "fastapi" and resolver.mount_chain_deps_mutated(
+                module_name, receiver, func_scope=func_scope
             )
             effective_router_deps = [] if deps_cancelled else router_deps
             for marker, text, where in effective_router_deps:
@@ -4980,8 +5008,12 @@ class PythonPlugin(LanguagePlugin):
             auth_status: str | None = None
             auth_status_reason: str | None = None
             # ``Security(f)`` says that ``f`` is meant as a login check, not that it is one.
-            meant = [text for m, text, _w, _a in found if m == "Security"]
-            meant += [text for m, text, _w in effective_router_deps if m == "Security" and text]
+            meant = [text for m, text, _w, _a in found if m.rsplit(".", 1)[-1] == "Security"]
+            meant += [
+                text
+                for m, text, _w in effective_router_deps
+                if m.rsplit(".", 1)[-1] == "Security" and text
+            ]
             if auth_symbols:
                 auth_status = AUTH_STATUS_PROTECTED
             elif meant:
@@ -5008,10 +5040,13 @@ class PythonPlugin(LanguagePlugin):
                 reason: str | None = AUTH_REASON_UNRESOLVED_GUARD if unread else None
                 if reason is None:
                     all_deps = (
-                        [(text if m == "Depends" else "", where) for m, text, where, _a in found]
+                        [
+                            (text if m.rsplit(".", 1)[-1] == "Depends" else "", where)
+                            for m, text, where, _a in found
+                        ]
                         + [(text, module_name) for _m, text, _n in raw_deps if not text]
                         + [
-                            (text if m == "Depends" else "", where)
+                            (text if m.rsplit(".", 1)[-1] == "Depends" else "", where)
                             for m, text, where in effective_router_deps
                         ]
                     )
