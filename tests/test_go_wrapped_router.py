@@ -673,10 +673,10 @@ def test_own_zero_arg_factory_with_non_router_field_is_partial(tmp_path: Path) -
         ),
         (
             "r9_own_http_pkg_server_handler",
-            'package main\nimport (\n\t"net/http"\n\t"example.com/app/http"\n'
+            'package main\nimport (\n\t"example.com/app/http"\n'
             '\t"github.com/go-chi/chi/v5"\n)\n'
             "type Server struct{ r chi.Router }\n"
-            "func h(w http.ResponseWriter, r *http.Request) {}\n"
+            "func h(w any, r any) {}\n"
             "func main() {\n\ts := &Server{r: chi.NewRouter()}\n"
             '\ts.r.Get("/x", h)\n\t_ = &http.Server{Handler: s.r}\n}\n',
         ),
