@@ -315,6 +315,63 @@ def _normalize_nextjs_route_segments(sub: str) -> list[str]:
     return segs
 
 
+def _exported_top_level_decl(root_node: Node, source_bytes: bytes, sym_name: str) -> Node | None:
+    """Return the top-level declaration/value node for an exported value binding ``sym_name``."""
+    needed_locals: set[str] = set()
+    for child in root_node.children:
+        if child.type != "export_statement" or child.child_by_field_name("source") is not None:
+            continue
+        if any(c.type == "type" for c in child.children):
+            continue
+        decl = child.child_by_field_name("declaration")
+        if decl is not None:
+            if decl.type in ("lexical_declaration", "variable_declaration"):
+                for d in decl.named_children:
+                    if d.type != "variable_declarator":
+                        continue
+                    n_node = d.child_by_field_name("name")
+                    if n_node is not None and _get_node_text(n_node, source_bytes).strip() == sym_name:
+                        return d.child_by_field_name("value") or d
+            elif decl.type in (
+                "function_declaration",
+                "generator_function_declaration",
+                "class_declaration",
+            ):
+                n_node = decl.child_by_field_name("name")
+                if n_node is not None and _get_node_text(n_node, source_bytes).strip() == sym_name:
+                    return decl
+        for sc in child.children:
+            if sc.type != "export_clause":
+                continue
+            for sp in sc.children:
+                if sp.type != "export_specifier":
+                    continue
+                n_node = sp.child_by_field_name("name")
+                a_node = sp.child_by_field_name("alias")
+                exp_name = _get_node_text(a_node or n_node or sp, source_bytes).strip()
+                if exp_name == sym_name and n_node is not None:
+                    needed_locals.add(_get_node_text(n_node, source_bytes).strip())
+    if not needed_locals:
+        return None
+    for child in root_node.children:
+        if child.type in ("lexical_declaration", "variable_declaration"):
+            for d in child.named_children:
+                if d.type != "variable_declarator":
+                    continue
+                n_node = d.child_by_field_name("name")
+                if n_node is not None and _get_node_text(n_node, source_bytes).strip() in needed_locals:
+                    return d.child_by_field_name("value") or d
+        elif child.type in (
+            "function_declaration",
+            "generator_function_declaration",
+            "class_declaration",
+        ):
+            n_node = child.child_by_field_name("name")
+            if n_node is not None and _get_node_text(n_node, source_bytes).strip() in needed_locals:
+                return child
+    return None
+
+
 def _nextjs_middleware_info(
     rel_path: str,
     root_node: Node,
@@ -336,20 +393,7 @@ def _nextjs_middleware_info(
         return None
 
     # Require an exported `config` object with a literal `matcher` string or string array.
-    config_exported = False
-    for child in root_node.children:
-        if child.type != "export_statement":
-            continue
-        if any(c.type == "type" for c in child.children):
-            continue
-        txt = _get_node_text(child, source_bytes)
-        if re.search(r"\bconfig\b", txt):
-            config_exported = True
-            break
-    if not config_exported:
-        return None
-
-    cfg_node = _find_decl(root_node, "config")
+    cfg_node = _exported_top_level_decl(root_node, source_bytes, "config")
     while cfg_node is not None and cfg_node.type in (
         "parenthesized_expression",
         "as_expression",
@@ -370,9 +414,12 @@ def _nextjs_middleware_info(
     if not matchers or match_next_matcher("/", matchers) is None:
         return None
 
-    if _find_decl(root_node, "middleware") is not None:
+    if _exported_top_level_decl(root_node, source_bytes, "middleware") is not None:
         sym = "middleware"
-    elif _find_decl(root_node, "default") is not None:
+    elif any(
+        c.type == "export_statement" and any(k.type == "default" for k in c.children)
+        for c in root_node.children
+    ):
         sym = "default"
     else:
         return None
@@ -7913,18 +7960,30 @@ class TypeScriptPlugin(LanguagePlugin):
                     ep["auth_evidence"] = json.dumps([""] * len(hooks))
 
         next_middlewares: dict[Path, tuple[str, str, tuple[str, ...]]] = {}
+        root_middlewares: set[Path] = set()
         for rel_path, _mod, src, tree in parsed_files:
-            if not is_test_path_for_entrypoints(rel_path) and posixpath.basename(
+            if is_test_path_for_entrypoints(rel_path) or not posixpath.basename(
                 rel_path
             ).startswith("middleware."):
-                mw = _nextjs_middleware_info(rel_path, tree.root_node, src, repo_root, nextjs_cache)
-                if mw is not None:
-                    proj_root, mw_rel, mw_sym, mw_matchers = mw
-                    # Next.js prefers root middleware.* over src/middleware.* when both exist.
-                    if proj_root not in next_middlewares or not mw_rel.endswith(
-                        f"src/{posixpath.basename(mw_rel)}"
-                    ):
-                        next_middlewares[proj_root] = (mw_rel, mw_sym, mw_matchers)
+                continue
+            proj_root = _nextjs_project_root(repo_root, rel_path, nextjs_cache)
+            if proj_root is None:
+                continue
+            try:
+                norm = (repo_root / rel_path).resolve().relative_to(proj_root).as_posix()
+            except ValueError:
+                continue
+            if not _NEXT_MIDDLEWARE_RE.match(norm):
+                continue
+            if not norm.startswith("src/"):
+                root_middlewares.add(proj_root)
+                next_middlewares.pop(proj_root, None)
+            elif proj_root in root_middlewares:
+                continue
+            mw = _nextjs_middleware_info(rel_path, tree.root_node, src, repo_root, nextjs_cache)
+            if mw is not None:
+                _, mw_rel, mw_sym, mw_matchers = mw
+                next_middlewares[proj_root] = (mw_rel, mw_sym, mw_matchers)
 
         for ep in entrypoints:
             if (handler := ep.pop("_next_handler", None)) is not None:

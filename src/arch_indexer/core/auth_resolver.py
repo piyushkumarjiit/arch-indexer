@@ -370,6 +370,9 @@ def _compile_next_matcher(pattern: str) -> re.Pattern[str] | None:
             if not m:
                 return None
             mod = m.group(2)
+            next_i = i + len(m.group(0))
+            if next_i < n and pattern[next_i] == "(":
+                return None
             out.pop()  # replace preceding '/' with modifier-aware group
             if mod == "*":
                 out.append("(?:/.*)?")
@@ -379,8 +382,8 @@ def _compile_next_matcher(pattern: str) -> re.Pattern[str] | None:
                 out.append("(?:/[^/]+)?")
             else:
                 out.append("/[^/]+")
-            i += len(m.group(0))
-        elif ch in {"*", "+", "?", "{", "}", "|", "^", "$"}:
+            i = next_i
+        elif ch in {"*", "+", "?", "{", "}", "|", "^", "$", ")"}:
             return None
         else:
             out.append(re.escape(ch))
@@ -921,6 +924,8 @@ class TypeScriptReader:
             if _IDENTITY.match(path):
                 if self.ctx.framework.nest_guard and v.data != "headers":
                     return UNKNOWN  # ``request.user`` is whatever code we did not read put there
+                if self.ctx.framework.verified_only and v.kind == "req" and v.data == "headers":
+                    return CMP
                 self.reads_identity = True
                 return ID
             if v.kind == "req" and _UNREAD_REQ.match(path):
@@ -1192,11 +1197,6 @@ class TypeScriptReader:
             null = Val("id", ("lit", None))
             val = Val("obj", {"...": UNKNOWN, "userId": null, "sessionId": null, "orgId": null})
             return Val("promise", (True, val))
-        if callee.kind == "route_matcher":
-            if self.ctx.route is None:
-                return UNKNOWN
-            matched = match_next_matcher(self.ctx.route, callee.data)
-            return Val("lit", matched) if matched is not None else UNKNOWN
         if obj and obj.kind == "supabase" and obj.data[0] == "auth":
             if prop in {"getUser", "getSession", "getClaims"}:
                 if self.session_written or not obj.data[1][0]:

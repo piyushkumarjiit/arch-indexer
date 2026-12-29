@@ -140,6 +140,59 @@ TRAP_CASES: dict[str, dict[str, str]] = {
         ),
         "app/api/items/route.ts": OPEN_API_ROUTE,
     },
+    "trap_clerk_unenforced_with_header_check": {
+        "package.json": NEXT_PKG,
+        "middleware.ts": (
+            "import { clerkMiddleware } from '@clerk/nextjs/server'\n"
+            "import { NextResponse } from 'next/server'\n"
+            "export default clerkMiddleware(async (auth, req) => {\n"
+            "  await auth()\n"
+            "  if (!req.headers.get('authorization')) {\n"
+            "    return NextResponse.json({}, { status: 401 })\n"
+            "  }\n"
+            "})\n"
+            "export const config = { matcher: ['/api/:path*'] }\n"
+        ),
+        "app/api/items/route.ts": OPEN_API_ROUTE,
+    },
+    "trap_unexported_config_and_middleware": {
+        "package.json": NEXT_PKG,
+        "middleware.ts": (
+            "import { clerkMiddleware } from '@clerk/nextjs/server'\n"
+            "const config = { matcher: ['/api/:path*'] }\n"
+            "export function helper() { return config }\n"
+            "const middleware = clerkMiddleware(async (auth) => {\n"
+            "  await auth.protect()\n"
+            "})\n"
+        ),
+        "app/api/items/route.ts": OPEN_API_ROUTE,
+    },
+    "trap_custom_param_group_matcher": {
+        "package.json": NEXT_PKG,
+        "middleware.ts": (
+            "import { clerkMiddleware } from '@clerk/nextjs/server'\n"
+            "export default clerkMiddleware(async (auth) => {\n"
+            "  await auth.protect()\n"
+            "})\n"
+            "export const config = { matcher: ['/api/:version(items|other)'] }\n"
+        ),
+        "app/api/items/route.ts": OPEN_API_ROUTE,
+    },
+    "trap_root_without_matcher_shadows_src_middleware": {
+        "package.json": NEXT_PKG,
+        "middleware.ts": (
+            "import { NextResponse } from 'next/server'\n"
+            "export function middleware() { return NextResponse.next() }\n"
+        ),
+        "src/middleware.ts": (
+            "import { clerkMiddleware } from '@clerk/nextjs/server'\n"
+            "export default clerkMiddleware(async (auth) => {\n"
+            "  await auth.protect()\n"
+            "})\n"
+            "export const config = { matcher: ['/api/:path*'] }\n"
+        ),
+        "app/api/items/route.ts": OPEN_API_ROUTE,
+    },
 }
 
 
@@ -253,6 +306,29 @@ POSITIVE_CASES: dict[str, tuple[dict[str, str], str]] = {
             "src/app/api/items/route.ts": OPEN_API_ROUTE,
         },
         "src/app/api/items/route.ts",
+    ),
+    "jose_jwt_verify_bearer_header_middleware": (
+        {
+            "package.json": NEXT_PKG,
+            "middleware.ts": (
+                "import { jwtVerify } from 'jose'\n"
+                "import { NextResponse } from 'next/server'\n"
+                "import type { NextRequest } from 'next/server'\n"
+                "export async function middleware(req: NextRequest) {\n"
+                "  const authHeader = req.headers.get('authorization')\n"
+                "  if (!authHeader) return NextResponse.json({}, { status: 401 })\n"
+                "  try {\n"
+                "    await jwtVerify(authHeader, new TextEncoder().encode(process.env.JWT_SECRET))\n"
+                "    return NextResponse.next()\n"
+                "  } catch {\n"
+                "    return NextResponse.json({}, { status: 401 })\n"
+                "  }\n"
+                "}\n"
+                "export const config = { matcher: ['/api/:path*'] }\n"
+            ),
+            "app/api/items/route.ts": OPEN_API_ROUTE,
+        },
+        "app/api/items/route.ts",
     ),
 }
 
