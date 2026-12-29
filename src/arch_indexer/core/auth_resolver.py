@@ -10,7 +10,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import tree_sitter_python as tspython
 from tree_sitter import Language, Node, Parser
@@ -580,6 +580,15 @@ class TypeScriptReader:
             if status == "refused_auth" and not self.at and self.here:
                 self.at = self.here
 
+    def _throw(self, val: Val) -> NoReturn:
+        if not self.sent and not self.at and self.here and val.kind == "err" and val.data:
+            self.at = self.here
+        raise _Exit("throw", val)
+
+    def _swallow(self, saved_at: str = "") -> None:
+        if not self.sent:
+            self.at = saved_at
+
     def stmt(self, n: Node | None) -> None:
         t = n.type if n else "comment"
         prev_here = self.here
@@ -594,16 +603,13 @@ class TypeScriptReader:
                 self._block(_kids(n))
             elif t == "expression_statement":
                 self.ev(_kids(n)[0])
-            elif t in {"return_statement", "throw_statement"}:
+            elif t == "return_statement":
                 val = self.ev(_kids(n)[0]) if _kids(n) else UNDEF
-                if (
-                    not self.sent
-                    and not self.at
-                    and self.here
-                    and (t == "throw_statement" or self._is_refusal(val))
-                ):
+                if not self.sent and not self.at and self.here and self._is_refusal(val):
                     self.at = self.here
-                raise _Exit(t.split("_")[0], val)
+                raise _Exit("return", val)
+            elif t == "throw_statement":
+                self._throw(self.ev(_kids(n)[0]) if _kids(n) else UNDEF)
             elif t == "if_statement":
                 taken = self.test(self.ev(_f(n, "condition")))
                 self.stmt(_f(n, "consequence" if taken else "alternative"))
@@ -649,8 +655,7 @@ class TypeScriptReader:
         except _Exit as left:
             if left.args[0] != "throw":
                 raise
-            if not self.sent:
-                self.at = saved_at
+            self._swallow(saved_at)
             caught = left.args[1]
         finally:
             self.in_try -= 1
@@ -1053,10 +1058,12 @@ class TypeScriptReader:
                 if obj.data[0]:
                     return self.settle(lambda: self.invoke(args[0], [obj.data[1]]))
                 if len(args) == 2:
+                    self._swallow()
                     return self.settle(lambda: self.invoke(args[1], [obj.data[1]]))
                 return obj
             if prop == "catch" and len(args) == 1:
                 if not obj.data[0]:
+                    self._swallow()
                     return self.settle(lambda: self.invoke(args[0], [obj.data[1]]))
                 return obj
             raise _Exit("unresolved", UNDEF)
@@ -1088,10 +1095,10 @@ class TypeScriptReader:
                     return Val("promise", (False, Val("err", False)))
                 if any(a.kind != "obj" for a in args[2:]):
                     raise _Exit("unresolved", UNDEF)  # a callback gets the error: no throw
-                raise _Exit("throw", Val("err", False))
+                self._throw(Val("err", False))
             if (sym := target.symbol or "") in NEXT_EXITS:
                 login = NEXT_EXITS[sym]
-                raise _Exit("throw", Val("err", self.goes_to(args) if login is None else login))
+                self._throw(Val("err", self.goes_to(args) if login is None else login))
             if target.symbol in SAME_FUNCTION and args and args[-1].kind == "fn":
                 return args[-1]
             lib = target.library_name or ""
@@ -1316,7 +1323,7 @@ class TypeScriptReader:
 
     def awaited(self, v: Val) -> Val:
         if v.kind == "promise" and not v.data[0]:
-            raise _Exit("throw", v.data[1])
+            self._throw(v.data[1])
         return v.data[1] if v.kind == "promise" else v
 
     def settle(self, work: Callable[[], Val]) -> Val:
@@ -1344,7 +1351,17 @@ class TypeScriptReader:
 
     def invoke(self, fn: Val, args: list[Val], promote: bool = False) -> Val:
         if fn.kind == "settle":
-            fn.data[0].append((fn.data[1], args[0] if args else UNDEF))
+            val = args[0] if args else UNDEF
+            if (
+                not fn.data[1]
+                and not self.sent
+                and not self.at
+                and self.here
+                and val.kind == "err"
+                and val.data
+            ):
+                self.at = self.here
+            fn.data[0].append((fn.data[1], val))
             return UNDEF
         if fn.kind == "library":
             return self.library(fn.data.library_name or "", args)
@@ -1512,7 +1529,7 @@ class TypeScriptReader:
         if name == "URL" and args:
             return args[0]
         if name.split(".")[-1] == "abort" and codes:
-            raise _Exit("throw", Val("err", bool(codes & {401, 403})))
+            self._throw(Val("err", bool(codes & {401, 403})))
         vals: list[Val] = []
         pending = deque([obj, *args] if obj else args)
         while pending:
@@ -1534,7 +1551,7 @@ class TypeScriptReader:
         out = FOUND if "id" in kinds else sent if u else _blend(vals) if closes else UNKNOWN
         if out is not UNKNOWN and self.in_try and self.choose():
             self.seen.add(out.kind)
-            raise _Exit("throw", Val("err", False))
+            self._throw(Val("err", False))
         if out is not FOUND:
             return SENT if out is UNKNOWN and SENT in vals else out
         if self.ctx.framework.nest_guard:
@@ -1883,6 +1900,15 @@ class PythonReader(TypeScriptReader):
             return left.args[1]
         finally:
             self.env, self.fn_scope, self.fp = saved
+
+    def _throw(self, val: Val) -> NoReturn:
+        if not self.sent and not self.at and self.here and val.kind == "err" and val.data:
+            self.at = self.here
+        raise _Exit("throw", val)
+
+    def _swallow(self, saved_at: str = "") -> None:
+        if not self.sent:
+            self.at = saved_at
 
     def stmt(self, n: Node | None) -> None:
         t = n.type if n else "comment"

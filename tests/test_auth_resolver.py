@@ -3635,3 +3635,86 @@ def test_send_inside_declaration_or_condition_and_caught_throw_in_helper():
     )
     assert res_caught.status == AUTH_STATUS_PROTECTED
     assert res_caught.auth_evidence == ["src/route.ts:10"]
+
+
+def test_next_exits_abort_rejected_promise_and_catch_swallow_lines():
+    from arch_indexer.core.auth_resolver import NEXT_APP_SEMANTICS
+
+    libs = {
+        "redirect": ResolvedTarget(
+            "library", library_name="next/navigation", symbol="next/navigation.redirect"
+        ),
+        "permanentRedirect": ResolvedTarget(
+            "library", library_name="next/navigation", symbol="next/navigation.permanentRedirect"
+        ),
+        "unauthorized": ResolvedTarget(
+            "library", library_name="next/navigation", symbol="next/navigation.unauthorized"
+        ),
+        "forbidden": ResolvedTarget(
+            "library", library_name="next/navigation", symbol="next/navigation.forbidden"
+        ),
+    }
+
+    for call_expr in (
+        "redirect('/login')",
+        "permanentRedirect('/login')",
+        "unauthorized()",
+        "forbidden()",
+        "req.abort(401)",
+        "req.abort(403)",
+    ):
+        src = (
+            "export function GET(req) {\n"
+            "  if (!req.user) {\n"
+            f"    {call_expr};\n"
+            "  }\n"
+            "  return Response.json({ ok: true });\n"
+            "}\n"
+        )
+        res = resolve_guards(
+            [GuardRef("GET", "src/route.ts")],
+            _make_resolver({"src/route.ts": src}, libraries=libs),
+            NEXT_APP_SEMANTICS,
+        )
+        assert res.status == AUTH_STATUS_PROTECTED
+        assert res.auth_evidence == ["src/route.ts:3"]
+
+    promise_reject_src = (
+        "export async function GET(req) {\n"
+        "  if (!req.user) {\n"
+        "    await new Promise((_, reject) => {\n"
+        "      reject(new UnauthorizedError());\n"
+        "    });\n"
+        "  }\n"
+        "  return Response.json({ ok: true });\n"
+        "}\n"
+    )
+    res_rej = resolve_guards(
+        [GuardRef("GET", "src/route.ts")],
+        _make_resolver({"src/route.ts": promise_reject_src}),
+        NEXT_APP_SEMANTICS,
+    )
+    assert res_rej.status == AUTH_STATUS_PROTECTED
+    assert res_rej.auth_evidence == ["src/route.ts:4"]
+
+    for swallow_expr in ("check(req).catch(() => null)", "check(req).then((u) => u, () => null)"):
+        swallow_src = (
+            "export async function check(req) {\n"
+            "  if (!req.user) throw new UnauthorizedError();\n"
+            "  return req.user;\n"
+            "}\n"
+            "export async function GET(req) {\n"
+            f"  const user = await {swallow_expr};\n"
+            "  if (!user) {\n"
+            "    return NextResponse.json({ error: 'unauthorized' }, { status: 401 });\n"
+            "  }\n"
+            "  return Response.json({ ok: true });\n"
+            "}\n"
+        )
+        res_swallow = resolve_guards(
+            [GuardRef("GET", "src/route.ts")],
+            _make_resolver({"src/route.ts": swallow_src}),
+            NEXT_APP_SEMANTICS,
+        )
+        assert res_swallow.status == AUTH_STATUS_PROTECTED
+        assert res_swallow.auth_evidence == ["src/route.ts:8"]
