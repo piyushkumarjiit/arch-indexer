@@ -1,9 +1,3 @@
 type: added
 
-TypeScript value-type call resolution now infers unannotated callback parameters from the
-enclosing call signature, agrees-across-returns undeclared function/method/arrow return
-types (with `await` unwrapping for `async` functions and recursion kept unknown), `readonly`
-field initializers, `Readonly`/`Partial`/`Required`/`NonNullable` utility types, `Pick`
-with literal property names (unknown inside multiple `extends`), and conditional expressions
-with `null`/`undefined` on one side, while including the bodies of value-returning functions
-without a declared return type and `readonly` field initializers in TypeScript `api_hash`.
+TypeScript method calls are now also linked when the receiver's type comes from context, such as an unannotated callback parameter, a function or method with no declared return type, a `readonly` field, or a utility type like `Readonly` or `Pick`. Calls whose type is still uncertain stay unlinked. Incremental runs now re-index the files that import a TypeScript file when it changes the body of such a value-returning function or the initializer of an untyped `readonly` class field.
