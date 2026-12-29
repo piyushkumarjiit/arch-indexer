@@ -864,3 +864,191 @@ def test_pr_check_workflow_sticky_comment_lookup_ignores_non_actions_bot_authors
     own = {"id": 3, "user": _ACTIONS_BOT, "body": marker_body}
     calls = _run_github_script(upsert_script, [*impostors, own], upsert_dir)
     assert calls == [{"op": "update", "id": 3}]
+
+
+def test_pr_check_action_fetch_step_prev_comment_and_flag(tmp_path: Path) -> None:
+    wf_steps = _load_workflow()["jobs"]["pr-check"]["steps"]
+    wf_fetch = next(s for s in wf_steps if s.get("name") == "Fetch previous sticky PR comment")
+
+    action = _load_action()
+    steps = action["runs"]["steps"]
+    step_names = [s.get("name") for s in steps]
+    fetch_idx = step_names.index("Fetch previous sticky PR comment")
+    check_idx = step_names.index("Run arch-indexer pr-check")
+    assert fetch_idx < check_idx
+
+    fetch_step = steps[fetch_idx]
+    assert fetch_step.get("continue-on-error") is True
+    assert fetch_step.get("uses") == wf_fetch.get("uses")
+
+    fetch_if = str(fetch_step.get("if", ""))
+    assert fetch_if
+    assert _eval_gha_if(fetch_if, {"github.event.pull_request": {"number": 42}}) is True
+    assert _eval_gha_if(fetch_if, {"github.event.pull_request": None}) is False
+
+    node_bin = shutil.which("node")
+    assert node_bin is not None, "node is required to execute github-script steps"
+    fetch_script = str(fetch_step["with"]["script"])
+    harness = (
+        "const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;\n"
+        "const script = process.env.TEST_FETCH_SCRIPT;\n"
+        "const comments = JSON.parse(process.env.TEST_COMMENTS_JSON);\n"
+        "const issueNumber = process.env.TEST_ISSUE_NUMBER ? Number(process.env.TEST_ISSUE_NUMBER) : null;\n"
+        "const failWith403 = process.env.TEST_FAIL_403 === '1';\n"
+        "const context = { repo: { owner: 'owner', repo: 'repo' }, issue: issueNumber ? { number: issueNumber } : {} };\n"
+        "const github = {\n"
+        "  rest: { issues: { listComments: function listComments() {} } },\n"
+        "  paginate: async () => {\n"
+        "    if (!issueNumber) throw new Error('listComments must not be called without PR');\n"
+        "    if (failWith403) { const e = new Error('Forbidden'); e.status = 403; throw e; }\n"
+        "    return comments;\n"
+        "  },\n"
+        "};\n"
+        "(async () => {\n"
+        "  const fn = new AsyncFunction('github', 'context', 'require', script);\n"
+        "  await fn(github, context, require);\n"
+        "})().catch((err) => { console.error(err); process.exit(1); });\n"
+    )
+
+    # 1. Leftover prev-comment.md is removed when no matching bot comment exists.
+    miss_dir = tmp_path / "miss"
+    miss_dir.mkdir()
+    (miss_dir / "prev-comment.md").write_text("stale", encoding="utf-8")
+    miss_proc = subprocess.run(
+        [node_bin, "-e", harness],
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "RUNNER_TEMP": str(miss_dir),
+            "TEST_FETCH_SCRIPT": fetch_script,
+            "TEST_COMMENTS_JSON": json.dumps(
+                [
+                    {"user": {"type": "User", "login": "github-actions[bot]"}, "body": _MARKER_BODY},
+                    {"user": {"type": "Bot", "login": "other[bot]"}, "body": _MARKER_BODY},
+                ]
+            ),
+            "TEST_ISSUE_NUMBER": "42",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert miss_proc.returncode == 0, miss_proc.stderr
+    assert not (miss_dir / "prev-comment.md").exists()
+
+    # 2. Without PR context, leftover prev-comment.md is removed and API is not called.
+    no_pr_dir = tmp_path / "no_pr"
+    no_pr_dir.mkdir()
+    (no_pr_dir / "prev-comment.md").write_text("stale", encoding="utf-8")
+    no_pr_proc = subprocess.run(
+        [node_bin, "-e", harness],
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "RUNNER_TEMP": str(no_pr_dir),
+            "TEST_FETCH_SCRIPT": fetch_script,
+            "TEST_COMMENTS_JSON": "[]",
+            "TEST_ISSUE_NUMBER": "",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert no_pr_proc.returncode == 0, no_pr_proc.stderr
+    assert not (no_pr_dir / "prev-comment.md").exists()
+
+    # 3. Without permission (403), leftover prev-comment.md is still removed before failure.
+    err_dir = tmp_path / "err_403"
+    err_dir.mkdir()
+    (err_dir / "prev-comment.md").write_text("stale", encoding="utf-8")
+    err_proc = subprocess.run(
+        [node_bin, "-e", harness],
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "RUNNER_TEMP": str(err_dir),
+            "TEST_FETCH_SCRIPT": fetch_script,
+            "TEST_COMMENTS_JSON": "[]",
+            "TEST_ISSUE_NUMBER": "42",
+            "TEST_FAIL_403": "1",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert err_proc.returncode == 1
+    assert not (err_dir / "prev-comment.md").exists()
+
+    # 4. Matching github-actions[bot] comment is written to prev-comment.md.
+    hit_dir = tmp_path / "hit"
+    hit_dir.mkdir()
+    sticky_body = "<!-- arch-indexer:pr-check:v1 -->\n<!-- arch-indexer:meta {} -->\nold body"
+    hit_proc = subprocess.run(
+        [node_bin, "-e", harness],
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "RUNNER_TEMP": str(hit_dir),
+            "TEST_FETCH_SCRIPT": fetch_script,
+            "TEST_COMMENTS_JSON": json.dumps(
+                [
+                    {"user": {"type": "User", "login": "mallory"}, "body": _MARKER_BODY},
+                    {"user": _ACTIONS_BOT, "body": sticky_body},
+                ]
+            ),
+            "TEST_ISSUE_NUMBER": "42",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert hit_proc.returncode == 0, hit_proc.stderr
+    assert (hit_dir / "prev-comment.md").read_text(encoding="utf-8") == sticky_body
+
+    # 5. Check step passes --prev-comment iff prev-comment.md exists.
+    check_step = steps[check_idx]
+    runner_temp = tmp_path / "runner_temp"
+    stub_bin = runner_temp / "arch-indexer-venv" / "bin"
+    stub_bin.mkdir(parents=True)
+    argv_out = tmp_path / "argv.json"
+    stub_cli = stub_bin / "arch-indexer"
+    stub_cli.write_text(
+        f"#!{sys.executable}\n"
+        "import json, pathlib, sys\n"
+        f"pathlib.Path({str(argv_out)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    stub_cli.chmod(0o755)
+    check_env = {
+        "PATH": os.environ.get("PATH", ""),
+        "RUNNER_TEMP": str(runner_temp),
+        "GITHUB_OUTPUT": str(tmp_path / "github_output.txt"),
+        "ACTION_REF": "v1.2.3",
+        "PR_BASE_SHA": "b" * 40,
+        "DOCS_DIR": "docs",
+        "OFFLINE": "true",
+        "FAIL_ON": "none",
+        "MAX_DEPTH": "4",
+        "EXTRA_FORBID": "",
+        "PR_NUMBER": "42",
+        "REPO_SLUG": "owner/repo",
+    }
+    proc_no_prev = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", str(check_step["run"])],
+        env=check_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_no_prev.returncode == 0, proc_no_prev.stderr
+    assert "--prev-comment" not in json.loads(argv_out.read_text(encoding="utf-8"))
+
+    prev_file = runner_temp / "prev-comment.md"
+    prev_file.write_text(sticky_body, encoding="utf-8")
+    proc_with_prev = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", str(check_step["run"])],
+        env=check_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_with_prev.returncode == 0, proc_with_prev.stderr
+    assert _flag_value(json.loads(argv_out.read_text(encoding="utf-8")), "--prev-comment") == str(
+        prev_file
+    )

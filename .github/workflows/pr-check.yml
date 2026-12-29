@@ -87,6 +87,8 @@ jobs:
         with:
           script: |
             const fs = require('fs');
+            const prevPath = `${process.env.RUNNER_TEMP}/prev-comment.md`;
+            fs.rmSync(prevPath, { force: true });
             const marker = '<!-- arch-indexer:pr-check:v1 -->';
             const comments = await github.paginate(github.rest.issues.listComments, {
               owner: context.repo.owner,
@@ -96,7 +98,7 @@ jobs:
             });
             const existing = comments.find((c) => c.user && c.user.type === 'Bot' && c.user.login === 'github-actions[bot]' && c.body && c.body.includes(marker));
             if (existing && existing.body) {
-              fs.writeFileSync(`${process.env.RUNNER_TEMP}/prev-comment.md`, existing.body, 'utf8');
+              fs.writeFileSync(prevPath, existing.body, 'utf8');
             }
 
       - name: Run arch-indexer pr-check

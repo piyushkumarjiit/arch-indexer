@@ -85,6 +85,17 @@ def _is_str_within(value: Any, max_len: int, *, allow_empty: bool = True) -> boo
     return isinstance(value, str) and len(value) <= max_len and (allow_empty or len(value) > 0)
 
 
+def _valid_not_compared_count(value: Any) -> int:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or value < 0
+        or value > MAX_HISTORY_FINDING_IDS
+    ):
+        return 0
+    return value
+
+
 def parse_prev_comment_meta(text: str | None) -> dict[str, Any] | None:
     """Parse and validate the single ``arch-indexer:meta`` JSON block from untrusted text."""
     if not isinstance(text, str) or not text:
@@ -179,6 +190,7 @@ def parse_prev_comment_meta(text: str | None) -> dict[str, Any] | None:
         "items": items,
         "resolved": resolved,
         "resolved_count": resolved_count,
+        "not_compared_count": _valid_not_compared_count(data.get("not_compared_count")),
     }
 
 
@@ -232,7 +244,7 @@ def reconcile_finding_history(
             "statuses": statuses,
             "fixed": resolved,
             "fixed_count": fixed_count,
-            "not_compared_count": 0,
+            "not_compared_count": _valid_not_compared_count(prev_meta.get("not_compared_count")),
         }
 
     active_set = set(active_ids)
@@ -594,6 +606,8 @@ def format_pr_check_markdown(
         meta["resolved"] = resolved_payload
     if fixed_count > len(resolved_payload):
         meta["resolved_count"] = fixed_count
+    if not_compared_count > 0:
+        meta["not_compared_count"] = not_compared_count
     meta_line = f"<!-- arch-indexer:meta {_serialize_meta_json(meta)} -->"
     header_lines = [_STICKY_MARKER, meta_line]
 

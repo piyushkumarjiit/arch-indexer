@@ -924,3 +924,64 @@ def test_finding_history_fixed_count_preserved_over_cap() -> None:
     md2_rerun = format_pr_check_markdown(rep2, prev_comment=md2)
     assert "<summary>Fixed since last push (25)</summary>" in md2_rerun
     assert "*Showing 20 of 25 fixed findings.*" in md2_rerun
+
+
+def test_finding_history_same_sha_rerun_preserves_not_compared_count() -> None:
+    from arch_indexer.checks.pr_check_render import parse_prev_comment_meta
+
+    f_login = _finding("log111222333", category="ROUTE_LOST_AUTH", file="auth.py")
+    f_fixed = _finding("fix111222333", category="NEW_DEAD_MODULE", file="ok.py")
+    rep1 = _sample_report([f_login, f_fixed])
+    rep1["head_sha"] = "1111111" * 5 + "11111"
+    md1 = format_pr_check_markdown(rep1)
+
+    rep2 = _sample_report([])
+    rep2["head_sha"] = "2222222" * 5 + "22222"
+    rep2["limitations"] = ["Base index lacks login facts; route login comparison was skipped."]
+    md2 = format_pr_check_markdown(rep2, prev_comment=md1)
+    assert "1 finding from the previous push was not compared in this run." in md2
+    meta2 = parse_prev_comment_meta(md2)
+    assert meta2 is not None
+    assert meta2["not_compared_count"] == 1
+
+    md2_rerun = format_pr_check_markdown(rep2, prev_comment=md2)
+    assert "1 finding from the previous push was not compared in this run." in md2_rerun
+    assert "<summary>Fixed since last push (1)</summary>" in md2_rerun
+    meta2_rerun = parse_prev_comment_meta(md2_rerun)
+    assert meta2_rerun is not None
+    assert meta2_rerun["not_compared_count"] == 1
+
+
+def test_finding_history_invalid_not_compared_count_defaults_to_zero() -> None:
+    from arch_indexer.checks.pr_check_render import (
+        MAX_HISTORY_FINDING_IDS,
+        parse_prev_comment_meta,
+    )
+
+    sha = "2222222" * 5 + "22222"
+    rep = _sample_report([_finding("cur000000001")])
+    rep["head_sha"] = sha
+
+    bad_values: list[object] = [-1, 1.5, "2", True, MAX_HISTORY_FINDING_IDS + 1]
+    for bad in bad_values:
+        meta = {"head_sha": sha, "finding_ids": ["cur000000001"], "not_compared_count": bad}
+        prev = (
+            "<!-- arch-indexer:pr-check:v1 -->\n"
+            f"<!-- arch-indexer:meta {json.dumps(meta, separators=(',', ':'))} -->\n"
+            "old body"
+        )
+        parsed = parse_prev_comment_meta(prev)
+        assert parsed is not None
+        assert parsed["not_compared_count"] == 0
+        md_rerun = format_pr_check_markdown(rep, prev_comment=prev)
+        assert "not compared in this run" not in md_rerun
+
+    missing_meta = {"head_sha": sha, "finding_ids": ["cur000000001"]}
+    prev_missing = (
+        "<!-- arch-indexer:pr-check:v1 -->\n"
+        f"<!-- arch-indexer:meta {json.dumps(missing_meta, separators=(',', ':'))} -->\n"
+        "old body"
+    )
+    parsed_missing = parse_prev_comment_meta(prev_missing)
+    assert parsed_missing is not None
+    assert parsed_missing["not_compared_count"] == 0
