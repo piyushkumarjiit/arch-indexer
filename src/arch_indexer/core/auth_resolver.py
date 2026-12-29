@@ -243,6 +243,7 @@ class _ResolveContext:
 class Val:
     kind: str  # unknown unread lit id cmp truthy falsy obj fn function req res next resp err
     data: Any = None
+    at: str = field(default="", compare=False, repr=False)
 
 
 UNKNOWN = Val("unknown")
@@ -418,14 +419,14 @@ class TypeScriptReader:
             self.stack = [("", "")] * depth
             self.pos = self.in_try = 0
             self.code = self.sent = None
-            self.at = self.here = ""
+            self.sent_at = self.refusal_at = self.here = ""
             self.seen: set[str] = set()
             self.cmp_prefixes: list[tuple[bool, ...]] = []
             if (out := self.one_path(target, guard)) == "unresolved":
                 return ["unresolved"], self.reads_identity
             outs.add(out)
-            if out == "refused_auth" and self.at and self.at not in ctx.refusals:
-                ctx.refusals.append(self.at)
+            if out == "refused_auth" and self.refusal_at and self.refusal_at not in ctx.refusals:
+                ctx.refusals.append(self.refusal_at)
             if out == "continue":
                 kept = {k: _kept(v) for k, v in self.env.maps[-1].items() if k.startswith("c:")}
                 ctx.left[repr(kept)] = kept
@@ -482,8 +483,13 @@ class TypeScriptReader:
             if how.nest_guard:
                 if got.kind != "lit" or type(got.data) is not bool:
                     return "unresolved"
-                return "continue" if got.data else "refused_auth"
+                if not got.data:
+                    self.refusal_at = got.at
+                    return "refused_auth"
+                return "continue"
             if self.sent:
+                if self.sent == "refused_auth":
+                    self.refusal_at = self.sent_at
                 return self.sent
             if guard.in_handler and got.kind == "obj":
                 hs = [self.invoke(v, []) if v.kind == "fn" else v for v in got.data.values()]
@@ -491,7 +497,12 @@ class TypeScriptReader:
                 rs = [v for v in hs if v.kind == "resp"]
                 got = next((v for w in (True, False, None) for v in rs if v.data is w), UNDEF)
             if got.kind == "resp":
-                return "continue" if got.data in (None, "ok") else self.refuse(got.data)
+                if got.data in (None, "ok"):
+                    return "continue"
+                out = self.refuse(got.data)
+                if out == "refused_auth":
+                    self.refusal_at = got.at
+                return out
             if self.ctx.framework is NEXT_ROUTE_SEMANTICS and got != UNDEF:
                 return "unresolved"  # an answer we cannot read may be a refusal
             reaches = guard.in_handler or self.ctx.framework.fallthrough_reaches_handler
@@ -499,13 +510,18 @@ class TypeScriptReader:
         except _Exit as left:
             how, val = left.args
             if self.sent and self.ctx.framework.is_handler:
+                if self.sent == "refused_auth":
+                    self.refusal_at = self.sent_at
                 return self.sent
             if how in {"unresolved", "unread"}:
                 return "unresolved"
             if how == "handler":
                 return "continue"
             try:
-                return self.refuse(val.kind == "err" and val.data)
+                out = self.refuse(val.kind == "err" and val.data)
+                if out == "refused_auth":
+                    self.refusal_at = val.at
+                return out
             except _Exit:
                 return "unresolved"
 
@@ -565,29 +581,11 @@ class TypeScriptReader:
         finally:
             self.env = self.env.parents
 
-    def _is_refusal(self, v: Val) -> bool:
-        if v.kind == "promise":
-            if not v.data[0]:
-                return v.data[1].kind == "err" and bool(v.data[1].data)
-            v = v.data[1]
-        if self.ctx.framework.nest_guard:
-            return v.kind == "lit" and v.data is False
-        return v.kind == "resp" and v.data is True
-
     def _set_sent(self, status: str) -> None:
         if not self.sent:
             self.sent = status
-            if status == "refused_auth" and not self.at and self.here:
-                self.at = self.here
-
-    def _throw(self, val: Val) -> NoReturn:
-        if not self.sent and not self.at and self.here and val.kind == "err" and val.data:
-            self.at = self.here
-        raise _Exit("throw", val)
-
-    def _swallow(self, saved_at: str = "") -> None:
-        if not self.sent:
-            self.at = saved_at
+            if status == "refused_auth" and self.here:
+                self.sent_at = self.here
 
     def stmt(self, n: Node | None) -> None:
         t = n.type if n else "comment"
@@ -605,11 +603,20 @@ class TypeScriptReader:
                 self.ev(_kids(n)[0])
             elif t == "return_statement":
                 val = self.ev(_kids(n)[0]) if _kids(n) else UNDEF
-                if not self.sent and not self.at and self.here and self._is_refusal(val):
-                    self.at = self.here
+                if (
+                    self.ctx.framework.nest_guard
+                    and val.kind == "lit"
+                    and val.data is False
+                    and not val.at
+                    and self.here
+                ):
+                    val = replace(val, at=self.here)
                 raise _Exit("return", val)
             elif t == "throw_statement":
-                self._throw(self.ev(_kids(n)[0]) if _kids(n) else UNDEF)
+                val = self.ev(_kids(n)[0]) if _kids(n) else UNDEF
+                if val.kind == "err" and val.data and self.here:
+                    val = replace(val, at=self.here)
+                raise _Exit("throw", val)
             elif t == "if_statement":
                 taken = self.test(self.ev(_f(n, "condition")))
                 self.stmt(_f(n, "consequence" if taken else "alternative"))
@@ -638,24 +645,18 @@ class TypeScriptReader:
         except _Exit as left:
             if left.args[0] == "unresolved":
                 raise
-            saved_at = self.at
-            try:
-                self.stmt(final)
-            finally:
-                self.at = saved_at
+            self.stmt(final)
             raise
         self.stmt(final)
 
     def try_catch(self, n: Node) -> None:
         handler = _f(n, "handler")
         self.in_try += 1
-        saved_at = self.at
         try:
             return self.stmt(_f(n, "body"))
         except _Exit as left:
             if left.args[0] != "throw":
                 raise
-            self._swallow(saved_at)
             caught = left.args[1]
         finally:
             self.in_try -= 1
@@ -734,7 +735,7 @@ class TypeScriptReader:
             login = (self.code if code is None else code) in (401, 403)
             if prop == "redirect":
                 login = bool(_LOGIN_URL.search(str(given)))
-            return Val("resp", login)
+            return Val("resp", login, at=self.here if login is True else "")
         if prop == "get" and given:
             return self.member(Val("c", "var"), given)
         if prop == "set" and given and len(args) > 1:
@@ -1058,12 +1059,10 @@ class TypeScriptReader:
                 if obj.data[0]:
                     return self.settle(lambda: self.invoke(args[0], [obj.data[1]]))
                 if len(args) == 2:
-                    self._swallow()
                     return self.settle(lambda: self.invoke(args[1], [obj.data[1]]))
                 return obj
             if prop == "catch" and len(args) == 1:
                 if not obj.data[0]:
-                    self._swallow()
                     return self.settle(lambda: self.invoke(args[0], [obj.data[1]]))
                 return obj
             raise _Exit("unresolved", UNDEF)
@@ -1080,7 +1079,7 @@ class TypeScriptReader:
                 obj.data[1][0] = False
                 self.session_written = True
         if obj and obj.kind == "err" and prop.lower().endswith("response"):
-            return Val("resp", obj.data)
+            return Val("resp", obj.data, at=(obj.at or self.here) if obj.data is True else "")
         if target and target.kind == "library":
             if target.symbol == "@supabase/ssr.createServerClient":
                 args_node = _f(n, "arguments")
@@ -1095,10 +1094,11 @@ class TypeScriptReader:
                     return Val("promise", (False, Val("err", False)))
                 if any(a.kind != "obj" for a in args[2:]):
                     raise _Exit("unresolved", UNDEF)  # a callback gets the error: no throw
-                self._throw(Val("err", False))
+                raise _Exit("throw", Val("err", False))
             if (sym := target.symbol or "") in NEXT_EXITS:
                 login = NEXT_EXITS[sym]
-                self._throw(Val("err", self.goes_to(args) if login is None else login))
+                is_login = self.goes_to(args) if login is None else login
+                raise _Exit("throw", Val("err", is_login, at=self.here if is_login else ""))
             if target.symbol in SAME_FUNCTION and args and args[-1].kind == "fn":
                 return args[-1]
             lib = target.library_name or ""
@@ -1130,7 +1130,7 @@ class TypeScriptReader:
             self.reads_identity,
             self.code,
             self.sent,
-            self.at,
+            self.sent_at,
         )
         try:
             return self.invoke(callee, args)
@@ -1155,7 +1155,7 @@ class TypeScriptReader:
                 self.reads_identity,
                 self.code,
                 self.sent,
-                self.at,
+                self.sent_at,
             ) = saved
             del self.cmp_prefixes[cmp_len:]
             return UNKNOWN
@@ -1244,12 +1244,10 @@ class TypeScriptReader:
             if self.ctx.framework.nest_guard:
                 raise _Exit("unresolved", UNDEF)
             return self.invoke(fn, args)
-        for i, (how, val, seen, at) in enumerate(found):
+        for i, (how, val, seen) in enumerate(found):
             last = i == len(found) - 1
             if last or (self._choose_kind("cmp") if "cmp" in seen else self.choose()):
                 self.seen |= seen
-                if at and not self.sent and not self.at and (how == "throw" or self._is_refusal(val)):
-                    self.at = at
                 if how == "return":
                     return val
                 raise _Exit(how, val)
@@ -1262,13 +1260,13 @@ class TypeScriptReader:
         shared = self.env.maps[-1]
         before, sent, was_written = (
             dict(shared),
-            (self.code, self.sent, self.at, self.here),
+            (self.code, self.sent, self.sent_at, self.here),
             self.session_written,
         )
         self.plan = []
         try:
             for _ in range(MAX_PATHS):
-                self.pos, self.seen, self.cmp_prefixes, self.at, self.here = 0, set(), [], "", ""
+                self.pos, self.seen, self.cmp_prefixes, self.here = 0, set(), [], ""
                 try:
                     how, val = "return", self.invoke(fn, args)
                 except _Exit as left:
@@ -1279,10 +1277,8 @@ class TypeScriptReader:
                 if (self.code, self.sent, self.session_written) != (sent[0], sent[1], was_written):
                     return None
                 key = repr((how, val, "id" in self.seen, "cmp" in self.seen))
-                old = found.setdefault(key, [how, val, set(), ""])
+                old = found.setdefault(key, [how, val, set()])
                 old[2].update(self.seen)
-                if self.at and not old[3] and (how == "throw" or self._is_refusal(val)):
-                    old[3] = self.at
                 if how == "unresolved":
                     return [tuple(old)]
                 while self.plan and not self.plan[-1]:
@@ -1290,11 +1286,11 @@ class TypeScriptReader:
                 if not self.plan:
                     return [tuple(v) for v in found.values()]
                 self.plan[-1] = False
-            return [("unresolved", UNDEF, set(), "")]
+            return [("unresolved", UNDEF, set())]
         finally:
             shared.clear()
             shared.update(before)
-            self.code, self.sent, self.at, self.here = sent
+            self.code, self.sent, self.sent_at, self.here = sent
             self.plan, self.pos, self.seen, self.cmp_prefixes = outer
 
     def library(self, lib: str, args: list[Val]) -> Val:
@@ -1323,7 +1319,10 @@ class TypeScriptReader:
 
     def awaited(self, v: Val) -> Val:
         if v.kind == "promise" and not v.data[0]:
-            self._throw(v.data[1])
+            err = v.data[1]
+            if err.kind == "err" and err.data and not err.at and self.here:
+                err = replace(err, at=self.here)
+            raise _Exit("throw", err)
         return v.data[1] if v.kind == "promise" else v
 
     def settle(self, work: Callable[[], Val]) -> Val:
@@ -1352,15 +1351,8 @@ class TypeScriptReader:
     def invoke(self, fn: Val, args: list[Val], promote: bool = False) -> Val:
         if fn.kind == "settle":
             val = args[0] if args else UNDEF
-            if (
-                not fn.data[1]
-                and not self.sent
-                and not self.at
-                and self.here
-                and val.kind == "err"
-                and val.data
-            ):
-                self.at = self.here
+            if not fn.data[1] and val.kind == "err" and val.data and not val.at and self.here:
+                val = replace(val, at=self.here)
             fn.data[0].append((fn.data[1], val))
             return UNDEF
         if fn.kind == "library":
@@ -1464,8 +1456,14 @@ class TypeScriptReader:
                     self.here = f"{self.fp}:{body.start_point[0] + 1}"
                 try:
                     got = self.ev(body)
-                    if not self.sent and not self.at and self.here and self._is_refusal(got):
-                        self.at = self.here
+                    if (
+                        self.ctx.framework.nest_guard
+                        and got.kind == "lit"
+                        and got.data is False
+                        and not got.at
+                        and self.here
+                    ):
+                        got = replace(got, at=self.here)
                 finally:
                     self.here = prev_here
                 return got
@@ -1510,7 +1508,8 @@ class TypeScriptReader:
         codes = {v.data for k, v in opts if k in {"status", "statusCode"} and v.kind == "lit"}
         if name.split(".")[0] in {"Response", "NextResponse"}:
             if prop == "redirect" and self.ctx.framework.is_handler:
-                return Val("resp", self.goes_to(args))
+                login = self.goes_to(args)
+                return Val("resp", login, at=self.here if login is True else "")
             # The status is in the second argument. The first is the body, whatever it says.
             init = args[1] if len(args) > 1 and args[1] != Val("lit", None) else UNDEF
             fields = init.data if init.kind == "obj" else {} if init == UNDEF else {"...": UNKNOWN}
@@ -1519,7 +1518,8 @@ class TypeScriptReader:
             is_login = any(_LOGIN_URL.search(str(x)) for x in lits)
             login = is_login if prop == "redirect" else code in (401, 403)
             if prop == "next" or login or not self.ctx.framework.is_handler:
-                return Val("resp", None if prop == "next" else login)
+                out_login = None if prop == "next" else login
+                return Val("resp", out_login, at=self.here if out_login is True else "")
             return Val("resp", False if self.failed(code) else "ok")
         codes.update(x for x in lits if type(x) is int)
         if _ERROR.search(name) and (prop == "new" or codes):
@@ -1529,7 +1529,8 @@ class TypeScriptReader:
         if name == "URL" and args:
             return args[0]
         if name.split(".")[-1] == "abort" and codes:
-            self._throw(Val("err", bool(codes & {401, 403})))
+            is_login = bool(codes & {401, 403})
+            raise _Exit("throw", Val("err", is_login, at=self.here if is_login else ""))
         vals: list[Val] = []
         pending = deque([obj, *args] if obj else args)
         while pending:
@@ -1551,7 +1552,7 @@ class TypeScriptReader:
         out = FOUND if "id" in kinds else sent if u else _blend(vals) if closes else UNKNOWN
         if out is not UNKNOWN and self.in_try and self.choose():
             self.seen.add(out.kind)
-            self._throw(Val("err", False))
+            raise _Exit("throw", Val("err", False))
         if out is not FOUND:
             return SENT if out is UNKNOWN and SENT in vals else out
         if self.ctx.framework.nest_guard:
@@ -1900,15 +1901,6 @@ class PythonReader(TypeScriptReader):
             return left.args[1]
         finally:
             self.env, self.fn_scope, self.fp = saved
-
-    def _throw(self, val: Val) -> NoReturn:
-        if not self.sent and not self.at and self.here and val.kind == "err" and val.data:
-            self.at = self.here
-        raise _Exit("throw", val)
-
-    def _swallow(self, saved_at: str = "") -> None:
-        if not self.sent:
-            self.at = saved_at
 
     def stmt(self, n: Node | None) -> None:
         t = n.type if n else "comment"

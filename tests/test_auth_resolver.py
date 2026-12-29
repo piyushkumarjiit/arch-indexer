@@ -3718,3 +3718,67 @@ def test_next_exits_abort_rejected_promise_and_catch_swallow_lines():
         )
         assert res_swallow.status == AUTH_STATUS_PROTECTED
         assert res_swallow.auth_evidence == ["src/route.ts:8"]
+
+
+def test_refusal_line_travels_with_value():
+    from arch_indexer.core.auth_resolver import NEXT_ROUTE_SEMANTICS
+
+    deferred_check_src = (
+        "export async function check(req) {\n"
+        "  if (!req.user) throw new UnauthorizedError();\n"
+        "  return req.user;\n"
+        "}\n"
+        "export async function GET(req) {\n"
+        "  const p = check(req);\n"
+        "  try { await p; } catch {\n"
+        "    return NextResponse.json({ error: 'no' }, { status: 401 });\n"
+        "  }\n"
+        "  return Response.json({ ok: true });\n"
+        "}\n"
+    )
+    res_deferred = resolve_guards(
+        [GuardRef("GET", "src/route.ts")],
+        _make_resolver({"src/route.ts": deferred_check_src}),
+        NEXT_ROUTE_SEMANTICS,
+    )
+    assert res_deferred.status == AUTH_STATUS_PROTECTED
+    assert res_deferred.auth_evidence == ["src/route.ts:8"]
+
+    deferred_promise_src = (
+        "export async function GET(req) {\n"
+        "  if (!req.user) {\n"
+        "    const p = new Promise((_, r) => { r(new UnauthorizedError()); });\n"
+        "    try { await p; } catch {\n"
+        "      return NextResponse.json({ error: 'no' }, { status: 401 });\n"
+        "    }\n"
+        "  }\n"
+        "  return Response.json({ ok: true });\n"
+        "}\n"
+    )
+    res_promise = resolve_guards(
+        [GuardRef("GET", "src/route.ts")],
+        _make_resolver({"src/route.ts": deferred_promise_src}),
+        NEXT_ROUTE_SEMANTICS,
+    )
+    assert res_promise.status == AUTH_STATUS_PROTECTED
+    assert res_promise.auth_evidence == ["src/route.ts:5"]
+
+    unreturned_resp_src = (
+        "export function makeUnauth() {\n"
+        "  return NextResponse.json({ error: 'no' }, { status: 401 });\n"
+        "}\n"
+        "export function GET(req) {\n"
+        "  const unused = makeUnauth();\n"
+        "  if (!req.user) {\n"
+        "    return NextResponse.json({ error: 'no' }, { status: 401 });\n"
+        "  }\n"
+        "  return Response.json({ ok: true });\n"
+        "}\n"
+    )
+    res_unreturned = resolve_guards(
+        [GuardRef("GET", "src/route.ts")],
+        _make_resolver({"src/route.ts": unreturned_resp_src}),
+        NEXT_ROUTE_SEMANTICS,
+    )
+    assert res_unreturned.status == AUTH_STATUS_PROTECTED
+    assert res_unreturned.auth_evidence == ["src/route.ts:7"]
