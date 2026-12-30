@@ -489,3 +489,174 @@ def test_cli_inventory_malformed_graph_returns_error(tmp_path: Path, capsys: Any
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "Error:" in captured.err
+
+
+def _seed_honesty_repo(tmp_path: Path) -> tuple[Path, Path]:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cache_dir = tmp_path / "cache"
+    paths = RepoCachePaths.from_repo(repo, cache_dir_override=cache_dir)
+    paths.index_db.parent.mkdir(parents=True, exist_ok=True)
+
+    store = IndexStore(paths.index_db)
+    try:
+        store.insert_files(
+            [
+                {
+                    "path": "src/routes.py",
+                    "language": "python",
+                    "module": "routes",
+                    "line_count": 100,
+                    "tier": "tier2",
+                    "sha256": "r1",
+                }
+            ]
+        )
+        store.insert_entrypoints(
+            [
+                {
+                    "kind": "http",
+                    "name": "protected_get",
+                    "method": "GET",
+                    "route_or_trigger": "/api/protected",
+                    "file_path": "src/routes.py",
+                    "line": 10,
+                    "col": 0,
+                    "block_end_line": 15,
+                    "symbol_fqname": "routes.protected_get",
+                    "auth_symbols_json": '["require_auth"]',
+                    "auth_status": "protected",
+                    "confidence": "exact",
+                    "rule_id": "python:fastapi",
+                },
+                {
+                    "kind": "http",
+                    "name": "public_post",
+                    "method": "POST",
+                    "route_or_trigger": "/api/public-write",
+                    "file_path": "src/routes.py",
+                    "line": 20,
+                    "col": 0,
+                    "block_end_line": 25,
+                    "symbol_fqname": "routes.public_post",
+                    "auth_symbols_json": "[]",
+                    "auth_status": "public",
+                    "confidence": "exact",
+                    "rule_id": "python:fastapi",
+                },
+                {
+                    "kind": "http",
+                    "name": "unknown_post",
+                    "method": "POST",
+                    "route_or_trigger": "/api/unknown-write",
+                    "file_path": "src/routes.py",
+                    "line": 30,
+                    "col": 0,
+                    "block_end_line": 35,
+                    "symbol_fqname": "routes.unknown_post",
+                    "auth_symbols_json": "[]",
+                    "auth_status": "not_determined",
+                    "confidence": "exact",
+                    "rule_id": "python:fastapi",
+                },
+                {
+                    "kind": "http",
+                    "name": "unknown_get",
+                    "method": "GET",
+                    "route_or_trigger": "/api/unknown-read",
+                    "file_path": "src/routes.py",
+                    "line": 40,
+                    "col": 0,
+                    "block_end_line": 45,
+                    "symbol_fqname": "routes.unknown_get",
+                    "auth_symbols_json": "[]",
+                    "auth_status": "not_determined",
+                    "confidence": "exact",
+                    "rule_id": "python:fastapi",
+                },
+                {
+                    "kind": "http",
+                    "name": "unknown_health_post",
+                    "method": "POST",
+                    "route_or_trigger": "/health",
+                    "file_path": "src/routes.py",
+                    "line": 50,
+                    "col": 0,
+                    "block_end_line": 55,
+                    "symbol_fqname": "routes.unknown_health_post",
+                    "auth_symbols_json": "[]",
+                    "auth_status": "not_determined",
+                    "confidence": "exact",
+                    "rule_id": "python:fastapi",
+                },
+            ]
+        )
+        store.conn.commit()
+    finally:
+        store.close()
+    return repo, cache_dir
+
+
+def test_mcp_api_inventory_not_determined_omits_contradictory_booleans(tmp_path: Path) -> None:
+    repo, cache_dir = _seed_honesty_repo(tmp_path)
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        res = handlers.dispatch("api_inventory", {})
+        by_route = {item["route_or_trigger"]: item for item in res["items"]}
+
+        protected = by_route["/api/protected"]
+        assert protected["login_status"] == "protected"
+        assert protected["authenticated"] is True
+        assert protected["unprotected_mutating"] is False
+
+        public = by_route["/api/public-write"]
+        assert public["login_status"] == "public"
+        assert public["authenticated"] is False
+        assert public["unprotected_mutating"] is True
+
+        for route in ("/api/unknown-write", "/api/unknown-read", "/health"):
+            row = by_route[route]
+            assert row["login_status"] == "not_determined"
+            assert "authenticated" not in row
+            assert "unprotected_mutating" not in row
+
+        assert by_route["/api/unknown-write"]["review_login"] is True
+        assert by_route["/api/unknown-read"].get("review_login") is not True
+        assert by_route["/health"].get("review_login") is not True
+    finally:
+        handlers.close()
+
+
+def test_mcp_api_inventory_summary_accurate_when_truncated_by_limit(tmp_path: Path) -> None:
+    repo, cache_dir = _seed_honesty_repo(tmp_path)
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        res = handlers.dispatch("api_inventory", {"limit": 1})
+        assert res["total"] == 5
+        assert res["returned"] == 1
+        assert res["total"] > res["returned"]
+        summary = res["summary"]
+        assert summary["authenticated"] == 1
+        assert summary["unauthenticated"] == 1
+        assert summary["login_not_determined"] == 3
+        assert summary["unprotected_mutating_count"] == 1
+        assert summary["review_login_count"] == 1
+    finally:
+        handlers.close()
+
+
+def test_mcp_api_inventory_unauthenticated_only_keeps_unknowns_visible(tmp_path: Path) -> None:
+    repo, cache_dir = _seed_honesty_repo(tmp_path)
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        res = handlers.dispatch("api_inventory", {"unauthenticated_only": True})
+        by_route = {item["route_or_trigger"]: item for item in res["items"]}
+        assert "/api/protected" not in by_route
+        assert "/api/public-write" in by_route
+        for route in ("/api/unknown-write", "/api/unknown-read", "/health"):
+            assert route in by_route
+            assert by_route[route]["login_status"] == "not_determined"
+            assert "authenticated" not in by_route[route]
+            assert "unprotected_mutating" not in by_route[route]
+    finally:
+        handlers.close()

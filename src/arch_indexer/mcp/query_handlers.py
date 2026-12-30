@@ -102,13 +102,21 @@ API_INVENTORY_SCHEMA: dict[str, Any] = {
     "name": "api_inventory",
     "description": (
         "Return deterministic AppSec inventory of routes/entrypoints, auth guards, "
-        "reachable data stores, external sinks, and taint counts."
+        "reachable data stores, external sinks, and taint counts. "
+        "Rows with login_status=='not_determined' omit 'authenticated' and "
+        "'unprotected_mutating' (using 'review_login': true for mutating unknowns)."
     ),
     "inputSchema": {
         "type": "object",
         "properties": {
             "kind": {"type": ["string", "array"]},
-            "unauthenticated_only": {"type": "boolean", "default": False},
+            "unauthenticated_only": {
+                "type": "boolean",
+                "default": False,
+                "description": (
+                    "Include known unauthenticated routes and login_status=='not_determined' rows."
+                ),
+            },
             "mutating_only": {"type": "boolean", "default": False},
             "datastore": {"type": "string"},
             "max_depth": {"type": "integer", "default": 6},
@@ -374,5 +382,6 @@ def handle_api_inventory(
         limit=limit,
         include_tests=include_tests,
         graph_index=graph_index,
+        honest_unknowns=True,
     )
     return {"found": bool(payload["items"]), **payload}
