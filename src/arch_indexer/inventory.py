@@ -23,6 +23,7 @@ from arch_indexer.checks.ai_audit import (
     _load_allow_anonymous_routes,
 )
 from arch_indexer.core.auth_status import (
+    AUTH_STATUS_NOT_DETERMINED,
     AUTH_STATUS_PROTECTED,
     resolve_route_auth_status,
     split_http_methods,
@@ -148,6 +149,7 @@ def build_inventory(
     limit: int = DEFAULT_QUERY_LIMIT,
     include_tests: bool = False,
     graph_index: _GraphIndex | None = None,
+    honest_unknowns: bool = False,
 ) -> dict[str, Any]:
     """Join in-scope entrypoints with auth, reachable boundaries, and taint counts."""
     graph_map: Mapping[str, Any] = graph if graph is not None else {}
@@ -245,8 +247,6 @@ def build_inventory(
             "confidence": row.get("confidence"),
             "rule_id": row.get("rule_id"),
             "auth_symbols": auth_symbols,
-            "authenticated": authenticated,
-            "unprotected_mutating": unprotected_mutating,
             "login_status": login_status,
             "data_stores": data_stores,
             "external_sinks": external_sinks,
@@ -254,6 +254,12 @@ def build_inventory(
             "shared_resources": shared_resources,
             "dataflow_taint_count": taint_counts.get(ep_id, 0),
         }
+        if honest_unknowns and login_status == AUTH_STATUS_NOT_DETERMINED:
+            if unprotected_mutating:
+                item_dict["review_login"] = True
+        else:
+            item_dict["authenticated"] = authenticated
+            item_dict["unprotected_mutating"] = unprotected_mutating
         if ep_kind == "http":
             item_dict["login_proof"] = login_proof(
                 {**row, "login_status": login_status},
@@ -270,18 +276,24 @@ def build_inventory(
     by_kind: dict[str, int] = {}
     auth_count = 0
     unauth_count = 0
+    not_determined_count = 0
     unprotected_mutating_count = 0
+    review_login_count = 0
     distinct_ds: set[str] = set()
     distinct_ext: set[str] = set()
     for item in matched:
         k = item["kind"]
         by_kind[k] = by_kind.get(k, 0) + 1
-        if item["authenticated"]:
+        if honest_unknowns and item["login_status"] == AUTH_STATUS_NOT_DETERMINED:
+            not_determined_count += 1
+            if item.get("review_login") is True:
+                review_login_count += 1
+        elif item.get("authenticated"):
             auth_count += 1
         else:
             unauth_count += 1
-        if item["unprotected_mutating"]:
-            unprotected_mutating_count += 1
+            if item.get("unprotected_mutating"):
+                unprotected_mutating_count += 1
         distinct_ds.update(item["data_stores"])
         distinct_ext.update(item["external_sinks"])
 
@@ -290,20 +302,26 @@ def build_inventory(
         sum(1 for d in raw_diags if isinstance(d, Mapping)) if isinstance(raw_diags, list) else 0
     )
 
+    summary: dict[str, Any] = {
+        "by_kind": {k: by_kind[k] for k in sorted(by_kind)},
+        "authenticated": auth_count,
+        "unauthenticated": unauth_count,
+    }
+    if honest_unknowns:
+        summary["login_not_determined"] = not_determined_count
+    summary["unprotected_mutating_count"] = unprotected_mutating_count
+    if honest_unknowns:
+        summary["review_login_count"] = review_login_count
+    summary["distinct_data_stores"] = sorted(distinct_ds)
+    summary["distinct_external_sinks"] = sorted(distinct_ext)
+    summary["coverage_diagnostics_count"] = diag_count
+
     limited = matched[: max(1, limit)]
     return {
         "total": len(matched),
         "returned": len(limited),
         "max_depth": max_depth,
-        "summary": {
-            "by_kind": {k: by_kind[k] for k in sorted(by_kind)},
-            "authenticated": auth_count,
-            "unauthenticated": unauth_count,
-            "unprotected_mutating_count": unprotected_mutating_count,
-            "distinct_data_stores": sorted(distinct_ds),
-            "distinct_external_sinks": sorted(distinct_ext),
-            "coverage_diagnostics_count": diag_count,
-        },
+        "summary": summary,
         "items": limited,
     }
 
