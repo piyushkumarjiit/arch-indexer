@@ -345,7 +345,7 @@ func setup(r chi.Router, other string, items []string) {
 \tfn(other)
 
 \tr.Route("/sub", func(path chi.Router) {
-\t\tpath.Get(other, hShadowRoute)
+\t\tr.Get(path, hShadowRoute)
 \t})
 
 \tp := os.Getenv("TEMP_ENV")
