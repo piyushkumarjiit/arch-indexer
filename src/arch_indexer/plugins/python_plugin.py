@@ -3272,11 +3272,7 @@ class _Resolver:
                 if star_hit is not None:
                     return star_hit
                 pkg_facts = self.facts(pkg_t[1])
-                if (
-                    pkg_t[1] != module
-                    and pkg_facts is not None
-                    and sym_part in pkg_facts.bindings
-                ):
+                if pkg_t[1] != module and pkg_facts is not None and sym_part in pkg_facts.bindings:
                     bound_hit = self.resolve_django_symbol(pkg_t[1], sym_part, depth + 1)
                     if bound_hit is not None and bound_hit[0] == "internal":
                         return bound_hit

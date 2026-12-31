@@ -575,9 +575,7 @@ def _nextjs_app_api_routes(
     out: list[dict[str, Any]] = []
     seen_methods: set[str] = set()
 
-    def _emit(
-        method: str, local_name: str, line: int, auth_handler: str | None = None
-    ) -> None:
+    def _emit(method: str, local_name: str, line: int, auth_handler: str | None = None) -> None:
         if method not in _HTTP_VERBS or method in seen_methods:
             return
         seen_methods.add(method)
