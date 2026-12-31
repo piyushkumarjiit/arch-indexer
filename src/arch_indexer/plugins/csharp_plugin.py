@@ -95,7 +95,11 @@ _HTTP_ATTR_MAP = {
     "HttpOptions": "OPTIONS",
 }
 _ROUTE_TOKEN_RE = re.compile(r"\[(controller|action|area)\]", re.IGNORECASE)
-_API_VERSION_TOKEN_RE = re.compile(r"\{[A-Za-z_]\w*:apiVersion(?:[=?][^}]*)?\}", re.IGNORECASE)
+_API_VERSION_TOKEN_RE = re.compile(
+    r"\{[A-Za-z_]\w*:apiVersion(?:[=?][^}]*)?\}|(?<=\bv)\{version(?:[=?][^}]*)?\}",
+    re.IGNORECASE,
+)
+_NUMERIC_VERSION_RE = re.compile(r"^\d+(?:\.\d+)?$")
 _MULTI_SLASH_RE = re.compile(r"/{2,}")
 _MEDIATR_HANDLER_IFACES = frozenset(
     {"IRequestHandler", "INotificationHandler", "IStreamRequestHandler"}
@@ -2224,7 +2228,9 @@ def _parse_attr_list(node: Node, src: bytes) -> list[dict[str, Any]]:
             short = raw_name.rsplit(".", 1)[-1]
             name = short[:-9] if short.endswith("Attribute") and len(short) > 9 else short
             pos: list[str] = []
+            raw_pos: list[str] = []
             named: dict[str, str] = {}
+            raw_named: dict[str, str] = {}
             arg_list = next(
                 (c for c in attr.named_children if c.type == "attribute_argument_list"), None
             )
@@ -2236,35 +2242,47 @@ def _parse_attr_list(node: Node, src: bytes) -> list[dict[str, Any]]:
                 )
                 if assign is not None:
                     key = _text(assign.child_by_field_name("left"), src).strip().lower()
-                    val = _unquote_cs(_text(assign.child_by_field_name("right"), src))
+                    raw_val = _text(assign.child_by_field_name("right"), src).strip()
+                    val = _unquote_cs(raw_val)
                     if key:
                         named[key] = val
+                        raw_named[key] = raw_val
                     continue
                 name_node = arg.child_by_field_name("name")
                 if name_node is not None:
                     key = _text(name_node, src).strip().lower()
                     val_node = next((c for c in arg.named_children if c != name_node), None)
                     if key:
-                        named[key] = _unquote_cs(_text(val_node, src))
+                        raw_val = _text(val_node, src).strip()
+                        named[key] = _unquote_cs(raw_val)
+                        raw_named[key] = raw_val
                     continue
                 colon = next((c for c in arg.named_children if c.type == "name_colon"), None)
                 if colon is not None:
                     key = _text(colon.named_children[0] if colon.named_children else colon, src)
                     val_node = next((c for c in arg.named_children if c != colon), None)
-                    named[key.strip().lower()] = _unquote_cs(_text(val_node, src))
+                    raw_val = _text(val_node, src).strip()
+                    named[key.strip().lower()] = _unquote_cs(raw_val)
+                    raw_named[key.strip().lower()] = raw_val
                     continue
                 if len(arg.named_children) == 2 and arg.named_children[0].type == "identifier":
                     key = _text(arg.named_children[0], src).strip().lower()
                     if key:
-                        named[key] = _unquote_cs(_text(arg.named_children[1], src))
+                        raw_val = _text(arg.named_children[1], src).strip()
+                        named[key] = _unquote_cs(raw_val)
+                        raw_named[key] = raw_val
                     continue
-                pos.append(_unquote_cs(_text(arg, src)))
+                raw_val = _text(arg, src).strip()
+                pos.append(_unquote_cs(raw_val))
+                raw_pos.append(raw_val)
             attrs.append(
                 {
                     "name": name,
                     "raw": _text(attr, src).strip(),
                     "pos": pos,
+                    "raw_pos": raw_pos,
                     "named": named,
+                    "raw_named": raw_named,
                 }
             )
     return attrs
@@ -2275,6 +2293,28 @@ def _attr_arg(attr: dict[str, Any], named_key: str, default: str = "") -> str:
     if pos and pos[0]:
         return pos[0]
     return attr["named"].get(named_key, "") or default
+
+
+def _api_version_arg(attr: dict[str, Any]) -> str:
+    """Extract an API version string from string or numeric attribute arguments."""
+    pos = attr["pos"]
+    if pos and pos[0]:
+        return pos[0]
+    raw_pos = attr.get("raw_pos", ())
+    if len(raw_pos) >= 2 and raw_pos[0].isdigit() and raw_pos[1].isdigit():
+        return f"{raw_pos[0]}.{raw_pos[1]}"
+    if raw_pos and _NUMERIC_VERSION_RE.match(raw_pos[0]):
+        return raw_pos[0]
+    if ver := attr["named"].get("version", ""):
+        return ver
+    raw_named = attr.get("raw_named", {})
+    if (ver_raw := raw_named.get("version", "")) and _NUMERIC_VERSION_RE.match(ver_raw):
+        return ver_raw
+    if (maj := raw_named.get("majorversion", "")) and maj.isdigit():
+        if (min_v := raw_named.get("minorversion", "")) and min_v.isdigit():
+            return f"{maj}.{min_v}"
+        return maj
+    return ""
 
 
 _KNOWN_SAFE_CLASS_ATTRS: frozenset[str] = frozenset(
@@ -3009,9 +3049,7 @@ def _collect_class_meta(tnode: Node, src: bytes) -> dict[str, Any]:
     routes = [_attr_arg(a, "template") for a in attrs if a["name"] == "Route"]
     area = next((_attr_arg(a, "areaname") for a in attrs if a["name"] == "Area"), "")
     api_versions = list(
-        dict.fromkeys(
-            v for a in attrs if a["name"] == "ApiVersion" and (v := _attr_arg(a, "version"))
-        )
+        dict.fromkeys(v for a in attrs if a["name"] == "ApiVersion" and (v := _api_version_arg(a)))
     )
     api_version_neutral = any(a["name"] == "ApiVersionNeutral" for a in attrs)
     unknown_attrs = [
@@ -3180,10 +3218,12 @@ def _extract_controller_entrypoints(
         class_routes = list(dict.fromkeys(prefixed)) or class_routes
 
     class_versions: list[str] = []
+    class_version_neutral = False
     for anc in ancestors:
         meta = class_meta.get(anc, {})
         if meta.get("api_version_neutral"):
             class_versions = []
+            class_version_neutral = True
             break
         if meta.get("api_versions"):
             class_versions = list(meta["api_versions"])
@@ -3275,9 +3315,7 @@ def _extract_controller_entrypoints(
         m_version_neutral = any(a["name"] == "ApiVersionNeutral" for a in m_attrs)
         mapped_versions = list(
             dict.fromkeys(
-                v
-                for a in m_attrs
-                if a["name"] == "MapToApiVersion" and (v := _attr_arg(a, "version"))
+                v for a in m_attrs if a["name"] == "MapToApiVersion" and (v := _api_version_arg(a))
             )
         )
         if m_version_neutral:
@@ -3295,6 +3333,7 @@ def _extract_controller_entrypoints(
             target_prefixes = [""] if m_tmpl.startswith(("~/", "/")) else class_routes
             for c_tmpl in target_prefixes:
                 route = _combine_aspnet_route(c_tmpl, m_tmpl, ctrl_token, action_token, area)
+                unresolved_version = False
                 if method_versions and _API_VERSION_TOKEN_RE.search(route):
                     expanded_routes = [
                         _API_VERSION_TOKEN_RE.sub(lambda _m, v=ver: v, route)
@@ -3302,6 +3341,12 @@ def _extract_controller_entrypoints(
                     ]
                 else:
                     expanded_routes = [route]
+                    if (
+                        not (class_version_neutral or m_version_neutral)
+                        and not method_versions
+                        and _API_VERSION_TOKEN_RE.search(route)
+                    ):
+                        unresolved_version = True
                 for final_route in expanded_routes:
                     entrypoints.append(
                         {
@@ -3315,6 +3360,7 @@ def _extract_controller_entrypoints(
                             "symbol_fqname": m_fq,
                             "auth_symbols_json": auth_json,
                             "allow_anonymous": 1 if allow_anon else 0,
+                            "confidence": "heuristic" if unresolved_version else "exact",
                             "_ep_kind": "controller",
                             "_ep_auth_unproven": ep_auth_unproven,
                         }
