@@ -568,3 +568,63 @@ func register(r chi.Router) {
     assert by_route[("GET", "/c")]["symbol_fqname"] == "main.getC"
     for ep in eps:
         assert ep["symbol_fqname"] in callable_fqs
+
+
+def test_field_concat_and_non_literal_dispatch_not_emitted_as_unknown(tmp_path: Path) -> None:
+    """Field paths, field+literal concats, and non-literal dispatch loops do not emit /<unknown>."""
+    eps, _ = _index_go(
+        tmp_path,
+        "field_and_wrap_dispatch",
+        {
+            "go.mod": (
+                "module example.com/app\n\ngo 1.22\n\nrequire github.com/go-chi/chi/v5 v5.0.12\n"
+            ),
+            "main.go": """package main
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+type ServerOptions struct {
+\tBaseURL string
+}
+
+type Server struct {
+\trouter  chi.Router
+\tappRoot string
+}
+
+func listGrants(w http.ResponseWriter, r *http.Request) {}
+func newConnectSvc() (string, http.Handler) { return "/svc/", nil }
+
+func wrap(path string, h http.Handler) struct {
+\tpath    string
+\thandler http.Handler
+} {
+\treturn struct {
+\t\tpath    string
+\t\thandler http.Handler
+\t}{path, h}
+}
+
+func (s *Server) mount(options ServerOptions, mux *http.ServeMux) {
+\ts.router.Get("/*", func(w http.ResponseWriter, r *http.Request) {})
+\ts.router.Get(s.appRoot, func(w http.ResponseWriter, r *http.Request) {})
+\ts.router.Get(options.BaseURL+"/auth/grants", listGrants)
+
+\thandlers := []struct {
+\t\tpath    string
+\t\thandler http.Handler
+\t}{
+\t\twrap(newConnectSvc()),
+\t}
+\tfor _, h := range handlers {
+\t\tmux.Handle(h.path, h.handler)
+\t}
+}
+""",
+        },
+    )
+    routes = [(ep["method"], ep["route_or_trigger"]) for ep in eps]
+    assert routes == [("GET", "/*")]

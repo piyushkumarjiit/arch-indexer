@@ -1707,6 +1707,42 @@ def _parse_dispatch_table(
     return None
 
 
+def _is_env_call(node: Node | None, src: bytes, raw_imports: dict[str, str]) -> bool:
+    """Return True for ``os.Getenv`` / ``os.LookupEnv`` call expressions."""
+    if node is None or node.type != "call_expression":
+        return False
+    fn = node.child_by_field_name("function")
+    if fn is None or fn.type != "selector_expression":
+        return False
+    op = fn.child_by_field_name("operand")
+    fld = fn.child_by_field_name("field")
+    if op is None or fld is None:
+        return False
+    pkg_local = _get_node_text(op, src).strip()
+    fn_name = _get_node_text(fld, src).strip()
+    return fn_name in ("Getenv", "LookupEnv") and (
+        raw_imports.get(pkg_local) == "os" or pkg_local == "os"
+    )
+
+
+def _is_explicit_dynamic_path(
+    node: Node | None,
+    src: bytes,
+    raw_imports: dict[str, str],
+    env_vars: AbstractSet[str] | None = None,
+) -> bool:
+    """Return True only when an unresolved path comes from an explicit env lookup."""
+    if node is None:
+        return False
+    if node.type == "parenthesized_expression" and node.named_children:
+        return _is_explicit_dynamic_path(node.named_children[0], src, raw_imports, env_vars)
+    if _is_env_call(node, src, raw_imports):
+        return True
+    if node.type == "identifier" and env_vars:
+        return _get_node_text(node, src).strip() in env_vars
+    return False
+
+
 def _subst_tmpl(
     tmpl: tuple[str | int, ...], ca: list[Node], ev: Any
 ) -> tuple[str | int, ...] | None:
@@ -4965,6 +5001,7 @@ class GoPlugin(LanguagePlugin):
             recv_struct_fq: str | None,
             routers: dict[str, Router],
             router_auth: dict[str, tuple[list[str], list[str]]],
+            env_path_vars: AbstractSet[str] = frozenset(),
         ) -> None:
             if helper.router_param is None:
                 fw, base_nid, inline_pfx, inline_known, base_auth, base_proven = (
@@ -5005,6 +5042,17 @@ class GoPlugin(LanguagePlugin):
                     if isinstance(p, int) and p != e.variadic_param
                 }
                 vals = {p: eval_str(args[p]) if p < len(args) else None for p in need}
+                if any(
+                    v is None
+                    and not (
+                        p < len(args)
+                        and _is_explicit_dynamic_path(
+                            args[p], source_bytes, raw_imports_by_local, env_path_vars
+                        )
+                    )
+                    for p, v in vals.items()
+                ):
+                    continue
                 fixed_unknown = any(v is None for v in vals.values())
                 fixed = {p: (v if v is not None else "<unknown>") for p, v in vals.items()}
                 if e.variadic_param is not None:
@@ -5012,7 +5060,10 @@ class GoPlugin(LanguagePlugin):
                     for a in args[e.variadic_param :]:
                         s = eval_str(a)
                         if s is None:
-                            subs_list.append(({**fixed, e.variadic_param: "<unknown>"}, True))
+                            if _is_explicit_dynamic_path(
+                                a, source_bytes, raw_imports_by_local, env_path_vars
+                            ):
+                                subs_list.append(({**fixed, e.variadic_param: "<unknown>"}, True))
                         else:
                             subs_list.append(({**fixed, e.variadic_param: s}, fixed_unknown))
                 else:
@@ -5110,6 +5161,7 @@ class GoPlugin(LanguagePlugin):
             non_router_vars: set[str] | None = None,
             dispatch_tables: dict[str, tuple[str, list[tuple[Node | None, dict[str, Node] | Node]]]]
             | None = None,
+            env_path_vars: set[str] | None = None,
         ) -> None:
             # Statements in a block are visited in source order so `v1 := r.Group(...)`
             # and `r.Use(auth)` propagate sequentially.
@@ -5117,11 +5169,14 @@ class GoPlugin(LanguagePlugin):
                 non_router_vars = set()
             if dispatch_tables is None:
                 dispatch_tables = dict(pkg_dispatch_tables)
+            if env_path_vars is None:
+                env_path_vars = set()
             if node.type in _GO_SCOPE_NODES:
                 routers, local_types = dict(routers), dict(local_types)
                 cobra_cmd_runs = dict(cobra_cmd_runs)
                 non_router_vars = set(non_router_vars)
                 dispatch_tables = dict(dispatch_tables)
+                env_path_vars = set(env_path_vars)
                 # A name declared in here ends here; the lists inside stay shared.
                 for name in routers:
                     router_auth.setdefault(name, ([], []))
@@ -5254,6 +5309,10 @@ class GoPlugin(LanguagePlugin):
                             dispatch_tables[lname] = tbl
                         else:
                             dispatch_tables.pop(lname, None)
+                        if _is_env_call(unwrapped, source_bytes, raw_imports_by_local):
+                            env_path_vars.add(lname)
+                        else:
+                            env_path_vars.discard(lname)
 
             elif node.type == "var_spec":
                 tnode = node.child_by_field_name("type")
@@ -5296,6 +5355,10 @@ class GoPlugin(LanguagePlugin):
                                 dispatch_tables[vname] = tbl
                             else:
                                 dispatch_tables.pop(vname, None)
+                            if _is_env_call(rnode, source_bytes, raw_imports_by_local):
+                                env_path_vars.add(vname)
+                            else:
+                                env_path_vars.discard(vname)
 
             elif node.type == "for_statement":
                 rc_node = next((c for c in node.named_children if c.type == "range_clause"), None)
@@ -5350,6 +5413,7 @@ class GoPlugin(LanguagePlugin):
                                     cobra_cmd_runs,
                                     non_router_vars,
                                     dispatch_tables,
+                                    env_path_vars,
                                 )
                         finally:
                             cur_loop_bindings[0] = prev_lb
@@ -5553,6 +5617,7 @@ class GoPlugin(LanguagePlugin):
                                 sub_cobra,
                                 set(non_router_vars),
                                 sub_dispatch,
+                                set(env_path_vars),
                             )
                         return
 
@@ -5581,6 +5646,7 @@ class GoPlugin(LanguagePlugin):
                                 recv_struct_fq,
                                 routers,
                                 router_auth,
+                                env_path_vars,
                             )
                         self._detect_http_route(
                             node=node,
@@ -5611,6 +5677,7 @@ class GoPlugin(LanguagePlugin):
                             struct_fields=struct_fields,
                             known_fqnames=known_fqnames,
                             non_router_vars=non_router_vars,
+                            env_path_vars=env_path_vars,
                             resolve_fn_node=resolve_fn_node,
                             ret_types=ret_types,
                             struct_embeds=struct_embeds,
@@ -5645,6 +5712,7 @@ class GoPlugin(LanguagePlugin):
                     fn_cobra = dict(cobra_cmd_runs)
                     fn_non_routers = set(non_router_vars)
                     fn_dispatch = dict(dispatch_tables)
+                    fn_env_vars = set(env_path_vars)
                     seed_param_types(
                         child.child_by_field_name("receiver"),
                         fn_types,
@@ -5677,6 +5745,7 @@ class GoPlugin(LanguagePlugin):
                             fn_cobra,
                             fn_non_routers,
                             fn_dispatch,
+                            fn_env_vars,
                         )
                     fn_locals[0] = frozenset()
                 else:
@@ -5690,6 +5759,7 @@ class GoPlugin(LanguagePlugin):
                         cobra_cmd_runs,
                         non_router_vars,
                         dispatch_tables,
+                        env_path_vars,
                     )
 
         visit_block(root, None, None, {}, {}, {}, {})
@@ -5738,6 +5808,7 @@ class GoPlugin(LanguagePlugin):
         struct_fields: dict[tuple[str, str], str],
         known_fqnames: set[str] | frozenset[str] = frozenset(),
         non_router_vars: AbstractSet[str] = frozenset(),
+        env_path_vars: AbstractSet[str] = frozenset(),
         resolve_fn_node: Any = None,
         ret_types: dict[str, str] | None = None,
         struct_embeds: dict[str, list[str]] | None = None,
@@ -5858,7 +5929,11 @@ class GoPlugin(LanguagePlugin):
         raw_pat = eval_str(rc.path)
         path_unknown = raw_pat is None
         if path_unknown:
-            if not fw and "net/http" not in raw_imports_by_local.get(recv, ""):
+            if (
+                not fw and "net/http" not in raw_imports_by_local.get(recv, "")
+            ) or not _is_explicit_dynamic_path(
+                rc.path, source_bytes, raw_imports_by_local, env_path_vars
+            ):
                 return
             raw_pat = "<unknown>"
         if (
