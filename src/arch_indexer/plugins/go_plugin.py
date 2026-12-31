@@ -5389,9 +5389,7 @@ class GoPlugin(LanguagePlugin):
             elif node.type == "range_clause":
                 r_left = node.child_by_field_name("left")
                 if r_left is not None:
-                    lhs_nodes = (
-                        [r_left] if r_left.type == "identifier" else r_left.named_children
-                    )
+                    lhs_nodes = [r_left] if r_left.type == "identifier" else r_left.named_children
                     for c in lhs_nodes:
                         if c.type == "identifier":
                             lname = _get_node_text(c, source_bytes).strip()
