@@ -5968,9 +5968,9 @@ class _ExpressLayers:
     mounted: set[tuple[str, str]] = field(default_factory=set)
     loose: bool = False
     hono: HonoProject | None = None
-    error_handlers: dict[
-        tuple[str, str], list[tuple[_Spot, dict[str, int], set[str]]]
-    ] = field(default_factory=dict)
+    error_handlers: dict[tuple[str, str], list[tuple[_Spot, dict[str, int], set[str]]]] = field(
+        default_factory=dict
+    )
 
     def add_mount(self, key: tuple[str, str, str, str, str | None], spot: _Spot | str) -> None:
         """Record where a router is mounted; two spots for one key leave the order unknown."""
@@ -6166,11 +6166,7 @@ def _res_status_arg(sub: Node, res_name: str, src: bytes) -> Node | None:
 
 def _res_status_codes(node: Node, res_name: str, src: bytes) -> list[int]:
     """Return literal status codes from unconditional top-level status-sending calls in ``node``."""
-    stmts = (
-        list(node.named_children)
-        if node.type in {"statement_block", "switch_case"}
-        else [node]
-    )
+    stmts = list(node.named_children) if node.type in {"statement_block", "switch_case"} else [node]
     skip = _CONDITIONAL_TYPES | _FN_SCOPE_TYPES
     codes: list[int] = []
     stack = [s for s in reversed(stmts) if s.type not in skip]
