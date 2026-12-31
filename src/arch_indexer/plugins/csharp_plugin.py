@@ -447,6 +447,11 @@ class CSharpPlugin(LanguagePlugin):
                         "IActionFilter",
                         "IAsyncActionFilter",
                         "ActionFilterAttribute",
+                        "SubstituteApiVersionInUrl",
+                        "SubstitutionFormat",
+                        "AddApiVersioning",
+                        "AddApiExplorer",
+                        "ApiExplorerOptions",
                     )
                 )
             ):
@@ -1133,6 +1138,13 @@ class CSharpPlugin(LanguagePlugin):
                     rnode, rsrc, known_fqs, known_type_fqs, type_by_name, ext_methods
                 )
 
+        substitute_api_version = _unit_substitutes_api_version_in_url(
+            [
+                (rel_path, src, root_node)
+                for rel_path, src, root_node, *_ in [*parsed_files, *sibling_parsed]
+                if not is_test_path(rel_path, csharp_test_dirs=csharp_test_dirs)
+            ],
+        )
         for rel_path, src, root_node, imported_ns, aliases in parsed_files:
             cols = LineColumns(src)
             is_test = not include_tests and is_test_path(
@@ -1169,6 +1181,7 @@ class CSharpPlugin(LanguagePlugin):
                         base_map,
                         entrypoints,
                         global_prefixes=global_prefixes,
+                        substitute_api_version=substitute_api_version,
                     )
                     _extract_non_http_class_entrypoints(
                         tnode,
@@ -2295,26 +2308,88 @@ def _attr_arg(attr: dict[str, Any], named_key: str, default: str = "") -> str:
     return attr["named"].get(named_key, "") or default
 
 
-def _api_version_arg(attr: dict[str, Any]) -> str:
-    """Extract an API version string from string or numeric attribute arguments."""
+_API_VERSION_N_ZERO_RE = re.compile(r"^(\d+)\.0(-.+)?$")
+
+
+def _api_version_arg_info(attr: dict[str, Any]) -> tuple[str, bool]:
+    """Return ``(version, is_numeric_literal)`` from string or numeric attribute arguments."""
     pos = attr["pos"]
-    if pos and pos[0]:
-        return pos[0]
     raw_pos = attr.get("raw_pos", ())
+    if pos and pos[0]:
+        is_num = bool(raw_pos and _NUMERIC_VERSION_RE.match(raw_pos[0]))
+        return pos[0], is_num
     if len(raw_pos) >= 2 and raw_pos[0].isdigit() and raw_pos[1].isdigit():
-        return f"{raw_pos[0]}.{raw_pos[1]}"
+        return f"{raw_pos[0]}.{raw_pos[1]}", True
     if raw_pos and _NUMERIC_VERSION_RE.match(raw_pos[0]):
-        return raw_pos[0]
+        return raw_pos[0], True
     if ver := attr["named"].get("version", ""):
-        return ver
+        raw_ver = attr.get("raw_named", {}).get("version", "")
+        return ver, bool(raw_ver and _NUMERIC_VERSION_RE.match(raw_ver))
     raw_named = attr.get("raw_named", {})
     if (ver_raw := raw_named.get("version", "")) and _NUMERIC_VERSION_RE.match(ver_raw):
-        return ver_raw
+        return ver_raw, True
     if (maj := raw_named.get("majorversion", "")) and maj.isdigit():
         if (min_v := raw_named.get("minorversion", "")) and min_v.isdigit():
-            return f"{maj}.{min_v}"
-        return maj
-    return ""
+            return f"{maj}.{min_v}", True
+        return maj, True
+    return "", False
+
+
+def _api_version_arg(attr: dict[str, Any]) -> str:
+    """Extract an API version string from string or numeric attribute arguments."""
+    return _api_version_arg_info(attr)[0]
+
+
+def _format_api_version(ver: str, is_numeric: bool, substitute: bool) -> str:
+    """Format an API version for ``{version:apiVersion}`` when ``VVV`` substitution is active."""
+    if not substitute:
+        return ver
+    if is_numeric and "." in ver:
+        whole, frac = ver.split(".", 1)
+        frac = frac.rstrip("0")
+        return f"{whole}.{frac}" if frac else whole
+    if match := _API_VERSION_N_ZERO_RE.match(ver):
+        return f"{match.group(1)}{match.group(2) or ''}"
+    return ver
+
+
+def _unit_substitutes_api_version_in_url(
+    non_test_files: list[tuple[str, bytes, Node]],
+) -> bool:
+    """Return True when the project sets ``SubstituteApiVersionInUrl = true`` with ``VVV``."""
+    saw_sub_true = False
+    saw_sub_other = False
+    saw_fmt_other = False
+    for _rel, src, root in non_test_files:
+        if b"SubstituteApiVersionInUrl" not in src and b"SubstitutionFormat" not in src:
+            continue
+        for node in _iter_nodes(root):
+            if node.type != "assignment_expression":
+                continue
+            left = node.child_by_field_name("left")
+            right = node.child_by_field_name("right")
+            if left is None or right is None:
+                continue
+            if left.type == "member_access_expression":
+                prop = _text(left.child_by_field_name("name"), src).strip()
+            elif left.type == "identifier":
+                prop = _text(left, src).strip()
+            else:
+                continue
+            if prop == "SubstituteApiVersionInUrl":
+                if right.type == "boolean_literal" and _text(right, src).strip() == "true":
+                    saw_sub_true = True
+                else:
+                    saw_sub_other = True
+            elif prop == "SubstitutionFormat":
+                if (
+                    right.type
+                    in ("string_literal", "verbatim_string_literal", "raw_string_literal")
+                    and _unquote_cs(_text(right, src)) == "VVV"
+                ):
+                    continue
+                saw_fmt_other = True
+    return saw_sub_true and not saw_sub_other and not saw_fmt_other
 
 
 _KNOWN_SAFE_CLASS_ATTRS: frozenset[str] = frozenset(
@@ -3048,9 +3123,14 @@ def _collect_class_meta(tnode: Node, src: bytes) -> dict[str, Any]:
     attrs = _parse_attr_list(tnode, src)
     routes = [_attr_arg(a, "template") for a in attrs if a["name"] == "Route"]
     area = next((_attr_arg(a, "areaname") for a in attrs if a["name"] == "Area"), "")
-    api_versions = list(
-        dict.fromkeys(v for a in attrs if a["name"] == "ApiVersion" and (v := _api_version_arg(a)))
+    api_version_entries = list(
+        dict.fromkeys(
+            entry
+            for a in attrs
+            if a["name"] == "ApiVersion" and (entry := _api_version_arg_info(a))[0]
+        )
     )
+    api_versions = list(dict.fromkeys(v for v, _ in api_version_entries))
     api_version_neutral = any(a["name"] == "ApiVersionNeutral" for a in attrs)
     unknown_attrs = [
         a["name"]
@@ -3063,6 +3143,7 @@ def _collect_class_meta(tnode: Node, src: bytes) -> dict[str, Any]:
         "routes": [r for r in routes if r is not None],
         "area": area,
         "api_versions": api_versions,
+        "api_version_entries": api_version_entries,
         "api_version_neutral": api_version_neutral,
         "auth": [a["raw"] for a in attrs if a["name"] == "Authorize"],
         "allow_anon": any(a["name"] == "AllowAnonymous" for a in attrs),
@@ -3084,6 +3165,9 @@ def _merge_class_meta(
     prev["routes"] = list(dict.fromkeys([*prev["routes"], *meta["routes"]]))
     prev["area"] = prev["area"] or meta["area"]
     prev["api_versions"] = list(dict.fromkeys([*prev["api_versions"], *meta["api_versions"]]))
+    prev["api_version_entries"] = list(
+        dict.fromkeys([*prev.get("api_version_entries", ()), *meta.get("api_version_entries", ())])
+    )
     prev["api_version_neutral"] = prev["api_version_neutral"] or meta["api_version_neutral"]
     prev["auth"] = list(dict.fromkeys([*prev["auth"], *meta["auth"]]))
     prev["allow_anon"] = prev["allow_anon"] or meta["allow_anon"]
@@ -3174,6 +3258,7 @@ def _extract_controller_entrypoints(
     base_map: dict[str, list[str]],
     entrypoints: list[dict[str, Any]],
     global_prefixes: list[str] | tuple[str, ...] = (),
+    substitute_api_version: bool = False,
 ) -> None:
     body = tnode.child_by_field_name("body")
     if body is None:
@@ -3217,7 +3302,7 @@ def _extract_controller_entrypoints(
                     prefixed.append("/".join(parts))
         class_routes = list(dict.fromkeys(prefixed)) or class_routes
 
-    class_versions: list[str] = []
+    class_versions: list[tuple[str, bool]] = []
     class_version_neutral = False
     for anc in ancestors:
         meta = class_meta.get(anc, {})
@@ -3225,8 +3310,11 @@ def _extract_controller_entrypoints(
             class_versions = []
             class_version_neutral = True
             break
+        if meta.get("api_version_entries"):
+            class_versions = list(meta["api_version_entries"])
+            break
         if meta.get("api_versions"):
-            class_versions = list(meta["api_versions"])
+            class_versions = [(v, False) for v in meta["api_versions"]]
             break
 
     class_allow_anon = False
@@ -3315,15 +3403,23 @@ def _extract_controller_entrypoints(
         m_version_neutral = any(a["name"] == "ApiVersionNeutral" for a in m_attrs)
         mapped_versions = list(
             dict.fromkeys(
-                v for a in m_attrs if a["name"] == "MapToApiVersion" and (v := _api_version_arg(a))
+                entry
+                for a in m_attrs
+                if a["name"] == "MapToApiVersion" and (entry := _api_version_arg_info(a))[0]
             )
         )
         if m_version_neutral:
-            method_versions: list[str] = []
+            raw_versions: list[tuple[str, bool]] = []
         elif mapped_versions:
-            method_versions = mapped_versions
+            raw_versions = mapped_versions
         else:
-            method_versions = class_versions
+            raw_versions = class_versions
+        method_versions = list(
+            dict.fromkeys(
+                _format_api_version(ver, is_num, substitute_api_version)
+                for ver, is_num in raw_versions
+            )
+        )
 
         m_line = member.start_point[0] + 1
         m_col = cols.col(member.start_point[0], member.start_point[1])
@@ -3335,10 +3431,12 @@ def _extract_controller_entrypoints(
                 route = _combine_aspnet_route(c_tmpl, m_tmpl, ctrl_token, action_token, area)
                 unresolved_version = False
                 if method_versions and _API_VERSION_TOKEN_RE.search(route):
-                    expanded_routes = [
-                        _API_VERSION_TOKEN_RE.sub(lambda _m, v=ver: v, route)
-                        for ver in method_versions
-                    ]
+                    expanded_routes = list(
+                        dict.fromkeys(
+                            _API_VERSION_TOKEN_RE.sub(lambda _m, v=ver: v, route)
+                            for ver in method_versions
+                        )
+                    )
                 else:
                     expanded_routes = [route]
                     if (
