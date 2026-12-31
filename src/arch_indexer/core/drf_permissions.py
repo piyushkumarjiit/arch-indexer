@@ -144,7 +144,12 @@ class DrfReader(DrfViews):
             return "U"
         hit = self.find(p.data, "has_permission")
         own = [c for c in self.mro(p.data) or [] if c[0]]
-        if hit and hit[2] and all(map(self.sole, own)) and self.refuses(hit[1][0], hit[2]):
+        if (
+            hit
+            and hit[2]
+            and all(map(self.sole, own))
+            and self.refuses(hit[1][0], hit[2], method=method)
+        ):
             self.refusers.append(p.data[1])
             self.refuser_lines.append(f"{hit[1][0]}:{hit[2].start_point[0] + 1}")
             return "R"
@@ -191,7 +196,21 @@ class DrfReader(DrfViews):
         if e.type not in {"assignment", "function_definition"}:
             return e.type == "pass_statement" or _is_text(e)
         runs = head(s, "call", "named_expression") or "assignment" in {c.type for c in _kids(e)}
-        return name.isidentifier() and not (runs or _f(e, "type") or name.startswith("__"))
+        ann = _f(e, "type")
+        if e.type == "assignment" and ann is not None and _f(e, "right") is None:
+            kids = _kids(ann)
+            if len(kids) != 1 or kids[0].type != "identifier" or runs:
+                return False
+            simple = _txt(kids[0])
+            cls = self.cls_named(simple, fp)
+            if cls[0]:
+                node, _ = self.definition(cls)
+                ok = node is not None and node.type == "class_definition"
+                ok = ok and (cls[0] == fp or self.fixed(simple, fp, 1))
+            else:
+                ok = cls[1] != "?" and self.fixed(simple, fp, 1)
+            return ok and name.isidentifier() and not name.startswith("__")
+        return name.isidentifier() and not (runs or ann or name.startswith("__"))
 
     def is_message(self, n: Node | None, fp: str) -> bool:
         """``"text"`` or ``_("text")``."""
@@ -201,44 +220,91 @@ class DrfReader(DrfViews):
         known = _TRANSLATE.match(self.cls_named(name, fp)[1]) and self.fixed(name, fp, 1)
         return bool(known) and len(args) == 1 and _is_text(args[0])
 
-    def stranger(self, n: Node | None, request: str) -> bool | None:
-        """Whether a test of ``request.user`` holds for a stranger; ``None``: not read."""
+    def stranger(self, n: Node | None, request: str, method: str = "ANY") -> bool | None:
+        """Whether a test of ``request.user`` or ``request.method`` holds; ``None``: not read."""
         kids, what = _kids(n), flat(n).removeprefix(f"{request}.")
         if n is None or n.type == "parenthesized_expression":
-            return self.stranger(kids[0], request) if kids else None
+            return self.stranger(kids[0], request, method) if kids else None
         if n.type == "not_operator":
-            got = self.stranger(kids[0], request)
+            got = self.stranger(kids[0], request, method)
             return None if got is None else not got
         if n.type == "boolean_operator":
-            got = self.stranger(_f(n, "left"), request)
+            got = self.stranger(_f(n, "left"), request, method)
             goes_on = got is (_txt(_f(n, "operator")) == "and")
-            return self.stranger(_f(n, "right"), request) if goes_on else got
+            return self.stranger(_f(n, "right"), request, method) if goes_on else got
+        if n.type == "call":
+            if flat(_f(n, "function")) == "isinstance" and self.fixed("isinstance", self.fp, 0):
+                args = _kids(_f(n, "arguments"))
+                if len(args) == 2 and flat(args[0]) == f"{request}.user":
+                    cls_txt = flat(args[1])
+                    if self.cls_named(cls_txt, self.fp) == (
+                        "",
+                        "django.contrib.auth.models.AnonymousUser",
+                    ) and self.fixed(cls_txt, self.fp, 1):
+                        return True
+            return None
+        if n.type == "comparison_operator":
+            ops = [c.type for c in n.children if not c.is_named]
+            if (
+                len(kids) == 2
+                and flat(kids[0]) == f"{request}.method"
+                and ops in (["in"], ["not in"])
+            ):
+                right = kids[1]
+                rtxt = flat(right)
+                is_drf_safe = self.cls_named(rtxt, self.fp) == (
+                    "",
+                    "rest_framework.permissions.SAFE_METHODS",
+                ) and self.fixed(rtxt, self.fp, 1)
+                is_lit_safe = (
+                    right.type in {"list", "tuple"}
+                    and all(_is_text(c) for c in _kids(right))
+                    and {_txt(c).strip("\"'") for c in _kids(right)} == {"GET", "HEAD", "OPTIONS"}
+                )
+                if is_drf_safe or is_lit_safe:
+                    if method == "ANY":
+                        return None
+                    safe = method in {"GET", "HEAD", "OPTIONS"}
+                    return safe if ops == ["in"] else not safe
+            return None
         if what == flat(n):
             return None
         known = {"user": True, "user.is_anonymous": True, "user.is_authenticated": False}
         return known.get(what)
 
-    def refuses(self, fp: str, fn: Node, helper: bool = False) -> bool:
+    def refuses(self, fp: str, fn: Node, helper: bool = False, method: str = "ANY") -> bool:
         """Whether ``fn`` begins with ``if <stranger>: return False``, or returns such a test."""
-        names = [_txt(_f(p, "name") or p) for p in _kids(_f(fn, "parameters"))][not helper :]
-        body = [s for s in _kids(_f(fn, "body")) if not only_text(s)]
+        names = [_param_name(p) for p in _kids(_f(fn, "parameters"))][not helper :]
+        body = [s for s in _kids(_f(fn, "body")) if not only_text(s) and s.type != "comment"]
         if not plain(fn) or not names or not names[0].isidentifier() or not body:
             return False
         first, kids = body[0], _kids(body[0])
-        if first.type == "if_statement":
-            then = _kids(_f(first, "consequence"))
-            no = [c.type for s in then for c in (s, *_kids(s))] == ["return_statement", "false"]
-            return no and bool(self.stranger(_f(first, "condition"), names[0]))
-        if first.type != "return_statement" or not kids:
-            return False
-        args = _kids(_f(kids[0], "arguments"))
-        if kids[0].type != "call" or helper or [flat(a) for a in args[:1]] != names[:1]:
-            return self.stranger(kids[0], names[0]) is False
-        cls = self.cls_named(callee := flat(_f(kids[0], "function")), fp)
-        node, decs = self.definition(cls)
-        fine = bool(cls[0]) and not decs and self.fixed(callee, fp, 1)
-        fine = fine and all(_is_words(a) for a in args[1:])
-        return fine and node is not None and self.sole(cls) and self.refuses(cls[0], node, True)
+        saved, self.fp = self.fp, fp
+        try:
+            if first.type == "if_statement":
+                then = _kids(_f(first, "consequence"))
+                no = [c.type for s in then for c in (s, *_kids(s))] == [
+                    "return_statement",
+                    "false",
+                ]
+                return no and bool(self.stranger(_f(first, "condition"), names[0], method))
+            if first.type != "return_statement" or not kids:
+                return False
+            args = _kids(_f(kids[0], "arguments"))
+            if kids[0].type != "call" or helper or [flat(a) for a in args[:1]] != names[:1]:
+                return self.stranger(kids[0], names[0], method) is False
+            cls = self.cls_named(callee := flat(_f(kids[0], "function")), fp)
+            node, decs = self.definition(cls)
+            fine = bool(cls[0]) and not decs and self.fixed(callee, fp, 1)
+            fine = fine and all(_is_words(a) for a in args[1:])
+            return (
+                fine
+                and node is not None
+                and self.sole(cls)
+                and self.refuses(cls[0], node, True, method)
+            )
+        finally:
+            self.fp = saved
 
     def stays_anonymous(self, a: Val) -> bool:
         """Whether an authenticator gives no user to a caller without credentials."""
@@ -253,29 +319,70 @@ class DrfReader(DrfViews):
             return False
         if not all(map(self.sole, own)):
             return False
+        direct_base = library == ["rest_framework.authentication.BaseAuthentication"]
         for c in own:
             node, decs = self.definition(c)
-            for s in _kids(_f(node, "body")):
-                name = _txt(_f(s, "name")) if s.type == "function_definition" else ""
-                if name == "authenticate" and not self.gives_none(c[0], s):
-                    return False
-                known = name in _KEPT and not head(s, "call", "named_expression")
-                if not known and s.type != "pass_statement" and not only_text(s):
-                    return False
             if decs:
                 return False
+            helpers: set[str] = set()
+            stmts = _kids(_f(node, "body"))
+            for s in stmts:
+                if (
+                    s.type == "function_definition"
+                    and _txt(_f(s, "name")) == "authenticate"
+                    and not self.gives_none(c[0], s, a.data if direct_base else None, helpers)
+                ):
+                    return False
+            for s in stmts:
+                fn = _f(s, "definition") if s.type == "decorated_definition" else s
+                hname = (
+                    _txt(_f(fn, "name"))
+                    if fn is not None and fn.type == "function_definition"
+                    else ""
+                )
+                if s.type == "function_definition" and hname == "authenticate":
+                    continue
+                if direct_base and hname in helpers:
+                    continue
+                name = _txt(_f(s, "name")) if s.type == "function_definition" else ""
+                allowed_fns = _KEPT | ({"authenticate_header"} if direct_base else set())
+                known = name in allowed_fns and not head(s, "call", "named_expression")
+                if not known and direct_base:
+                    e = (
+                        _kids(s)[0]
+                        if s.type == "expression_statement" and len(_kids(s)) == 1
+                        else s
+                    )
+                    known = (
+                        e.type == "assignment"
+                        and not _f(e, "type")
+                        and _txt(_f(e, "left")).isidentifier()
+                        and not _txt(_f(e, "left")).startswith("__")
+                        and _is_literal(_f(e, "right"))
+                    )
+                if (
+                    not known
+                    and s.type != "pass_statement"
+                    and not only_text(s)
+                    and s.type != "comment"
+                ):
+                    return False
         return True
 
-    def gives_none(self, fp: str, fn: Node) -> bool:
-        """Whether ``authenticate()`` gives ``None`` when ``super().authenticate(request)`` does.
-
-        ``x = super().authenticate(request)``, also in a ``try``, then
-        ``if x is None: return None``, or ``if x is not None: ...`` and ``return x``.
-        """
-        body = [s for s in _kids(_f(fn, "body")) if not only_text(s)]
-        names = [_txt(p) for p in _kids(_f(fn, "parameters"))]
+    def gives_none(
+        self,
+        fp: str,
+        fn: Node,
+        cls: Cls | None = None,
+        helpers: set[str] | None = None,
+    ) -> bool:
+        """Whether ``authenticate()`` gives ``None`` when credentials are absent."""
+        body = [s for s in _kids(_f(fn, "body")) if not only_text(s) and s.type != "comment"]
+        names = [_param_name(p) for p in _kids(_f(fn, "parameters"))]
         if not plain(fn) or len(names) != 2 or not all(map(str.isidentifier, names)):
             return False
+        if cls is not None and self._gives_none_direct(fp, body, names, cls, helpers):
+            return True
         while body and body[0].type == "if_statement" and _quits(body[0]):
             ask = re.fullmatch(r"not (\w+)\(\)", flat(_f(body[0], "condition")))
             if (
@@ -313,6 +420,159 @@ class DrfReader(DrfViews):
                 asks == f"{x} is None" and _quits(s)
             )
         return False
+
+    def _is_auth_read(self, n: Node | None, fp: str, req: str) -> bool:
+        """Whether ``n`` reads an auth header or HTTP_ META key without a non-empty default."""
+        if n is None:
+            return False
+        if n.type == "parenthesized_expression" and _kids(n):
+            return self._is_auth_read(_kids(n)[0], fp, req)
+        if n.type != "call":
+            return False
+        fn_node = _f(n, "function")
+        fn_txt = flat(fn_node)
+        args = _kids(_f(n, "arguments"))
+        if fn_txt.endswith(".split") and not args and fn_node is not None:
+            return self._is_auth_read(_f(fn_node, "object"), fp, req)
+        if (
+            self.cls_named(fn_txt, fp)
+            == ("", "rest_framework.authentication.get_authorization_header")
+            and self.fixed(fn_txt, fp, 1)
+            and [flat(a) for a in args] == [req]
+        ):
+            return True
+        if fn_txt in {f"{req}.headers.get", f"{req}.META.get"} and 1 <= len(args) <= 2:
+            if not _is_text(args[0]):
+                return False
+            key = _txt(args[0]).strip("\"'")
+            if fn_txt.endswith(".META.get") and not key.startswith("HTTP_"):
+                return False
+            if len(args) == 2:
+                d = args[1]
+                return d.type == "none" or (_is_text(d) and _txt(d).strip("\"'") == "")
+            return True
+        return False
+
+    def _helper_reads_auth(self, cls: Cls, name: str) -> bool:
+        """Whether ``cls.name(self, request)`` returns only auth header reads or ``None``."""
+        hit = self.find(cls, name)
+        if hit is None or hit[2] is None:
+            return False
+        fp, raw_fn = hit[1][0], hit[2]
+        is_static = False
+        if raw_fn.type == "decorated_definition":
+            decs = {flat(d) for d in _kids(raw_fn)[:-1]}
+            if decs != {"@staticmethod"} or not self.fixed("staticmethod", fp, 0):
+                return False
+            fn = _f(raw_fn, "definition")
+            is_static = True
+        else:
+            fn = raw_fn
+        if fn is None or fn.type != "function_definition":
+            return False
+        names = [_param_name(p) for p in _kids(_f(fn, "parameters"))]
+        if (
+            not plain(fn)
+            or len(names) != (1 if is_static else 2)
+            or not all(map(str.isidentifier, names))
+        ):
+            return False
+        req = names[0] if is_static else names[1]
+        body = [s for s in _kids(_f(fn, "body")) if not only_text(s) and s.type != "comment"]
+        if not body:
+            return False
+        read_vars: set[str] = set()
+        for n in body:
+            if n.type == "expression_statement" and len(_kids(n)) == 1:
+                assign = _kids(n)[0]
+                if assign.type == "assignment" and not _f(assign, "type"):
+                    var = _txt(_f(assign, "left"))
+                    if (
+                        var.isidentifier()
+                        and var not in names
+                        and self._is_auth_read(_f(assign, "right"), fp, req)
+                    ):
+                        read_vars.add(var)
+                        continue
+            if not any(c.type == "return_statement" for c in _walk(n)):
+                continue
+            if n.type == "if_statement" and not _f(n, "alternative"):
+                then = _kids(_f(n, "consequence"))
+                if len(then) == 1 and then[0].type == "return_statement":
+                    continue
+            if n.type != "return_statement":
+                return False
+        rets = [n for n in _walk(fn) if n.type == "return_statement"]
+        if not rets:
+            return False
+        for r in rets:
+            rkids = _kids(r)
+            if not rkids or rkids[0].type == "none":
+                continue
+            if self._is_read_var_expr(rkids[0], read_vars):
+                continue
+            if not self._is_auth_read(rkids[0], fp, req):
+                return False
+        return True
+
+    def _is_read_var_expr(self, n: Node, read_vars: set[str]) -> bool:
+        """Whether ``n`` is ``var``, ``var.strip()``, or ``var[...].strip()``."""
+        if (
+            n.type == "call"
+            and flat(_f(n, "function")).endswith(".strip")
+            and not _kids(_f(n, "arguments"))
+        ):
+            obj = _f(_f(n, "function"), "object")
+            return obj is not None and self._is_read_var_expr(obj, read_vars)
+        if n.type == "subscript":
+            val = _f(n, "value")
+            return val is not None and self._is_read_var_expr(val, read_vars)
+        return n.type == "identifier" and _txt(n) in read_vars
+
+    def _gives_none_direct(
+        self,
+        fp: str,
+        body: list[Node],
+        names: list[str],
+        cls: Cls,
+        helpers: set[str] | None,
+    ) -> bool:
+        """Direct ``BaseAuthentication`` check: read auth header, then return ``None`` if absent."""
+        if len(body) < 2:
+            return False
+        first, second = body[0], body[1]
+        if first.type != "expression_statement" or len(_kids(first)) != 1:
+            return False
+        assign = _kids(first)[0]
+        if assign.type != "assignment" or _f(assign, "type"):
+            return False
+        x, rhs = _txt(_f(assign, "left")), _f(assign, "right")
+        if not x.isidentifier() or x in names or rhs is None:
+            return False
+        ok = self._is_auth_read(rhs, fp, names[1])
+        if not ok and rhs.type == "call":
+            fn_txt = flat(_f(rhs, "function"))
+            args = _kids(_f(rhs, "arguments"))
+            if fn_txt.startswith(f"{names[0]}.") and [flat(a) for a in args] == [names[1]]:
+                hname = fn_txt.removeprefix(f"{names[0]}.")
+                if hname.isidentifier() and self._helper_reads_auth(cls, hname):
+                    ok = True
+                    if helpers is not None:
+                        helpers.add(hname)
+        if not ok or second.type != "if_statement" or not _quits(second):
+            return False
+        cond = _f(second, "condition")
+        while cond is not None and cond.type == "parenthesized_expression" and _kids(cond):
+            cond = _kids(cond)[0]
+        if (
+            cond is not None
+            and cond.type == "boolean_operator"
+            and _txt(_f(cond, "operator")) == "or"
+        ):
+            cond = _f(cond, "left")
+            while cond is not None and cond.type == "parenthesized_expression" and _kids(cond):
+                cond = _kids(cond)[0]
+        return flat(cond) in {f"not {x}", f"{x} is None"}
 
     def asks_settings(self, cls: Cls) -> bool:
         """Whether a function only tells whether a setting is on."""
@@ -464,6 +724,26 @@ class DrfReader(DrfViews):
         if answer == "R":
             return self.refusers, self.refuser_lines, None
         return [], [], None
+
+
+def _param_name(p: Node) -> str:
+    """Extract parameter identifier from plain, default, or typed parameter nodes."""
+    if p.type == "typed_parameter" and _kids(p):
+        p = _kids(p)[0]
+    return _txt(_f(p, "name") or p)
+
+
+def _is_literal(n: Node | None) -> bool:
+    """Whether ``n`` is a plain literal (string, number, bool, None, or list/tuple of them)."""
+    if n is None:
+        return False
+    if n.type in {"integer", "float", "true", "false", "none"}:
+        return True
+    if n.type == "string":
+        return _is_text(n)
+    if n.type in {"list", "tuple"}:
+        return all(_is_literal(c) for c in _kids(n))
+    return False
 
 
 def plain(fn: Node) -> bool:
