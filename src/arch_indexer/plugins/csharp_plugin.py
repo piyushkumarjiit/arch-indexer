@@ -96,7 +96,8 @@ _HTTP_ATTR_MAP = {
 }
 _ROUTE_TOKEN_RE = re.compile(r"\[(controller|action|area)\]", re.IGNORECASE)
 _API_VERSION_TOKEN_RE = re.compile(
-    r"\{(?:[A-Za-z_]\w*:apiVersion|version)(?:[=?][^}]*)?\}", re.IGNORECASE
+    r"\{[A-Za-z_]\w*:apiVersion(?:[=?][^}]*)?\}|(?<=\bv)\{version(?:[=?][^}]*)?\}",
+    re.IGNORECASE,
 )
 _UNRESOLVED_API_VERSION_RE = re.compile(
     r"\{[A-Za-z_]\w*:apiVersion(?:[=?][^}]*)?\}|\bv\{version(?:[=?][^}]*)?\}",

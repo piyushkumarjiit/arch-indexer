@@ -164,3 +164,45 @@ def test_csharp_api_version_no_version_attribute_honest_unknown_and_diagnostic(
         d.get("framework") == "aspnet-core" and d.get("reason") == "low_route_coverage"
         for d in diags
     ), f"Expected aspnet-core low_route_coverage diagnostic, got {json.dumps(diags)}"
+
+
+def test_csharp_api_version_preserves_bare_version_route_param(tmp_path: Path) -> None:
+    _write_web_csproj(tmp_path)
+    (tmp_path / "PackagesController.cs").write_text(
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "using Asp.Versioning;\n\n"
+        "namespace App.Controllers;\n\n"
+        "[ApiController]\n"
+        '[ApiVersion("1.0")]\n'
+        '[Route("api/[controller]")]\n'
+        "public class PackagesController : ControllerBase\n"
+        "{\n"
+        '    [HttpGet("{name}/{version}")]\n'
+        "    public IActionResult GetPackage(string name, string version) => Ok();\n"
+        "}\n\n"
+        "[ApiController]\n"
+        '[ApiVersion("1.0")]\n'
+        '[Route("api/v{version:apiVersion}/[controller]")]\n'
+        "public class DocumentsController : ControllerBase\n"
+        "{\n"
+        '    [HttpGet("{id}/revisions/{version}")]\n'
+        "    public IActionResult GetRevision(int id, string version) => Ok();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    plugin = CSharpPlugin()
+    units = plugin.detect(tmp_path)
+    assert len(units) == 1
+    result = plugin.index_unit_tier2(units[0])
+    by_route = {
+        (ep["method"], ep["route_or_trigger"]): ep
+        for ep in result.entrypoints
+        if ep["kind"] == "http"
+    }
+    assert ("GET", "/api/Packages/{name}/{version}") in by_route
+    assert by_route[("GET", "/api/Packages/{name}/{version}")].get("confidence") == "exact"
+    assert ("GET", "/api/Packages/{name}/1.0") not in by_route
+
+    assert ("GET", "/api/v1.0/Documents/{id}/revisions/{version}") in by_route
+    assert ("GET", "/api/v1.0/Documents/{id}/revisions/1.0") not in by_route
