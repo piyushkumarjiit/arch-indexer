@@ -711,6 +711,27 @@ def test_std_err_unsafe_subclass_and_and_rhs_rejected(tmp_path: Path) -> None:
             "            pass\n"
             "        return super().convert_known_exceptions(exc)\n"
         ),
+        "call_in_args": (
+            "from drf_standardized_errors.handler import ExceptionHandler\n"
+            "from rest_framework.exceptions import NotAuthenticated, ValidationError\n"
+            "def downgrade(e): e.status_code = 200; return 'ok'\n"
+            "class CustomHandler(ExceptionHandler):\n"
+            "    def convert_known_exceptions(self, exc):\n"
+            "        if isinstance(exc, NotAuthenticated):\n"
+            "            e = ValidationError(downgrade(exc))\n"
+            "        return super().convert_known_exceptions(exc)\n"
+        ),
+        "third_party_mixin": (
+            "from drf_standardized_errors.handler import ExceptionHandler\n"
+            "from rest_framework.exceptions import APIException, NotAuthenticated\n"
+            "from third_party import OkMixin\n"
+            "class MixinExc(OkMixin, APIException): pass\n"
+            "class CustomHandler(ExceptionHandler):\n"
+            "    def convert_known_exceptions(self, exc):\n"
+            "        if isinstance(exc, NotAuthenticated):\n"
+            "            return MixinExc()\n"
+            "        return super().convert_known_exceptions(exc)\n"
+        ),
     }
     for name, exc_py in bad_exc.items():
         assert _statuses(

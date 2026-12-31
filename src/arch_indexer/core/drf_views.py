@@ -1336,14 +1336,6 @@ class DrfViews(PythonReader):
             resolved = self.cls_named(orig_sym, orig_mod)
             if resolved[0] and self.definition(resolved)[0] is not None:
                 cls = resolved
-            else:
-                for mod in list(self.texts):
-                    if (
-                        mod.startswith(f"{orig_mod}.")
-                        and self.definition((mod, orig_sym))[0] is not None
-                    ):
-                        cls = (mod, orig_sym)
-                        break
         if not cls[0] or not self.sole(cls):
             return False
         order = self.mro(cls)
@@ -1426,7 +1418,7 @@ class DrfViews(PythonReader):
                 continue
             if s.type == "return_statement" and len(_kids(s)) == 1:
                 rk = _kids(s)[0]
-                if rk.type == "call" and self._is_drf_exc_call(_f(rk, "function"), fp):
+                if self._is_drf_exc_call(rk, fp):
                     continue
                 return False
             e = _kids(s)[0] if s.type == "expression_statement" and len(_kids(s)) == 1 else s
@@ -1441,7 +1433,7 @@ class DrfViews(PythonReader):
                     return False
                 continue
             if lhs.type == "identifier" and _txt(lhs).isidentifier():
-                if rhs.type == "call" and self._is_drf_exc_call(_f(rhs, "function"), fp):
+                if self._is_drf_exc_call(rhs, fp):
                     vars_.add(_txt(lhs))
                     continue
                 if _txt(lhs) == exc and rhs.type == "identifier" and _txt(rhs) in vars_:
@@ -1465,15 +1457,43 @@ class DrfViews(PythonReader):
             )
         return False
 
-    def _is_drf_exc_call(self, fn: Node | None, fp: str) -> bool:
-        fn_txt = flat(fn)
+    def _is_drf_exc_call(self, call: Node | None, fp: str) -> bool:
+        if call is None or call.type != "call":
+            return False
+        args = _f(call, "arguments")
+        if args is not None:
+            for n in _walk(args):
+                if n.type in {"lambda", "yield", "await", "named_expression"}:
+                    return False
+                if n.type == "call" and not (
+                    flat(_f(n, "function")) == "str" and self.fixed("str", fp, 0)
+                ):
+                    return False
+        fn_txt = flat(_f(call, "function"))
         cls = self.cls_named(fn_txt, fp)
         if not cls[0] and cls[1].startswith(DRF + "exceptions.") and self.fixed(fn_txt, fp, 1):
             return True
         if not cls[0] or not (self.sole(cls) if cls[0] == fp else self.fixed(fn_txt, fp, 1)):
             return False
         order = self.mro(cls)
-        if order is None or not any(not c[0] and c[1].startswith(DRF + "exceptions.") for c in order):
+        if order is None:
+            return False
+        lib_bases = [c[1] for c in order if not c[0]]
+        if not any(b.startswith(DRF + "exceptions.") for b in lib_bases):
+            return False
+        if not all(
+            b.startswith(DRF + "exceptions.")
+            or b
+            in {
+                "object",
+                "builtins.object",
+                "Exception",
+                "BaseException",
+                "builtins.Exception",
+                "builtins.BaseException",
+            }
+            for b in lib_bases
+        ):
             return False
         for c in [c for c in order if c[0]]:
             if not self.sole(c):
