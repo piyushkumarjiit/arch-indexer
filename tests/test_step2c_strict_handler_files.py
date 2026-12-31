@@ -351,6 +351,8 @@ def test_nextjs_wrapped_handlers_preserve_auth_and_skip_non_callable_args(
         "import { withAuth, withValidation } from '../../../lib/auth';\n"
         "\n"
         "const opts = { strict: true };\n"
+        "const cfg = opts;\n"
+        "const schema = makeSchema({ name: 'item' });\n"
         "\n"
         "async function getHandler(_req: Request) {\n"
         "  return new Response('ok');\n"
@@ -360,8 +362,13 @@ def test_nextjs_wrapped_handlers_preserve_auth_and_skip_non_callable_args(
         "  return new Response('created');\n"
         "}\n"
         "\n"
+        "async function putHandler(_req: Request) {\n"
+        "  return new Response('updated');\n"
+        "}\n"
+        "\n"
         "export const GET = withAuth(getHandler);\n"
-        "export const POST = withValidation(opts, postHandler);\n"
+        "export const POST = withValidation(schema, postHandler);\n"
+        "export const PUT = withValidation(cfg, putHandler);\n"
     )
     pages_dir = tmp_path / "pages" / "api"
     pages_dir.mkdir(parents=True)
@@ -389,6 +396,7 @@ def test_nextjs_wrapped_handlers_preserve_auth_and_skip_non_callable_args(
     assert by_key[("/api/items", "GET")]["symbol_fqname"] == "app.api.items.route.getHandler"
     assert by_key[("/api/items", "GET")]["auth_status"] == "protected"
     assert by_key[("/api/items", "POST")]["symbol_fqname"] == "app.api.items.route.postHandler"
+    assert by_key[("/api/items", "PUT")]["symbol_fqname"] == "app.api.items.route.putHandler"
     assert by_key[("/api/users", "ANY")]["symbol_fqname"] == "pages.api.users.usersHandler"
     assert by_key[("/api/users", "ANY")]["auth_status"] == "protected"
     assert by_key[("/api/anon", "ANY")]["auth_status"] == "protected"
@@ -456,3 +464,32 @@ def test_under_5_routes_ignores_non_route_get_calls(tmp_path: Path) -> None:
         store.close()
 
     assert graph["coverage_diagnostics"] == []
+
+
+def test_drf_package_prefix_explicit_reexport_attributes_view_file(tmp_path: Path) -> None:
+    views_dir = tmp_path / "shop" / "views"
+    views_dir.mkdir(parents=True)
+    (tmp_path / "shop" / "__init__.py").write_text("")
+    (views_dir / "__init__.py").write_text("from .items import ItemViewSet\n")
+    (views_dir / "items.py").write_text(
+        "from rest_framework import viewsets\n"
+        "\n"
+        "class ItemViewSet(viewsets.ModelViewSet):\n"
+        "    pass\n"
+    )
+    (tmp_path / "shop" / "urls.py").write_text(
+        "from django.urls import include, path\n"
+        "from rest_framework.routers import DefaultRouter\n"
+        "from backend.shop.views import ItemViewSet\n"
+        "\n"
+        "router = DefaultRouter()\n"
+        "router.register(r'items', ItemViewSet, basename='items')\n"
+        "urlpatterns = [path('api/', include(router.urls))]\n"
+    )
+
+    routes = _index_py(tmp_path)
+    item_routes = [r for r in routes if r["route_or_trigger"] == "/api/items/"]
+
+    assert item_routes
+    assert all(r["file_path"] == "shop/views/items.py" for r in item_routes)
+    assert all(r["symbol_fqname"] == "shop.views.items.ItemViewSet" for r in item_routes)

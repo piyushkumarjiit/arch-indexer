@@ -165,8 +165,6 @@ _CALLABLE_VALUE_TYPES = frozenset(
         "function",
         "function_expression",
         "generator_function",
-        "call_expression",
-        "identifier",
     }
 )
 
