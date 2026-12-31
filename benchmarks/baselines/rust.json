@@ -1,10 +1,10 @@
 {
   "schema_version": "2.1",
   "tier": "2-only",
-  "timestamp_utc": "2026-12-24T18:03:55.129600+00:00",
+  "timestamp_utc": "2026-12-31T09:53:21.896090+00:00",
   "host": {
     "nproc": 16,
-    "platform": "Linux-6.8.0-151-generic-x86_64-with-glibc2.39",
+    "platform": "Linux-6.8.0-155-generic-x86_64-with-glibc2.39",
     "runner_label": "agentic-dev"
   },
   "key_changelog_total": 4,
@@ -16,8 +16,8 @@
       "failure_reason": "",
       "cold_index": {
         "exit_code": 2,
-        "wall_time_sec": 1.404,
-        "peak_rss_mb": 51.64,
+        "wall_time_sec": 3.946,
+        "peak_rss_mb": 60.71,
         "files": 18,
         "nodes": 40,
         "edges": 81
@@ -45,12 +45,18 @@
         "ai_audit_keys": [
           "coverage_diagnostics",
           "dead_fe_routes",
+          "files_not_checked",
+          "files_skipped_no_login",
           "include_infra",
           "index_db_used",
           "limitations",
+          "not_run",
           "potential_secrets",
+          "public_mutating_routes_in_files_without_login",
+          "routes_not_determined",
           "summary",
           "unprotected_mutating_routes",
+          "unread_files",
           "unresolved_fe_routes",
           "unwired_handlers"
         ]
@@ -147,8 +153,18 @@
           "conditional": 0
         },
         "missed_shown_public": 12,
+        "missed_not_determined": 0,
         "missed_route_not_found": 0,
         "public_shown_protected": 0
+      },
+      "dual_property_scores": {
+        "external_sinks": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": null
+        }
       },
       "handler_accuracy": 1.0,
       "handler_accuracy_counts": {
@@ -193,47 +209,47 @@
         "passed": true,
         "queries_total": 5,
         "queries_passed": 5,
-        "max_median_ms": 9.926,
+        "max_median_ms": 12.224,
         "results": [
           {
             "id": "RC-01",
             "target_symbol": "realworld_axum_sqlx::http::articles::article_by_id",
             "passed": true,
-            "median_ms": 9.67,
+            "median_ms": 5.526,
             "chains_found": 3,
-            "cli_wall_ms": 1064.0
+            "cli_wall_ms": 735.0
           },
           {
             "id": "RC-02",
             "target_symbol": "realworld_axum_sqlx::http::users::hash_password",
             "passed": true,
-            "median_ms": 5.692,
+            "median_ms": 4.957,
             "chains_found": 3,
-            "cli_wall_ms": 674.0
+            "cli_wall_ms": 1238.0
           },
           {
             "id": "RC-03",
             "target_symbol": "realworld_axum_sqlx::http::users::verify_password",
             "passed": true,
-            "median_ms": 9.926,
+            "median_ms": 9.795,
             "chains_found": 2,
-            "cli_wall_ms": 1090.0
+            "cli_wall_ms": 744.0
           },
           {
             "id": "RC-04",
             "target_symbol": "realworld_axum_sqlx::http::extractor::AuthUser::to_jwt",
             "passed": true,
-            "median_ms": 8.922,
+            "median_ms": 11.342,
             "chains_found": 5,
-            "cli_wall_ms": 1104.0
+            "cli_wall_ms": 671.0
           },
           {
             "id": "RC-05",
             "target_symbol": "realworld_axum_sqlx::http::serve",
             "passed": true,
-            "median_ms": 5.504,
+            "median_ms": 12.224,
             "chains_found": 1,
-            "cli_wall_ms": 633.0
+            "cli_wall_ms": 716.0
           }
         ]
       }
@@ -245,8 +261,8 @@
       "failure_reason": "",
       "cold_index": {
         "exit_code": 2,
-        "wall_time_sec": 10.482,
-        "peak_rss_mb": 130.67,
+        "wall_time_sec": 13.149,
+        "peak_rss_mb": 131.24,
         "files": 93,
         "nodes": 2075,
         "edges": 7228
@@ -274,12 +290,18 @@
         "ai_audit_keys": [
           "coverage_diagnostics",
           "dead_fe_routes",
+          "files_not_checked",
+          "files_skipped_no_login",
           "include_infra",
           "index_db_used",
           "limitations",
+          "not_run",
           "potential_secrets",
+          "public_mutating_routes_in_files_without_login",
+          "routes_not_determined",
           "summary",
           "unprotected_mutating_routes",
+          "unread_files",
           "unresolved_fe_routes",
           "unwired_handlers"
         ]
@@ -376,8 +398,18 @@
           "conditional": 0
         },
         "missed_shown_public": 0,
+        "missed_not_determined": 0,
         "missed_route_not_found": 0,
         "public_shown_protected": 0
+      },
+      "dual_property_scores": {
+        "external_sinks": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "recall": 1.0,
+          "precision": null
+        }
       },
       "handler_accuracy": null,
       "handler_accuracy_counts": {
@@ -407,47 +439,47 @@
         "passed": false,
         "queries_total": 5,
         "queries_passed": 4,
-        "max_median_ms": 10.379,
+        "max_median_ms": 10.108,
         "results": [
           {
             "id": "RC-01",
             "target_symbol": "rg::flags::config::args",
             "passed": true,
-            "median_ms": 7.609,
+            "median_ms": 5.49,
             "chains_found": 1,
-            "cli_wall_ms": 1029.0
+            "cli_wall_ms": 991.0
           },
           {
             "id": "RC-02",
             "target_symbol": "rg::search::SearchWorker::search_preprocessor",
             "passed": true,
-            "median_ms": 5.532,
+            "median_ms": 5.585,
             "chains_found": 1,
-            "cli_wall_ms": 618.0
+            "cli_wall_ms": 1300.0
           },
           {
             "id": "RC-03",
             "target_symbol": "grep_cli::DecompressionReaderBuilder::build",
             "passed": false,
-            "median_ms": 4.953,
+            "median_ms": 5.061,
             "chains_found": 0,
-            "cli_wall_ms": 594.0
+            "cli_wall_ms": 1198.0
           },
           {
             "id": "RC-04",
             "target_symbol": "grep_searcher::Searcher::search_path",
             "passed": true,
-            "median_ms": 10.379,
+            "median_ms": 5.945,
             "chains_found": 1,
-            "cli_wall_ms": 1396.0
+            "cli_wall_ms": 697.0
           },
           {
             "id": "RC-05",
             "target_symbol": "grep_cli::hostname",
             "passed": true,
-            "median_ms": 7.003,
+            "median_ms": 10.108,
             "chains_found": 1,
-            "cli_wall_ms": 646.0
+            "cli_wall_ms": 1325.0
           }
         ]
       }
@@ -465,6 +497,11 @@
         "macro_recall": 1.0,
         "macro_precision": 1.0,
         "macro_f1": 1.0,
+        "median_recall": 1.0,
+        "projects_at_90": 1,
+        "worst_recall": 1.0,
+        "worst_project": "axum-realworld",
+        "fp_rate": 0.0,
         "repos_scored_recall": 1,
         "repos_scored_precision": 1
       },
@@ -478,6 +515,11 @@
         "macro_recall": 1.0,
         "macro_precision": 1.0,
         "macro_f1": 1.0,
+        "median_recall": 1.0,
+        "projects_at_90": 1,
+        "worst_recall": 1.0,
+        "worst_project": "axum-realworld",
+        "fp_rate": 0.0,
         "repos_scored_recall": 1,
         "repos_scored_precision": 1
       },
@@ -491,6 +533,11 @@
         "macro_recall": 0.0,
         "macro_precision": 0.0,
         "macro_f1": 0.0,
+        "median_recall": 0.0,
+        "projects_at_90": 0,
+        "worst_recall": 0.0,
+        "worst_project": "axum-realworld",
+        "fp_rate": 0.0,
         "repos_scored_recall": 1,
         "repos_scored_precision": 1
       },
@@ -504,6 +551,11 @@
         "macro_recall": 1.0,
         "macro_precision": 0.75,
         "macro_f1": 0.8571,
+        "median_recall": 1.0,
+        "projects_at_90": 2,
+        "worst_recall": 1.0,
+        "worst_project": "axum-realworld",
+        "fp_rate": 0.3333,
         "repos_scored_recall": 2,
         "repos_scored_precision": 2
       },
@@ -517,6 +569,11 @@
         "macro_recall": 1.0,
         "macro_precision": null,
         "macro_f1": null,
+        "median_recall": 1.0,
+        "projects_at_90": 1,
+        "worst_recall": 1.0,
+        "worst_project": "axum-realworld",
+        "fp_rate": null,
         "repos_scored_recall": 1,
         "repos_scored_precision": 0
       },
@@ -530,6 +587,11 @@
         "macro_recall": null,
         "macro_precision": null,
         "macro_f1": null,
+        "median_recall": null,
+        "projects_at_90": 0,
+        "worst_recall": null,
+        "worst_project": null,
+        "fp_rate": null,
         "repos_scored_recall": 0,
         "repos_scored_precision": 0
       },
@@ -543,6 +605,11 @@
         "macro_recall": 0.0,
         "macro_precision": null,
         "macro_f1": null,
+        "median_recall": 0.0,
+        "projects_at_90": 0,
+        "worst_recall": 0.0,
+        "worst_project": "ripgrep",
+        "fp_rate": null,
         "repos_scored_recall": 1,
         "repos_scored_precision": 0
       },
@@ -556,6 +623,11 @@
         "macro_recall": null,
         "macro_precision": null,
         "macro_f1": null,
+        "median_recall": null,
+        "projects_at_90": 0,
+        "worst_recall": null,
+        "worst_project": null,
+        "fp_rate": null,
         "repos_scored_recall": 0,
         "repos_scored_precision": 0
       },
@@ -569,6 +641,11 @@
         "macro_recall": null,
         "macro_precision": null,
         "macro_f1": null,
+        "median_recall": null,
+        "projects_at_90": 0,
+        "worst_recall": null,
+        "worst_project": null,
+        "fp_rate": null,
         "repos_scored_recall": 0,
         "repos_scored_precision": 0
       },
@@ -582,6 +659,31 @@
         "macro_recall": null,
         "macro_precision": null,
         "macro_f1": null,
+        "median_recall": null,
+        "projects_at_90": 0,
+        "worst_recall": null,
+        "worst_project": null,
+        "fp_rate": null,
+        "repos_scored_recall": 0,
+        "repos_scored_precision": 0
+      }
+    },
+    "dual_property": {
+      "external_sinks": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "micro_recall": null,
+        "micro_precision": null,
+        "micro_f1": null,
+        "macro_recall": null,
+        "macro_precision": null,
+        "macro_f1": null,
+        "median_recall": null,
+        "projects_at_90": 0,
+        "worst_recall": null,
+        "worst_project": null,
+        "fp_rate": null,
         "repos_scored_recall": 0,
         "repos_scored_precision": 0
       }
@@ -618,6 +720,7 @@
         "conditional": 0
       },
       "missed_shown_public": 12,
+      "missed_not_determined": 0,
       "missed_route_not_found": 0,
       "public_shown_protected": 0
     }
