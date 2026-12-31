@@ -732,6 +732,12 @@ def test_std_err_unsafe_subclass_and_and_rhs_rejected(tmp_path: Path) -> None:
             "            return MixinExc()\n"
             "        return super().convert_known_exceptions(exc)\n"
         ),
+        "base_monkeypatched": (
+            "from drf_standardized_errors.handler import ExceptionHandler\n"
+            "class BaseHandler(ExceptionHandler): pass\n"
+            "BaseHandler.run = lambda self: None\n"
+            "class CustomHandler(BaseHandler): pass\n"
+        ),
     }
     for name, exc_py in bad_exc.items():
         assert _statuses(

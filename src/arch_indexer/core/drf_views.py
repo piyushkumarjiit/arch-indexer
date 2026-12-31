@@ -1345,6 +1345,8 @@ class DrfViews(PythonReader):
         if library != ["drf_standardized_errors.handler.ExceptionHandler"]:
             return False
         for c in [c for c in order if c[0]]:
+            if not self.sole(c):
+                return False
             node, decs = self.definition(c)
             if node is None or decs:
                 return False
