@@ -70,6 +70,7 @@ gates:
   # Visual regression; passes with FG008 info when vrt is not configured, VR006 info when no watched file changed.
   - { name: vrt,      after: test,   command: "/opt/factory/bin/fg run vrt" }
   # Everything, after every agent fix round.
-  - { name: final,    after: lint,   command: "/opt/factory/bin/fg run scope,suppressions,secrets,sast,deps,trace,changelog,doc-coverage" }
+  # doc-coverage is omitted until doc_coverage is enabled; re-add it in the same change that enables doc_coverage in .factory/gates.yaml.
+  - { name: final,    after: lint,   command: "/opt/factory/bin/fg run scope,suppressions,secrets,sast,deps,trace,changelog" }
 
 # Never add auto_fix.gates.* — gate findings are decisions, not auto-fix material.
