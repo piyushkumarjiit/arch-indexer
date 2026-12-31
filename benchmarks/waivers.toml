@@ -8,12 +8,6 @@ reason = "Go interceptor/middleware auth detection below 50% floor (157 required
 removed_by = "post-M2:go"
 
 [[waivers]]
-repo = "fastify-demo"
-category = "login"
-reason = "Fastify hook/preHandler auth detection below 50% floor (12 required routes)"
-removed_by = "PR 8"
-
-[[waivers]]
 repo = "spring-realworld"
 category = "login"
 reason = "Spring Security filter chain auth detection below 50% floor (12 required routes)"
@@ -24,4 +18,16 @@ repo = "axum-realworld"
 category = "login"
 reason = "Axum extractor auth detection below 50% floor (12 required routes)"
 removed_by = "post-M2:axum"
+
+[[waivers]]
+repo = "gotify"
+category = "login"
+reason = "Unproven Go middleware reported as not_determined per #347 pending Step 3 Go login guards (35 required routes)"
+removed_by = "post-M2:go-login-guards"
+
+[[waivers]]
+repo = "navidrome"
+category = "login"
+reason = "Unproven Go middleware reported as not_determined per #347 pending Step 3 Go login guards (251 required routes)"
+removed_by = "post-M2:go-login-guards"
 
