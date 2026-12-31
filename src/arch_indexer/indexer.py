@@ -745,7 +745,19 @@ def _django_rest_route_files(db_path: Path, changed: list[Path]) -> set[str]:
             if (raw := _safe_read_bytes(p))
         ):
             return set()
-        routes = {p for p in list_entrypoint_files(store.conn, kind="http") if p.endswith(".py")}
+        ep_sources = _load_entrypoint_sources(store)
+        target_to_sources: dict[str, set[str]] = {}
+        for src, targets in ep_sources.items():
+            for t in targets:
+                target_to_sources.setdefault(t, set()).add(src)
+        routes: set[str] = set()
+        for p in list_entrypoint_files(store.conn, kind="http"):
+            if not p.endswith(".py"):
+                continue
+            if p in target_to_sources:
+                routes.update(s for s in target_to_sources[p] if s.endswith(".py"))
+            else:
+                routes.add(p)
         admin = store.conn.execute(
             "SELECT symbol_fqname FROM entrypoints WHERE kind = 'http' "
             "AND route_or_trigger LIKE '/admin/%' AND file_path LIKE '%.py'"

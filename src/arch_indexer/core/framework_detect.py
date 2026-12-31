@@ -671,6 +671,24 @@ _ROUTE_CALL_HINT_RE = re.compile(
 )
 
 
+_UNDER_5_ROUTE_LIMIT = 5
+_NEXT_ROUTE_FILE_RE = re.compile(r"(?:^|/)(?:app/(?:.+/)?route\.[tj]sx?|pages/api/.+\.[tj]sx?)$")
+_DJANGO_URLS_FILE_RE = re.compile(r"(?:^|/)urls\.py$")
+_UNDER_5_ROUTE_HINT_RE = re.compile(
+    r"(?:^\s*@\s*\w+\.(?:get|post|put|patch|delete|head|options|route)\s*\("
+    r"|\.(?:add_get|add_post|add_put|add_patch|add_delete|add_head|add_options|add_route)\s*\("
+    r"|(?:^|[\s\[,])(?:path|re_path|url)\s*\("
+    r"|\.register\s*\("
+    r"|export\s+(?:async\s+)?function\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b"
+    r"|export\s+const\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b"
+    r"|\.(?:get|post|put|patch|delete|head|options|all)\s*\(\s*['\"`/]"
+    r"|\bHandleFunc\s*\("
+    r"|@(?:Get|Post|Put|Patch|Delete|Request)Mapping\b"
+    r"|\[Http(?:Get|Post|Put|Patch|Delete)\b)",
+    re.MULTILINE,
+)
+
+
 def _has_in_file_under_extraction(repo_root: Path, route_files: set[str], route_count: int) -> bool:
     """Return True when a small-route unit has >= 4 route-call hints and < 25% extracted."""
     if route_count <= 0 or route_count > _LOW_ROUTE_CALL_MAX_EXTRACTED or not route_files:
@@ -682,6 +700,23 @@ def _has_in_file_under_extraction(repo_root: Path, route_files: set[str], route_
             continue
         call_count += len(_ROUTE_CALL_HINT_RE.findall(text))
     return call_count >= _LOW_ROUTE_COVERAGE_MIN_FILES and route_count * 4 < call_count
+
+
+def _has_under_5_route_evidence(repo_root: Path, unit_files: list[str], route_count: int) -> bool:
+    """Return True when <5 routes were found but the unit shows evidence of more."""
+    if route_count <= 0 or route_count >= _UNDER_5_ROUTE_LIMIT:
+        return False
+    route_defining_files = 0
+    hint_count = 0
+    for rel in unit_files:
+        norm = rel.replace("\\", "/")
+        is_route_file = bool(_NEXT_ROUTE_FILE_RE.search(norm) or _DJANGO_URLS_FILE_RE.search(norm))
+        text = _read_text(repo_root / rel, max_bytes=1 << 20)
+        file_hints = len(_UNDER_5_ROUTE_HINT_RE.findall(text)) if text is not None else 0
+        if is_route_file or file_hints > 0:
+            route_defining_files += 1
+        hint_count += file_hints
+    return max(route_defining_files, hint_count) > route_count
 
 
 def _strict_route_keyword_files(unit_files: list[str]) -> list[str]:
@@ -821,13 +856,16 @@ def detect_framework_coverage(
             if all_route_files == direct_route_files
             else _is_low_coverage(all_route_files)
         )
+        under_5_evidence = _has_under_5_route_evidence(repo_root, unit_files[uid], route_count)
         seen_fw: set[str] = set()
         candidates = _candidate_route_files(unit_files[uid])
         for hit in sorted(closest, key=lambda h: (h.framework, h.file, h.line)):
             if hit.framework in seen_fw:
                 continue
-            is_low_coverage = (low_all if hit.framework in _IDL_FRAMEWORKS else low_direct) or (
-                uid in unresolved_version_units
+            is_low_coverage = (
+                (low_all if hit.framework in _IDL_FRAMEWORKS else low_direct)
+                or (uid in unresolved_version_units)
+                or under_5_evidence
             )
             if not hit.supported:
                 reason = "unsupported_framework"
@@ -838,13 +876,14 @@ def detect_framework_coverage(
             else:
                 continue
             seen_fw.add(hit.framework)
-            diagnostics.append(
-                {
-                    "unit_id": uid,
-                    "reason": reason,
-                    "framework": hit.framework,
-                    "manifest_evidence": {"file": hit.file, "line": hit.line},
-                    "candidate_route_files": candidates,
-                }
-            )
+            diag: dict[str, Any] = {
+                "unit_id": uid,
+                "reason": reason,
+                "framework": hit.framework,
+                "manifest_evidence": {"file": hit.file, "line": hit.line},
+                "candidate_route_files": candidates,
+            }
+            if under_5_evidence and reason == "low_route_coverage":
+                diag["route_count"] = route_count
+            diagnostics.append(diag)
     return diagnostics

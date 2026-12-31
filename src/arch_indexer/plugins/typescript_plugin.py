@@ -159,10 +159,72 @@ _NEXT_MIDDLEWARE_RE = re.compile(r"^(?:src/)?middleware\.(?:[tj]sx?|mjs|cjs)$")
 _NEXT_EXCLUDED_SEGMENTS = frozenset({"_app", "_document", "_error", "_middleware"})
 
 
+def _collect_local_callable_lines(root_node: Node, source_bytes: bytes) -> dict[str, int]:
+    """Map top-level function and variable names in a module to their 1-based line."""
+    lines: dict[str, int] = {}
+    for child in root_node.children:
+        nodes = [child]
+        if child.type == "export_statement":
+            nodes = [c for c in child.children]
+        for sub in nodes:
+            if sub.type in (
+                "function_declaration",
+                "generator_function_declaration",
+                "class_declaration",
+                "abstract_class_declaration",
+            ):
+                name_node = sub.child_by_field_name("name")
+                if name_node is not None:
+                    lines.setdefault(
+                        _get_node_text(name_node, source_bytes), sub.start_point[0] + 1
+                    )
+            elif sub.type in ("lexical_declaration", "variable_declaration"):
+                for decl in sub.children:
+                    if decl.type != "variable_declarator":
+                        continue
+                    name_node = decl.child_by_field_name("name")
+                    if name_node is not None and name_node.type == "identifier":
+                        lines.setdefault(
+                            _get_node_text(name_node, source_bytes), decl.start_point[0] + 1
+                        )
+    return lines
+
+
+def _unwrap_wrapped_handler(
+    expr_node: Node | None,
+    local_lines: dict[str, int],
+    source_bytes: bytes,
+) -> tuple[str, int] | None:
+    """Unwrap wrapper calls like ``withAxiom(getHandler, ...)`` to a local handler symbol."""
+    curr = _unwrap_ts_value(expr_node)
+    if curr is None or curr.type not in ("call_expression", "identifier"):
+        return None
+    for _ in range(8):
+        if curr is None:
+            return None
+        if curr.type == "identifier":
+            name = _get_node_text(curr, source_bytes)
+            if name in local_lines:
+                return name, local_lines[name]
+            return None
+        if curr.type != "call_expression":
+            return None
+        args_node = curr.child_by_field_name("arguments")
+        if args_node is None:
+            return None
+        first_arg = next(
+            (c for c in args_node.named_children if c.type != "comment"),
+            None,
+        )
+        curr = _unwrap_ts_value(first_arg)
+    return None
+
+
 def _default_export_fqname(
     root_node: Node, module_name: str, source_bytes: bytes
 ) -> tuple[str | None, int]:
     """Return ``(fqname, line)`` for the module's ``export default`` symbol, if any."""
+    local_lines: dict[str, int] | None = None
     for child in root_node.children:
         if child.type != "export_statement":
             continue
@@ -182,8 +244,21 @@ def _default_export_fqname(
                 name_node = sub.child_by_field_name("name")
                 if name_node is not None:
                     return f"{module_name}.{_get_node_text(name_node, source_bytes)}", line
+                return f"{module_name}.default#L{line}", line
+            elif sub.type in ("function", "function_expression", "arrow_function"):
+                return f"{module_name}.default#L{line}", line
+            elif sub.type == "call_expression":
+                if local_lines is None:
+                    local_lines = _collect_local_callable_lines(root_node, source_bytes)
+                unwrapped = _unwrap_wrapped_handler(sub, local_lines, source_bytes)
+                if unwrapped is not None:
+                    return f"{module_name}.{unwrapped[0]}", unwrapped[1]
+                return f"{module_name}.default#L{line}", line
             elif sub.type == "identifier":
-                return f"{module_name}.{_get_node_text(sub, source_bytes)}", line
+                name = _get_node_text(sub, source_bytes)
+                if local_lines is None:
+                    local_lines = _collect_local_callable_lines(root_node, source_bytes)
+                return f"{module_name}.{name}", local_lines.get(name, line)
     return None, 1
 
 
@@ -501,6 +576,7 @@ def _nextjs_app_api_routes(
             }
         )
 
+    local_lines: dict[str, int] | None = None
     for child in root_node.children:
         if child.type != "export_statement":
             continue
@@ -522,7 +598,15 @@ def _nextjs_app_api_routes(
                         continue
                     if name_node.type == "identifier":
                         name = _get_node_text(name_node, source_bytes)
-                        _emit(name, name, line)
+                        if local_lines is None:
+                            local_lines = _collect_local_callable_lines(root_node, source_bytes)
+                        unwrapped = _unwrap_wrapped_handler(
+                            decl.child_by_field_name("value"), local_lines, source_bytes
+                        )
+                        if unwrapped is not None and name in _HTTP_VERBS:
+                            _emit(name, unwrapped[0], unwrapped[1])
+                        else:
+                            _emit(name, name, line)
                     elif name_node.type == "object_pattern":
                         for prop in name_node.children:
                             target = prop
