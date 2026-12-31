@@ -100,13 +100,13 @@ def _parse_method_security_annotation(
         val_node = child.child_by_field_name("value")
         if key_node is None or val_node is None:
             continue
-        key = _node_text(key_node, source_bytes).strip()
+        attr_name = _node_text(key_node, source_bytes).strip()
         val = _parse_bool_literal(val_node, source_bytes)
-        if key == "prePostEnabled":
+        if attr_name == "prePostEnabled":
             pre_post = val is True
-        elif key == "securedEnabled":
+        elif attr_name == "securedEnabled":
             secured = val is True
-        elif key == "jsr250Enabled":
+        elif attr_name == "jsr250Enabled":
             jsr250 = val is True
 
     return pre_post, secured, jsr250
