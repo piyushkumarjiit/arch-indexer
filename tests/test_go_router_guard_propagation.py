@@ -344,3 +344,174 @@ def test_go_router_guard_propagation(
     for key in expected_unprotected:
         assert key in by_route, f"missing {key} in {sorted(by_route)}"
         assert by_route[key]["login_status"] == AUTH_STATUS_NOT_DETERMINED, key
+
+
+def test_fiber_no_prefix_leak_and_qualified_guard_matching(tmp_path: Path) -> None:
+    """Fiber group guards must not leak by path prefix or unqualified short name."""
+    by_route = _index_go(
+        tmp_path,
+        "fiber_isolation",
+        {
+            "go.mod": "module example.com/fiberiso\n\ngo 1.22\n",
+            "pkgA/guard.go": """package pkgA
+
+import "github.com/gofiber/fiber/v2"
+
+func Auth() fiber.Handler {
+\treturn func(c *fiber.Ctx) error {
+\t\tif c.Get("Authorization") == "" {
+\t\t\treturn c.SendStatus(fiber.StatusUnauthorized)
+\t\t}
+\t\treturn c.Next()
+\t}
+}
+""",
+            "pkgB/nop.go": """package pkgB
+
+import "github.com/gofiber/fiber/v2"
+
+func Auth() fiber.Handler {
+\treturn func(c *fiber.Ctx) error {
+\t\treturn c.Next()
+\t}
+}
+""",
+            "main.go": """package main
+
+import (
+\t"github.com/gofiber/fiber/v2"
+\t"example.com/fiberiso/pkgA"
+\t"example.com/fiberiso/pkgB"
+)
+
+func h(c *fiber.Ctx) error { return nil }
+
+func main() {
+\tapp := fiber.New()
+\tapp.Post("/api/login", h)
+\tapp.Get("/public", h)
+\tapp.Get("/wrong-pkg", pkgB.Auth(), h)
+\t_ = app.Group("/", pkgA.Auth())
+\tapi := app.Group("/api", pkgA.Auth())
+\tapi.Get("/users", h)
+}
+""",
+        },
+    )
+    assert by_route["GET /api/users"]["login_status"] == AUTH_STATUS_PROTECTED
+    assert by_route["POST /api/login"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert by_route["GET /public"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert by_route["GET /wrong-pkg"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+
+
+def test_go_guard_rejects_passthrough_and_non_auth_bypasses(tmp_path: Path) -> None:
+    """Non-aborting redirects, early returns, nested ifs, and non-auth hints stay open."""
+    by_route = _index_go(
+        tmp_path,
+        "bypasses",
+        {
+            "go.mod": "module example.com/bypasses\n\ngo 1.22\n",
+            "main.go": """package main
+
+import (
+\t"net/http"
+\t"net/url"
+\t"strings"
+\t"github.com/gin-gonic/gin"
+\t"github.com/labstack/echo/v4"
+)
+
+var authEnabled = true
+
+func GinRedirectNoAbort(c *gin.Context) {
+\tif c.GetHeader("Authorization") == "" {
+\t\tc.Redirect(http.StatusFound, "/login")
+\t\treturn
+\t}
+\tc.Next()
+}
+
+func GinEarlyReturn(c *gin.Context) {
+\tif !authEnabled {
+\t\treturn
+\t}
+\tif c.GetHeader("Authorization") == "" {
+\t\tc.AbortWithStatus(http.StatusUnauthorized)
+\t\treturn
+\t}
+\tc.Next()
+}
+
+func GinIPAllowlist(c *gin.Context) {
+\tif c.ClientIP() != "127.0.0.1" {
+\t\tc.AbortWithStatus(http.StatusForbidden)
+\t\treturn
+\t}
+\tc.Next()
+}
+
+func abort401(c *gin.Context) {
+\tc.AbortWithStatus(http.StatusUnauthorized)
+}
+
+func GinNestedOptional(c *gin.Context) {
+\th := c.GetHeader("Authorization")
+\tif tok, ok := strings.CutPrefix(h, "Bearer "); ok {
+\t\tif tok == "bad" {
+\t\t\tabort401(c)
+\t\t\treturn
+\t\t}
+\t}
+\tc.Next()
+}
+
+func EchoNestedOptional(next echo.HandlerFunc) echo.HandlerFunc {
+\treturn func(c echo.Context) error {
+\t\th := c.Request().Header.Get("Authorization")
+\t\tif tok, ok := strings.CutPrefix(h, "Bearer "); ok {
+\t\t\tif tok == "bad" {
+\t\t\t\treturn echo.NewHTTPError(http.StatusUnauthorized, "bad")
+\t\t\t}
+\t\t}
+\t\treturn next(c)
+\t}
+}
+
+func NetHTTPOptionalMetric(next http.Handler) http.Handler {
+\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+\t\t_, _ = url.Parse(r.Referer())
+\t\trecordMetric(r, http.StatusUnauthorized)
+\t\tnext.ServeHTTP(w, r)
+\t})
+}
+
+func recordMetric(r *http.Request, code int) {}
+func ginH(c *gin.Context) {}
+func echoH(c echo.Context) error { return nil }
+func stdH(w http.ResponseWriter, r *http.Request) {}
+
+func main() {
+\tg := gin.New()
+\tg.GET("/gin-redir", GinRedirectNoAbort, ginH)
+\tg.GET("/gin-early", GinEarlyReturn, ginH)
+\tg.GET("/gin-ip", GinIPAllowlist, ginH)
+\tg.GET("/gin-nested", GinNestedOptional, ginH)
+
+\te := echo.New()
+\te.GET("/echo-nested", echoH, EchoNestedOptional)
+
+\tmux := http.NewServeMux()
+\tmux.Handle("/std-metric", NetHTTPOptionalMetric(http.HandlerFunc(stdH)))
+}
+""",
+        },
+    )
+    for key in (
+        "GET /gin-redir",
+        "GET /gin-early",
+        "GET /gin-ip",
+        "GET /gin-nested",
+        "GET /echo-nested",
+        "ANY /std-metric",
+    ):
+        assert by_route[key]["login_status"] == AUTH_STATUS_NOT_DETERMINED, key

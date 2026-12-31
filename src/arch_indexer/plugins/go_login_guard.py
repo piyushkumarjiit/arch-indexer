@@ -594,8 +594,8 @@ _REDIRECT_CODES = frozenset(
     }
 )
 _AUTH_HINT = re.compile(
-    r"auth|token|jwt|session|user|client|admin|cred|login|verify|validate|"
-    r"parse|apikey|api_key|bearer|basic|permission|role|acl|guard|key",
+    r"auth|token|jwt|session|user|admin|cred|login|"
+    r"apikey|api_key|bearer|basic|permission|role|acl|guard",
     re.I,
 )
 _NON_AUTH_HINT = re.compile(
@@ -761,7 +761,7 @@ def _middleware_spec(f: Fn) -> tuple[str, Node, set[str], str] | None:
                         and lp[0][0] not in ("", "_")
                         and lp[1][0] not in ("", "_")
                     ):
-                        return ("net_http", lb, {lp[0][0], lp[1][0]}, next_nm)
+                        return ("net_http", lb, {lp[0][0]}, next_nm)
     return None
 
 
@@ -777,7 +777,12 @@ def _is_next_call(call: Node, src: bytes, fw: str, ctx_names: set[str], next_nam
 
 
 def _is_refusal_expr(
-    node: Node, src: bytes, fw: str, ctx_names: set[str], http_ok: bool = True
+    node: Node,
+    src: bytes,
+    fw: str,
+    ctx_names: set[str],
+    http_ok: bool = True,
+    gin_abort_follows: bool = False,
 ) -> bool:
     t = txt(node, src)
     if fw == "fiber" and t in ("fiber.ErrUnauthorized", "fiber.ErrForbidden"):
@@ -800,7 +805,7 @@ def _is_refusal_expr(
         }:
             return bool(args and arg_txts[0] in valid_refused)
         if fn in {f"{c}.Redirect" for c in ctx_names}:
-            return bool(args and arg_txts[0] in valid_redirect)
+            return gin_abort_follows and bool(args and arg_txts[0] in valid_redirect)
         return False
     if fw == "net_http":
         if not http_ok:
@@ -946,7 +951,7 @@ def _analyze_guard_body(
         cur_next: str,
         depth: int,
         seen: set[str],
-        in_conditional: bool,
+        if_depth: int,
         after_refusal: bool,
     ) -> None:
         nonlocal \
@@ -960,6 +965,7 @@ def _analyze_guard_body(
         if _has_auth_evidence(cur_node, cur_fn):
             saw_auth = True
 
+        in_conditional = if_depth > 0
         steps = _steps(cur_node) if cur_node.type == "block" else [cur_node]
         local_refused = after_refusal
         for idx, st in enumerate(steps):
@@ -971,7 +977,9 @@ def _analyze_guard_body(
                 alt = st.child_by_field_name("alternative")
                 ref_count_before = refusal_count
                 if cq is not None:
-                    scan_node(cq, cur_fn, cur_ctx, cur_next, depth, seen, True, local_refused)
+                    scan_node(
+                        cq, cur_fn, cur_ctx, cur_next, depth, seen, if_depth + 1, local_refused
+                    )
                 cq_refused = refusal_count > ref_count_before
                 if cq_refused and depth == 0 and _is_bad_refusal_cond(cond_node, cur_fn.src):
                     saw_bad_next = True
@@ -984,7 +992,7 @@ def _analyze_guard_body(
                         cur_next,
                         depth,
                         seen,
-                        True,
+                        if_depth + 1,
                         local_refused or cq_refused,
                     )
                 alt_refused = refusal_count > alt_ref_before
@@ -1010,20 +1018,39 @@ def _analyze_guard_body(
                 sw_ref_before = refusal_count
                 for case in kids(st):
                     if case.type in ("expression_case", "type_case", "default_case"):
-                        scan_node(case, cur_fn, cur_ctx, cur_next, depth, seen, True, local_refused)
+                        scan_node(
+                            case,
+                            cur_fn,
+                            cur_ctx,
+                            cur_next,
+                            depth,
+                            seen,
+                            if_depth + 1,
+                            local_refused,
+                        )
                 if local_refused and not in_conditional and refusal_count == sw_ref_before:
                     saw_suspicious_after_refusal = True
                 continue
 
             if st.type == "block":
-                scan_node(st, cur_fn, cur_ctx, cur_next, depth, seen, in_conditional, local_refused)
+                scan_node(st, cur_fn, cur_ctx, cur_next, depth, seen, if_depth, local_refused)
                 continue
 
             if local_refused and not in_conditional and _has_suspicious_blank_call(st, cur_fn.src):
                 saw_suspicious_after_refusal = True
 
+            if st.type == "return_statement" and fw == "gin" and depth == 0 and not local_refused:
+                saw_bad_next = True
+
             http_ok = _http_ok(cur_fn)
             has_ret_after = idx + 1 < len(steps) and steps[idx + 1].type == "return_statement"
+            has_gin_abort = fw == "gin" and any(
+                txt(s.child_by_field_name("function"), cur_fn.src)
+                in {f"{c}.Abort" for c in cur_ctx}
+                for later in steps[idx + 1 :]
+                for s in walk(later)
+                if s.type == "call_expression"
+            )
             for sub in walk(st):
                 if sub.type == "func_literal":
                     continue
@@ -1034,19 +1061,16 @@ def _analyze_guard_body(
                     if _is_next_call(sub, cur_fn.src, fw, cur_ctx, cur_next):
                         if not local_refused or (depth == 0 and in_conditional):
                             saw_bad_next = True
-                    elif _is_refusal_expr(sub, cur_fn.src, fw, cur_ctx, http_ok=http_ok):
+                    elif _is_refusal_expr(
+                        sub,
+                        cur_fn.src,
+                        fw,
+                        cur_ctx,
+                        http_ok=http_ok,
+                        gin_abort_follows=has_gin_abort,
+                    ):
                         needs_ret = fw in ("gin", "net_http") and depth == 0 and in_conditional
-                        nested_if = (
-                            depth == 0
-                            and in_conditional
-                            and st.parent
-                            and st.parent.parent
-                            and st.parent.parent.type == "if_statement"
-                            and st.parent.parent.parent
-                            and st.parent.parent.parent.parent
-                            and st.parent.parent.parent.parent.type == "if_statement"
-                        )
-                        if (not needs_ret or has_ret_after) and not nested_if:
+                        if (not needs_ret or has_ret_after) and if_depth < 2:
                             refusal_count += 1
                             local_refused = True
                     elif depth < max_depth:
@@ -1062,6 +1086,7 @@ def _analyze_guard_body(
                                 ):
                                     g_ctx.add(g.params[a_idx])
                             if g_ctx & set(g.params):
+                                ref_before = refusal_count
                                 scan_node(
                                     g.body,
                                     g,
@@ -1069,16 +1094,20 @@ def _analyze_guard_body(
                                     "",
                                     depth + 1,
                                     seen | {g.fq},
-                                    in_conditional,
+                                    if_depth,
                                     local_refused,
                                 )
+                                if refusal_count > ref_before:
+                                    local_refused = True
                 elif sub.type == "return_statement":
                     for rv in _returned(sub):
-                        if _is_refusal_expr(rv, cur_fn.src, fw, cur_ctx, http_ok=http_ok):
+                        if if_depth < 2 and _is_refusal_expr(
+                            rv, cur_fn.src, fw, cur_ctx, http_ok=http_ok
+                        ):
                             refusal_count += 1
                             local_refused = True
 
-    scan_node(body, f, ctx_names, next_name, 0, {f.fq}, False, False)
+    scan_node(body, f, ctx_names, next_name, 0, {f.fq}, 0, False)
     if fw == "gin" and saw_jwt_verifier:
         return False
     if saw_bad_next or saw_suspicious_after_refusal:

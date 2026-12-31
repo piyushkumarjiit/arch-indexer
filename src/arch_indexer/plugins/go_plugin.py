@@ -4402,7 +4402,6 @@ class GoPlugin(LanguagePlugin):
         has_gin = any("gin-gonic/gin" in p for p in imported_paths)
         has_echo = any("labstack/echo" in p for p in imported_paths)
         has_chi = any("go-chi/chi" in p for p in imported_paths)
-        has_fiber = any("gofiber/fiber" in p for p in imported_paths)
         has_net_http = "net/http" in imported_paths
         has_gorilla_mux = any("gorilla/mux" in p for p in imported_paths)
         has_cobra = any("spf13/cobra" in p for p in imported_paths)
@@ -5762,7 +5761,6 @@ class GoPlugin(LanguagePlugin):
                             has_gin=has_gin,
                             has_echo=has_echo,
                             has_chi=has_chi,
-                            has_fiber=has_fiber,
                             has_net_http=has_net_http,
                             has_gorilla_mux=has_gorilla_mux,
                             has_pocketbase=has_pocketbase,
@@ -5896,7 +5894,6 @@ class GoPlugin(LanguagePlugin):
         has_gin: bool,
         has_echo: bool,
         has_chi: bool,
-        has_fiber: bool = False,
         has_net_http: bool,
         has_gorilla_mux: bool,
         has_pocketbase: bool = False,
