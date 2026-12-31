@@ -17,7 +17,9 @@ from tree_sitter import Language, Node, Parser
 
 from arch_indexer.core.auth_status import (
     AUTH_REASON_FRAMEWORK_NOT_READ,
+    AUTH_REASON_UNRESOLVED_GUARD,
     AUTH_STATUS_NOT_DETERMINED,
+    AUTH_STATUS_PROTECTED,
 )
 from arch_indexer.core.config import (
     DEFAULT_CHUNK_FILES,
@@ -30,6 +32,11 @@ from arch_indexer.core.spring_annotations import (
     MethodSecurityConfig,
     collect_unit_method_security,
     evaluate_method_auth,
+)
+from arch_indexer.core.spring_security import (
+    UnitSecurityModel,
+    collect_unit_spring_security,
+    evaluate_route_with_chains,
 )
 from arch_indexer.core.toolchain import (
     EXCLUDED_DIR_NAMES,
@@ -2991,6 +2998,11 @@ class JavaPlugin(LanguagePlugin):
             "HttpSecurity",
             "@SpringBootApplication",
             "@Configuration",
+            "OncePerRequestFilter",
+            "GenericFilterBean",
+            "SecurityContextHolder",
+            "AuthenticationEntryPoint",
+            "FilterChain",
         )
         auth_tokens = (
             "PreAuthorize",
@@ -3238,6 +3250,9 @@ class JavaPlugin(LanguagePlugin):
             item for item in parsed_files if include_tests or not is_test_path(item[0])
         ]
         method_security_config = collect_unit_method_security(non_test_files)
+        spring_security_model = collect_unit_spring_security(
+            non_test_files, string_consts, unit_root=unit.root_dir
+        )
 
         for rel_path, source_bytes, root, pkg_name in parsed_files:
             spans = _annotation_spans(root, LineColumns(source_bytes))
@@ -3263,6 +3278,7 @@ class JavaPlugin(LanguagePlugin):
                 class_base_paths=class_base_paths,
                 class_superclass=class_superclass,
                 method_security_config=method_security_config,
+                spring_security_model=spring_security_model,
             )
 
         return IndexResult(
@@ -3388,6 +3404,7 @@ class JavaPlugin(LanguagePlugin):
         class_base_paths: dict[str, list[str]] | None = None,
         class_superclass: dict[str, str] | None = None,
         method_security_config: MethodSecurityConfig | None = None,
+        spring_security_model: UnitSecurityModel | None = None,
     ) -> None:
         """Extract imports, call references, Spring annotations and facts."""
         file_imports: dict[str, str] = {}
@@ -3701,6 +3718,27 @@ class JavaPlugin(LanguagePlugin):
                                     if route_key in seen_method_routes:
                                         continue
                                     seen_method_routes.add(route_key)
+                                    ep_status, ep_reason, ep_evidence = (
+                                        auth_status,
+                                        auth_status_reason,
+                                        auth_evidence,
+                                    )
+                                    if (
+                                        ep_status != AUTH_STATUS_PROTECTED
+                                        and spring_security_model is not None
+                                    ):
+                                        ch_status, ch_reason, ch_ev = evaluate_route_with_chains(
+                                            spring_security_model, http_method, full_route
+                                        )
+                                        if (
+                                            ch_status == AUTH_STATUS_PROTECTED
+                                            or ep_reason != AUTH_REASON_UNRESOLVED_GUARD
+                                        ):
+                                            ep_status, ep_reason, ep_evidence = (
+                                                ch_status,
+                                                ch_reason,
+                                                ch_ev,
+                                            )
                                     entrypoints.append(
                                         {
                                             "kind": "http",
@@ -3712,9 +3750,9 @@ class JavaPlugin(LanguagePlugin):
                                             "col": m_col,
                                             "symbol_fqname": m_fqname,
                                             "auth_symbols_json": json.dumps(auth_symbols),
-                                            "auth_status": auth_status,
-                                            "auth_status_reason": auth_status_reason,
-                                            "auth_evidence": auth_evidence,
+                                            "auth_status": ep_status,
+                                            "auth_status_reason": ep_reason,
+                                            "auth_evidence": ep_evidence,
                                         }
                                     )
 
