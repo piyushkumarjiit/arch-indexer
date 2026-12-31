@@ -1258,6 +1258,365 @@ DEFAULT_ROUTE_SOURCES: tuple[RouteSource, ...] = (
 )
 
 
+def _verify_go_declarative_guards(
+    routes: list[dict[str, Any]],
+    repo_root: Path,
+    units: list[IndexUnit],
+) -> None:
+    """Promote Go declarative routes (e.g. Fiber) to protected when guards are proven."""
+    from arch_indexer.core.auth_status import (
+        AUTH_STATUS_NOT_DETERMINED,
+        AUTH_STATUS_PROTECTED,
+        parse_auth_symbols,
+    )
+
+    fiber_routes = [
+        ep
+        for ep in routes
+        if ep.get("rule_id") == "builtin:routes.fiber"
+        and ep.get("auth_status") in (None, "", AUTH_STATUS_NOT_DETERMINED)
+    ]
+    if not fiber_routes:
+        return
+    go_units = [u for u in units if u.language == "go"]
+    if not go_units:
+        return
+    import re
+
+    from arch_indexer.plugins.go_plugin import (
+        GoPlugin,
+        _is_proven_go_middleware,
+        _is_safe_proven_go_middleware_call,
+        _parse_go_mod_module,
+    )
+
+    plugin = GoPlugin()
+    proven_fqs: set[str] = set()
+    unit_mods: dict[Path, str] = {}
+    for u in go_units:
+        proven_fqs.update(plugin.collect_own_guards_for_unit(u))
+        gomod = u.root_dir / "go.mod"
+        unit_mods[u.root_dir] = _parse_go_mod_module(gomod) if gomod.is_file() else ""
+
+    fiber_route_methods = frozenset(
+        {"get", "post", "put", "patch", "delete", "head", "options", "all", "add"}
+    )
+    cond_node_types = frozenset(
+        {
+            "if_statement",
+            "expression_switch_statement",
+            "type_switch_statement",
+            "for_statement",
+            "select_statement",
+        }
+    )
+
+    def _pkg_mod_for_file(fp: str) -> str:
+        full = repo_root / fp
+        best_root: Path | None = None
+        for rdir in unit_mods:
+            if (full == rdir or rdir in full.parents) and (
+                best_root is None or len(rdir.parts) > len(best_root.parts)
+            ):
+                best_root = rdir
+        if best_root is None:
+            return ""
+        mod = unit_mods[best_root]
+        try:
+            rel = full.relative_to(best_root).as_posix()
+        except ValueError:
+            rel = fp
+        rel_dir = Path(rel).parent.as_posix()
+        return mod if rel_dir == "." else (f"{mod}/{rel_dir}" if mod else rel_dir)
+
+    def _unwrap_chain(expr: Any, src: bytes) -> tuple[Any, list[tuple[Any, str, list[Any]]]]:
+        steps: list[tuple[Any, str, list[Any]]] = []
+        cur = expr
+        while cur.type == "call_expression":
+            fn = cur.child_by_field_name("function")
+            if fn is None or fn.type != "selector_expression":
+                break
+            op = fn.child_by_field_name("operand")
+            fld = fn.child_by_field_name("field")
+            if op is None or fld is None or fld.text is None:
+                break
+            args_n = cur.child_by_field_name("arguments")
+            args = [c for c in (args_n.named_children if args_n else ()) if c.type != "comment"]
+            steps.append((cur, fld.text.decode("utf-8", "replace"), args))
+            cur = op
+        steps.reverse()
+        return cur, steps
+
+    def _collect_file_guards(full: Path, pkg_mod: str) -> list[tuple[int, int, list[str]]]:
+        src = full.read_bytes()
+        root = plugin.parser.parse(src).root_node
+        raw_imports: dict[str, str] = {}
+        for ch in root.named_children:
+            if ch.type == "import_declaration":
+                plugin._collect_import_bindings(ch, src, {}, raw_imports)
+        recorded: list[tuple[int, int, list[str]]] = []
+
+        def _resolve_mw(arg: Any, local_types: dict[str, str]) -> str | None:
+            fn = arg.child_by_field_name("function") if arg.type == "call_expression" else arg
+            if fn is None or fn.text is None:
+                return None
+            fn_txt = re.sub(r"\s+", "", fn.text.decode("utf-8", "replace"))
+            if fn.type == "identifier":
+                fq = f"{pkg_mod}.{fn_txt}" if pkg_mod else fn_txt
+                return fq if fq in proven_fqs else None
+            if fn.type == "selector_expression":
+                op = fn.child_by_field_name("operand")
+                fld = fn.child_by_field_name("field")
+                op_txt = (
+                    re.sub(r"\s+", "", op.text.decode("utf-8", "replace")) if op and op.text else ""
+                )
+                fld_txt = fld.text.decode("utf-8", "replace") if fld and fld.text else ""
+                if not op_txt or not fld_txt:
+                    return None
+                if op_txt in raw_imports:
+                    fq = f"{raw_imports[op_txt]}.{fld_txt}"
+                    if fq in proven_fqs:
+                        return fq
+                    if _is_proven_go_middleware(f"{op_txt}.{fld_txt}", raw_imports):
+                        if _is_safe_proven_go_middleware_call(fld_txt, arg, src):
+                            return fq
+                        return None
+                elif op_txt in local_types:
+                    fq = f"{local_types[op_txt]}.{fld_txt}"
+                    if fq in proven_fqs:
+                        return fq
+            return None
+
+        def _record_type_from_expr(var_name: str, rhs: Any, local_types: dict[str, str]) -> None:
+            t_node = rhs
+            if t_node.type == "unary_expression":
+                t_node = t_node.child_by_field_name("operand") or t_node
+            if t_node.type == "composite_literal":
+                tn = t_node.child_by_field_name("type")
+                if tn is not None and tn.text:
+                    ttxt = tn.text.decode("utf-8", "replace").lstrip("*")
+                    local_types[var_name] = plugin._resolve_type_fqname(ttxt, pkg_mod, raw_imports)
+
+        def _seed_params(param_list: Any | None, local_types: dict[str, str]) -> None:
+            if param_list is None:
+                return
+            for pd in param_list.named_children:
+                if pd.type != "parameter_declaration":
+                    continue
+                tn = pd.child_by_field_name("type")
+                if tn is None or not tn.text:
+                    continue
+                ttxt = tn.text.decode("utf-8", "replace").lstrip("*")
+                resolved = plugin._resolve_type_fqname(ttxt, pkg_mod, raw_imports)
+                for ch in pd.named_children:
+                    if ch.type == "identifier" and ch.text:
+                        local_types[ch.text.decode("utf-8", "replace")] = resolved
+
+        def _handle_stmt(
+            stmt: Any,
+            router_mws: dict[str, list[str]],
+            local_types: dict[str, str],
+            in_conditional: bool,
+        ) -> None:
+            if stmt.type in ("short_var_declaration", "assignment_statement"):
+                lhs_n = stmt.child_by_field_name("left")
+                rhs_n = stmt.child_by_field_name("right")
+                lhs_names = [
+                    c.text.decode("utf-8", "replace")
+                    for c in (lhs_n.named_children if lhs_n else ())
+                    if c.type == "identifier" and c.text
+                ]
+                rhs_exprs = [
+                    c for c in (rhs_n.named_children if rhs_n else ()) if c.type != "comment"
+                ]
+                for vname, rexpr in zip(lhs_names, rhs_exprs, strict=False):
+                    _record_type_from_expr(vname, rexpr, local_types)
+                    if rexpr.type == "call_expression":
+                        if not _handle_call(
+                            rexpr, router_mws, local_types, in_conditional, target=vname
+                        ):
+                            router_mws.pop(vname, None)
+                    elif rexpr.type == "identifier" and rexpr.text:
+                        rtxt = rexpr.text.decode("utf-8", "replace")
+                        if rtxt in router_mws:
+                            router_mws[vname] = list(router_mws[rtxt])
+                        else:
+                            router_mws.pop(vname, None)
+                    else:
+                        router_mws.pop(vname, None)
+                return
+            if stmt.type == "call_expression":
+                _handle_call(stmt, router_mws, local_types, in_conditional)
+                return
+            for ch in stmt.named_children:
+                if ch.type == "call_expression":
+                    _handle_call(ch, router_mws, local_types, in_conditional)
+
+        def _handle_call(
+            call_node: Any,
+            router_mws: dict[str, list[str]],
+            local_types: dict[str, str],
+            in_conditional: bool,
+            target: str | None = None,
+        ) -> bool:
+            base, steps = _unwrap_chain(call_node, src)
+            if not steps:
+                return False
+            recv = (
+                base.text.decode("utf-8", "replace")
+                if base.type == "identifier" and base.text
+                else None
+            )
+            cur_mws = list(router_mws.get(recv, ())) if recv else []
+            saw_group = False
+            saw_route = False
+            for cnode, mname, args in steps:
+                if mname == "Group":
+                    saw_group = True
+                    for a in args[1:]:
+                        fq = _resolve_mw(a, local_types)
+                        if fq and fq not in cur_mws:
+                            cur_mws.append(fq)
+                elif mname == "Use" and args:
+                    if (
+                        args[0].type
+                        not in (
+                            "interpreted_string_literal",
+                            "raw_string_literal",
+                            "composite_literal",
+                            "binary_expression",
+                            "slice_expression",
+                        )
+                        and not in_conditional
+                    ):
+                        for a in args:
+                            fq = _resolve_mw(a, local_types)
+                            if fq and fq not in cur_mws:
+                                cur_mws.append(fq)
+                        if recv and len(steps) == 1:
+                            router_mws[recv] = list(cur_mws)
+                elif mname.lower() in fiber_route_methods:
+                    saw_route = True
+                    mw_nodes = (
+                        args[2:-1] if mname.lower() == "add" and len(args) >= 4 else args[1:-1]
+                    )
+                    route_mws = list(cur_mws)
+                    for a in mw_nodes:
+                        fq = _resolve_mw(a, local_types)
+                        if fq and fq not in route_mws:
+                            route_mws.append(fq)
+                    recorded.append((cnode.start_point[0] + 1, cnode.end_point[0] + 1, route_mws))
+            if target and saw_group and not saw_route:
+                router_mws[target] = list(cur_mws)
+                return True
+            return False
+
+        def _has_goto(node: Any) -> bool:
+            stack = [node]
+            while stack:
+                cur = stack.pop()
+                if cur.type == "goto_statement":
+                    return True
+                if cur.type != "func_literal" or cur is node:
+                    stack.extend(cur.named_children)
+            return False
+
+        def _assigned_lhs_names(node: Any) -> set[str]:
+            out: set[str] = set()
+            stack = [node]
+            while stack:
+                cur = stack.pop()
+                if cur.type == "assignment_statement":
+                    lhs_n = cur.child_by_field_name("left")
+                    if lhs_n is not None:
+                        for c in lhs_n.named_children:
+                            if c.type == "identifier" and c.text:
+                                out.add(c.text.decode("utf-8", "replace"))
+                stack.extend(cur.named_children)
+            return out
+
+        def _walk_block(
+            node: Any,
+            router_mws: dict[str, list[str]],
+            local_types: dict[str, str],
+            in_conditional: bool,
+        ) -> None:
+            for ch in node.named_children:
+                if ch.type in ("function_declaration", "method_declaration"):
+                    fn_routers = dict(router_mws)
+                    fn_types = dict(local_types)
+                    _seed_params(ch.child_by_field_name("receiver"), fn_types)
+                    _seed_params(ch.child_by_field_name("parameters"), fn_types)
+                    body = ch.child_by_field_name("body")
+                    if body is not None and not _has_goto(body):
+                        _walk_block(body, fn_routers, fn_types, False)
+                elif ch.type == "block":
+                    _walk_block(ch, dict(router_mws), dict(local_types), in_conditional)
+                    for v in _assigned_lhs_names(ch):
+                        router_mws.pop(v, None)
+                        local_types.pop(v, None)
+                elif ch.type in ("for_statement", "select_statement"):
+                    for v in _assigned_lhs_names(ch):
+                        router_mws.pop(v, None)
+                        local_types.pop(v, None)
+                    _walk_block(ch, dict(router_mws), dict(local_types), True)
+                elif ch.type in (
+                    "expression_case",
+                    "type_case",
+                    "default_case",
+                    "communication_case",
+                ):
+                    _walk_block(ch, dict(router_mws), dict(local_types), True)
+                elif ch.type in cond_node_types:
+                    _walk_block(ch, dict(router_mws), dict(local_types), True)
+                    for v in _assigned_lhs_names(ch):
+                        router_mws.pop(v, None)
+                        local_types.pop(v, None)
+                elif ch.type == "func_literal":
+                    for v in _assigned_lhs_names(ch):
+                        router_mws.pop(v, None)
+                        local_types.pop(v, None)
+                    body = ch.child_by_field_name("body")
+                    if body is not None and not _has_goto(body):
+                        lit_types = dict(local_types)
+                        _seed_params(ch.child_by_field_name("parameters"), lit_types)
+                        _walk_block(body, dict(router_mws), lit_types, True)
+                else:
+                    _handle_stmt(ch, router_mws, local_types, in_conditional)
+
+        _walk_block(root, {}, {}, False)
+        return recorded
+
+    route_guards_by_file: dict[str, list[tuple[int, int, list[str]]]] = {}
+    for ep in fiber_routes:
+        fp = str(ep.get("file_path") or "")
+        if not fp or fp in route_guards_by_file:
+            continue
+        full = repo_root / fp
+        route_guards_by_file[fp] = (
+            _collect_file_guards(full, _pkg_mod_for_file(fp)) if full.is_file() else []
+        )
+
+    for ep in fiber_routes:
+        syms = parse_auth_symbols(ep.get("auth_symbols_json"))
+        fp = str(ep.get("file_path") or "")
+        ep_line = int(ep.get("line") or 0)
+        best: tuple[int, list[str]] | None = None
+        for sline, eline, route_mws in route_guards_by_file.get(fp, ()):
+            if sline <= ep_line <= eline:
+                span = eline - sline
+                if best is None or span < best[0]:
+                    best = (span, route_mws)
+        matched = best[1] if best is not None else []
+        if matched:
+            for m in matched:
+                if m not in syms:
+                    syms.append(m)
+            ep["auth_symbols_json"] = json.dumps(syms)
+            ep["auth_status"] = AUTH_STATUS_PROTECTED
+            ep["auth_status_reason"] = None
+
+
 def _run_route_sources(
     route_sources: Sequence[RouteSource],
     repo_root: Path,
@@ -1281,6 +1640,7 @@ def _run_route_sources(
     )
     new_routes = filter_rows(new_routes, True, scope_options=scope_options)
     if new_routes:
+        _verify_go_declarative_guards(new_routes, repo_root, units)
         delete_superseded_handlerless_entrypoints(
             store.conn,
             new_routes,

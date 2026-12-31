@@ -607,6 +607,14 @@ _PROVEN_GO_AUTH_MIDDLEWARE: frozenset[tuple[str, str]] = frozenset(
         ("github.com/pocketbase/pocketbase/apis", "RequireAuth"),
         ("github.com/pocketbase/pocketbase/apis", "RequireSuperuserAuth"),
         ("github.com/pocketbase/pocketbase/apis", "RequireAdminAuth"),
+        ("ganigeorgiev.com/pocketbase/pocketbase/apis", "RequireAuth"),
+        ("ganigeorgiev.com/pocketbase/pocketbase/apis", "RequireSuperuserAuth"),
+        ("ganigeorgiev.com/pocketbase/pocketbase/apis", "RequireAdminAuth"),
+        ("github.com/gofiber/contrib/jwt", "New"),
+        ("github.com/gofiber/fiber/v2/middleware/basicauth", "New"),
+        ("github.com/gofiber/fiber/v2/middleware/keyauth", "New"),
+        ("github.com/gofiber/fiber/v3/middleware/basicauth", "New"),
+        ("github.com/gofiber/fiber/v3/middleware/keyauth", "New"),
     }
 )
 
@@ -656,6 +664,19 @@ def _is_safe_go_with_config_call(node: Node, source_bytes: bytes) -> bool:
     return True
 
 
+def _is_safe_proven_go_middleware_call(func_name: str, node: Node, source_bytes: bytes) -> bool:
+    if func_name.endswith("WithConfig"):
+        return _is_safe_go_with_config_call(node, source_bytes)
+    if func_name == "New":
+        call_args = (
+            _arg_nodes(node.child_by_field_name("arguments"))
+            if node.type == "call_expression"
+            else []
+        )
+        return not call_args or _is_safe_go_with_config_call(node, source_bytes)
+    return True
+
+
 def _proven_middleware_names(
     nodes: list[Node], source_bytes: bytes, raw_imports: Mapping[str, str] | None
 ) -> list[str]:
@@ -670,9 +691,7 @@ def _proven_middleware_names(
         if not txt or not _is_proven_go_middleware(txt, raw_imports) or txt in proven:
             continue
         _, func_name = txt.split(".", 1)
-        if func_name.endswith("WithConfig") and not _is_safe_go_with_config_call(
-            node, source_bytes
-        ):
+        if not _is_safe_proven_go_middleware_call(func_name, node, source_bytes):
             continue
         proven.append(txt)
     return proven
@@ -1190,6 +1209,8 @@ def _go_runs_always(call: Node) -> bool:
     if block is None or call.parent is None or call.parent.type != "expression_statement":
         return False
     parent = block.parent
+    while parent is not None and parent.type == "block":
+        parent = parent.parent
     if parent is None:
         return False
     if parent.type in ("function_declaration", "method_declaration"):
@@ -1208,6 +1229,13 @@ def _go_runs_always(call: Node) -> bool:
             fn = outer_call.child_by_field_name("function")
             fld = fn.child_by_field_name("field") if fn is not None else None
             if fld is not None and fld.text in (b"Group", b"Route"):
+                return _go_runs_always(outer_call)
+            if (
+                fld is not None
+                and fld.text in (b"BindFunc", b"Bind")
+                and fn.text
+                and b"OnServe" in fn.text
+            ):
                 return _go_runs_always(outer_call)
     return False
 
@@ -2559,13 +2587,35 @@ class GoPlugin(LanguagePlugin):
             ),
         )
 
+    def collect_own_guards_for_unit(self, unit: IndexUnit) -> frozenset[str]:
+        """Return proven login-guard fqnames for all non-test Go files in ``unit``."""
+        gomod = unit.root_dir / "go.mod"
+        mod = _parse_go_mod_module(gomod) if gomod.is_file() else ""
+        internal_imps: dict[str, str] = {}
+        parsed: list[tuple[str, bytes, Node, str]] = []
+        for path in unit.files:
+            try:
+                rel = path.relative_to(unit.root_dir).as_posix()
+            except ValueError:
+                rel = path.as_posix()
+            if rel.endswith("_test.go") or not path.is_file():
+                continue
+            src = path.read_bytes()
+            root = self.parser.parse(src).root_node
+            rel_dir = Path(rel).parent.as_posix()
+            pkg_mod = mod if rel_dir == "." else (f"{mod}/{rel_dir}" if mod else rel_dir)
+            if pkg_mod:
+                internal_imps[pkg_mod] = pkg_mod
+            parsed.append((rel, src, root, pkg_mod))
+        return self._collect_own_guards(parsed, internal_imps)
+
     def _collect_own_guards(
         self,
         parsed_files: list[tuple[str, bytes, Node, str]],
         internal_import_map: Mapping[str, str] | None = None,
     ) -> frozenset[str]:
         """Resolved fqnames of middleware functions/methods that surely refuse strangers."""
-        from arch_indexer.plugins.go_login_guard import find_gin_guards
+        from arch_indexer.plugins.go_login_guard import find_gin_guards, find_go_login_guards
 
         seen: Counter[str] = Counter()
         found: set[str] = set()
@@ -2604,7 +2654,8 @@ class GoPlugin(LanguagePlugin):
         if has_login_set:
             return frozenset()
         ok, fwd = find_gin_guards(eval_files, max_depth=2)
-        return frozenset(fq for fq in (found | ok | fwd) if seen[fq] == 1)
+        general_ok = find_go_login_guards(eval_files, max_depth=3)
+        return frozenset(fq for fq in (found | ok | fwd | general_ok) if seen[fq] == 1)
 
     def _collect_context_parsed_files(
         self,
@@ -3442,12 +3493,12 @@ class GoPlugin(LanguagePlugin):
                     pending.extend(("visit", c, scope, ltypes) for c in reversed(values))
                     continue
                 if node.type == "return_statement":
-                    saw_return = True
                     expr_list = [c for c in node.named_children]
                     p_ret = node.parent
                     while p_ret is not None and p_ret != decl and p_ret.type != "func_literal":
                         p_ret = p_ret.parent
                     if p_ret == decl:
+                        saw_return = True
                         first = expr_list[0] if expr_list else None
                         if first is not None and first.type == "expression_list":
                             first = first.named_children[0] if first.named_children else first
@@ -5109,9 +5160,27 @@ class GoPlugin(LanguagePlugin):
                     ):
                         route = cp.full_path
                         if entry_path_unknown or cp.prefix_unknown or not cp.login_decidable:
-                            ep_auth_syms: list[str] = []
-                            ep_auth_status = AUTH_STATUS_NOT_DETERMINED
-                            ep_auth_reason: str | None = AUTH_REASON_UNRESOLVED_GUARD
+                            ep_auth_syms = []
+                            ep_proven_syms = []
+                            if not entry_path_unknown and not cp.cycle_detected:
+                                for guard_entries in cp.guards:
+                                    for m, is_p in guard_entries:
+                                        if m not in ep_auth_syms:
+                                            ep_auth_syms.append(m)
+                                        if is_p and m not in ep_proven_syms:
+                                            ep_proven_syms.append(m)
+                                for m in call_pmw:
+                                    if m not in ep_auth_syms:
+                                        ep_auth_syms.append(m)
+                                    if m not in ep_proven_syms:
+                                        ep_proven_syms.append(m)
+                            if ep_proven_syms:
+                                ep_auth_status = AUTH_STATUS_PROTECTED
+                                ep_auth_reason = None
+                            else:
+                                ep_auth_syms = []
+                                ep_auth_status = AUTH_STATUS_NOT_DETERMINED
+                                ep_auth_reason = AUTH_REASON_UNRESOLVED_GUARD
                             conf = "partial"
                         else:
                             ep_auth_syms = list(base_auth)
@@ -6023,8 +6092,26 @@ class GoPlugin(LanguagePlugin):
                 route += "/"
             if path_unknown or cp.prefix_unknown or not cp.login_decidable:
                 auth_syms: list[str] = []
-                ep_auth_status = AUTH_STATUS_NOT_DETERMINED
-                ep_auth_reason: str | None = AUTH_REASON_UNRESOLVED_GUARD
+                proven_syms: list[str] = []
+                if not path_unknown and not cp.cycle_detected:
+                    for guard_entries in cp.guards:
+                        for m, is_p in guard_entries:
+                            if m not in auth_syms:
+                                auth_syms.append(m)
+                            if is_p and m not in proven_syms:
+                                proven_syms.append(m)
+                    for p_item in extra_pmw:
+                        if p_item not in auth_syms:
+                            auth_syms.append(p_item)
+                        if p_item not in proven_syms:
+                            proven_syms.append(p_item)
+                if proven_syms:
+                    ep_auth_status = AUTH_STATUS_PROTECTED
+                    ep_auth_reason: str | None = None
+                else:
+                    auth_syms = []
+                    ep_auth_status = AUTH_STATUS_NOT_DETERMINED
+                    ep_auth_reason = AUTH_REASON_UNRESOLVED_GUARD
                 conf = "partial"
             else:
                 auth_syms = list(base_mw)

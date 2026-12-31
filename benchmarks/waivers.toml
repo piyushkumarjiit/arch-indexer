@@ -20,14 +20,8 @@ reason = "Axum extractor auth detection below 50% floor (12 required routes)"
 removed_by = "post-M2:axum"
 
 [[waivers]]
-repo = "gotify"
-category = "login"
-reason = "Unproven Go middleware reported as not_determined per #347 pending Step 3 Go login guards (35 required routes)"
-removed_by = "post-M2:go-login-guards"
-
-[[waivers]]
 repo = "navidrome"
 category = "login"
-reason = "Unproven Go middleware reported as not_determined per #347 pending Step 3 Go login guards (251 required routes)"
+reason = "Subsonic authenticate middleware returns HTTP 200 with ErrorAuthenticationFail payload rather than 401/403; 82/251 (32.7%) protected via nativeapi/server guards (169 Subsonic routes not_determined)"
 removed_by = "post-M2:go-login-guards"
 
