@@ -1368,9 +1368,7 @@ def _verify_go_declarative_guards(
                 op = fn.child_by_field_name("operand")
                 fld = fn.child_by_field_name("field")
                 op_txt = (
-                    re.sub(r"\s+", "", op.text.decode("utf-8", "replace"))
-                    if op and op.text
-                    else ""
+                    re.sub(r"\s+", "", op.text.decode("utf-8", "replace")) if op and op.text else ""
                 )
                 fld_txt = fld.text.decode("utf-8", "replace") if fld and fld.text else ""
                 if not op_txt or not fld_txt:
@@ -1493,9 +1491,7 @@ def _verify_go_declarative_guards(
                 elif mname.lower() in fiber_route_methods:
                     saw_route = True
                     mw_nodes = (
-                        args[2:-1]
-                        if mname.lower() == "add" and len(args) >= 4
-                        else args[1:-1]
+                        args[2:-1] if mname.lower() == "add" and len(args) >= 4 else args[1:-1]
                     )
                     route_mws = list(cur_mws)
                     for a in mw_nodes:

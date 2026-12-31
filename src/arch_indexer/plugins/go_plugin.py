@@ -664,9 +664,7 @@ def _is_safe_go_with_config_call(node: Node, source_bytes: bytes) -> bool:
     return True
 
 
-def _is_safe_proven_go_middleware_call(
-    func_name: str, node: Node, source_bytes: bytes
-) -> bool:
+def _is_safe_proven_go_middleware_call(func_name: str, node: Node, source_bytes: bytes) -> bool:
     if func_name.endswith("WithConfig"):
         return _is_safe_go_with_config_call(node, source_bytes)
     if func_name == "New":
