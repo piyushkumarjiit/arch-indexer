@@ -1258,6 +1258,105 @@ DEFAULT_ROUTE_SOURCES: tuple[RouteSource, ...] = (
 )
 
 
+def _verify_go_declarative_guards(
+    routes: list[dict[str, Any]],
+    repo_root: Path,
+    units: list[IndexUnit],
+) -> None:
+    """Promote Go declarative routes (e.g. Fiber) to protected when guards are proven."""
+    from arch_indexer.core.auth_status import (
+        AUTH_STATUS_NOT_DETERMINED,
+        AUTH_STATUS_PROTECTED,
+        parse_auth_symbols,
+    )
+
+    fiber_routes = [
+        ep
+        for ep in routes
+        if ep.get("rule_id") == "builtin:routes.fiber"
+        and ep.get("auth_status") in (None, "", AUTH_STATUS_NOT_DETERMINED)
+    ]
+    if not fiber_routes:
+        return
+    go_units = [u for u in units if u.language == "go"]
+    if not go_units:
+        return
+    import re
+
+    from arch_indexer.plugins.go_plugin import GoPlugin
+
+    plugin = GoPlugin()
+    proven_fqs: set[str] = set()
+    for u in go_units:
+        proven_fqs.update(plugin.collect_own_guards_for_unit(u))
+    if not proven_fqs:
+        return
+    proven_short = {fq.rsplit(".", 1)[-1] for fq in proven_fqs}
+
+    # Collect Fiber group-level middleware from `Group("/prefix", mw...)`.
+    group_guards_by_file: dict[str, list[tuple[str, list[str]]]] = {}
+    for ep in fiber_routes:
+        fp = str(ep.get("file_path") or "")
+        if not fp or fp in group_guards_by_file:
+            continue
+        full = repo_root / fp
+        if not full.is_file():
+            group_guards_by_file[fp] = []
+            continue
+        src = full.read_bytes()
+        root = plugin.parser.parse(src).root_node
+        entries: list[tuple[str, list[str]]] = []
+        stack = [root]
+        while stack:
+            n = stack.pop()
+            stack.extend(n.named_children)
+            if n.type != "call_expression":
+                continue
+            fn = n.child_by_field_name("function")
+            if fn is None or fn.type != "selector_expression":
+                continue
+            fld = fn.child_by_field_name("field")
+            mname = fld.text.decode("utf-8", "replace") if fld and fld.text else ""
+            args_node = n.child_by_field_name("arguments")
+            args = [
+                c for c in (args_node.named_children if args_node else ()) if c.type != "comment"
+            ]
+            if (
+                mname == "Group"
+                and len(args) >= 2
+                and args[0].type in ("interpreted_string_literal", "raw_string_literal")
+            ):
+                pfx = args[0].text.decode("utf-8", "replace").strip('"`')
+                mws = [
+                    re.sub(
+                        r"\s+",
+                        "",
+                        (a.child_by_field_name("function") or a).text.decode("utf-8", "replace"),
+                    )
+                    for a in args[1:]
+                ]
+                matched = [
+                    m for m in mws if m in proven_fqs or m.rsplit(".", 1)[-1] in proven_short
+                ]
+                if matched:
+                    entries.append((pfx, matched))
+        group_guards_by_file[fp] = entries
+
+    for ep in fiber_routes:
+        syms = parse_auth_symbols(ep.get("auth_symbols_json"))
+        fp = str(ep.get("file_path") or "")
+        route_path = str(ep.get("route_or_trigger") or "")
+        for pfx, matched in group_guards_by_file.get(fp, ()):
+            if pfx and (route_path == pfx or route_path.startswith(pfx.rstrip("/") + "/")):
+                for m in matched:
+                    if m not in syms:
+                        syms.append(m)
+        if any(s in proven_fqs or s.rsplit(".", 1)[-1] in proven_short for s in syms):
+            ep["auth_symbols_json"] = json.dumps(syms)
+            ep["auth_status"] = AUTH_STATUS_PROTECTED
+            ep["auth_status_reason"] = None
+
+
 def _run_route_sources(
     route_sources: Sequence[RouteSource],
     repo_root: Path,
@@ -1281,6 +1380,7 @@ def _run_route_sources(
     )
     new_routes = filter_rows(new_routes, True, scope_options=scope_options)
     if new_routes:
+        _verify_go_declarative_guards(new_routes, repo_root, units)
         delete_superseded_handlerless_entrypoints(
             store.conn,
             new_routes,
