@@ -981,3 +981,56 @@ func main() {
         },
     )
     assert by_route["GET /open"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+
+
+def test_fiber_cross_package_refusal_helper_is_protected(tmp_path: Path) -> None:
+    """Cross-package Fiber refusal helpers must resolve via collect_own_guards_for_unit."""
+    by_route = _index_go(
+        tmp_path,
+        "fiber_cross_pkg_helper",
+        {
+            "go.mod": "module example.com/fibercross\n\ngo 1.22\n",
+            "auth/reject.go": """package auth
+
+import "github.com/gofiber/fiber/v2"
+
+func Reject401(c *fiber.Ctx) error {
+\treturn c.SendStatus(fiber.StatusUnauthorized)
+}
+""",
+            "mw/guard.go": """package mw
+
+import (
+\t"example.com/fibercross/auth"
+\t"github.com/gofiber/fiber/v2"
+)
+
+func RequireToken() fiber.Handler {
+\treturn func(c *fiber.Ctx) error {
+\t\tif c.Get("Authorization") == "" {
+\t\t\treturn auth.Reject401(c)
+\t\t}
+\t\treturn c.Next()
+\t}
+}
+""",
+            "main.go": """package main
+
+import (
+\t"example.com/fibercross/mw"
+\t"github.com/gofiber/fiber/v2"
+)
+
+func h(c *fiber.Ctx) error { return nil }
+
+func main() {
+\tapp := fiber.New()
+\tapp.Get("/public", h)
+\tapi := app.Group("/api", mw.RequireToken())
+\tapi.Get("/secret", h)
+}
+""",
+        },
+    )
+    assert by_route["GET /public"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert by_route["GET /api/secret"]["login_status"] == AUTH_STATUS_PROTECTED

@@ -2604,6 +2604,8 @@ class GoPlugin(LanguagePlugin):
             root = self.parser.parse(src).root_node
             rel_dir = Path(rel).parent.as_posix()
             pkg_mod = mod if rel_dir == "." else (f"{mod}/{rel_dir}" if mod else rel_dir)
+            if pkg_mod:
+                internal_imps[pkg_mod] = pkg_mod
             parsed.append((rel, src, root, pkg_mod))
         return self._collect_own_guards(parsed, internal_imps)
 
