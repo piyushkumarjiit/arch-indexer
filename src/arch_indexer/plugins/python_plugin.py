@@ -3281,7 +3281,34 @@ class _Resolver:
                     if bound_hit is not None and bound_hit[0] == "internal":
                         return bound_hit
                 return ("internal", pkg_t[1], sym_part)
+            stripped_hit = self._resolve_stripped_prefix_symbol(mod_part, sym_part, module, depth)
+            if stripped_hit is not None:
+                return stripped_hit
         return target
+
+    def _resolve_stripped_prefix_symbol(
+        self, mod_part: str, sym_part: str, module: str, depth: int
+    ) -> _Target | None:
+        """Resolve ``pkg.rest`` imports whose leading package is outside the indexed tree.
+
+        Only succeeds when ``rest`` is an internal module that defines or re-exports ``sym_part``,
+        so unrelated external imports never get attributed to local files.
+        """
+        if "." not in mod_part:
+            return None
+        rest = mod_part.split(".", 1)[1]
+        cand = self.resolve_dotted(rest)
+        if cand is None or cand[0] not in ("module", "internal") or cand[1] == module:
+            return None
+        star_hit = self._resolve_star_import_symbol(cand[1], sym_part, depth + 1)
+        if star_hit is not None:
+            return star_hit
+        cand_facts = self.facts(cand[1])
+        if cand_facts is not None and sym_part in cand_facts.bindings:
+            bound_hit = self.resolve_django_symbol(cand[1], sym_part, depth + 1)
+            if bound_hit is not None and bound_hit[0] == "internal":
+                return bound_hit
+        return None
 
     def resolve_factory_return(self, target: _Target, depth: int = 0) -> _Target | None:
         """Resolve an internal factory function target to its returned router/app target."""
