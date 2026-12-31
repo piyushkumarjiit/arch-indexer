@@ -232,6 +232,9 @@ class AuthResolutionResult:
     auth_evidence: list[str] = field(default_factory=list)
 
 
+_LOGIN_ERROR_TAGS = frozenset({"UNAUTHORIZED", "UNAUTHENTICATED", "FORBIDDEN"})
+
+
 @dataclass
 class _ResolveContext:
     resolve_name: NameResolver
@@ -246,6 +249,25 @@ class _ResolveContext:
     asked: dict[tuple[str, Any], Val] = field(default_factory=dict)
     refusals: list[str] = field(default_factory=list)
     verified_auth: bool = False
+    error_status_map: dict[str, int] = field(default_factory=dict)
+
+
+def _is_token(v: Val) -> bool:
+    return v.kind == "unread" and (
+        v.data == "token"
+        or (isinstance(v.data, tuple) and len(v.data) == 2 and v.data[0] == "token")
+    )
+
+
+def _token_key(v: Val) -> str | None:
+    if (
+        v.kind == "unread"
+        and isinstance(v.data, tuple)
+        and len(v.data) == 2
+        and v.data[0] == "token"
+    ):
+        return str(v.data[1])
+    return None
 
 
 @dataclass
@@ -500,6 +522,76 @@ def _find_decl(root: Node, sym: str) -> Node | None:
     return None
 
 
+def _class_body_for_target(target: ResolvedTarget, fallback_fp: str) -> Node | None:
+    """Return the ``class_body`` node when ``target`` resolves to a same-repo class."""
+    fp = target.file_path or fallback_fp
+    src = target.source or (Path(fp).read_bytes() if Path(fp).is_file() else b"")
+    raw = src.encode() if isinstance(src, str) else src
+    if not raw:
+        return None
+    node = _ts_decl(fp, raw, target.symbol or "")
+    if node is None:
+        return None
+    if node.type == "class_body":
+        return node
+    if node.type in {"class_declaration", "class"}:
+        return _f(node, "body")
+    return None
+
+
+def _literal_int_or_str(n: Node | None) -> int | str | None:
+    while n is not None and n.type in _WRAPPERS:
+        n = _kids(n)[0]
+    if n is None:
+        return None
+    if n.type == "number" and _txt(n).isdigit():
+        return int(_txt(n))
+    if n.type == "string" or (n.type == "template_string" and not _kids(n)):
+        return (n.text or b"").decode("utf-8", "replace")[1:-1]
+    return None
+
+
+def _is_login_error_class(body: Node, error_status_map: dict[str, int]) -> bool:
+    """True when a same-repo error class carries a literal 401/403 status or mapped auth tag."""
+    statuses: set[int] = set()
+    tags: set[str] = set()
+    non_login_status = False
+
+    def _record(prop: str, val_node: Node | None) -> None:
+        nonlocal non_login_status
+        lit = _literal_int_or_str(val_node)
+        if prop in {"status", "statusCode", "code"} and type(lit) is int:
+            if lit in (401, 403):
+                statuses.add(lit)
+            else:
+                non_login_status = True
+        elif prop in {"status", "statusCode"} and val_node is not None:
+            non_login_status = True
+        elif prop in {"type", "code", "name"} and isinstance(lit, str):
+            tags.add(lit)
+
+    for c in _kids(body):
+        if c.type in {"public_field_definition", "field_definition"}:
+            if any(ch.type == "static" for ch in c.children):
+                continue
+            _record(_txt(_f(c, "name")), _f(c, "value"))
+        elif c.type == "method_definition" and _txt(_f(c, "name")) == "constructor":
+            ctor_body = _f(c, "body")
+            for sub in _walk(ctor_body) if ctor_body else ():
+                if sub.type == "assignment_expression":
+                    left = _f(sub, "left")
+                    if (
+                        left is not None
+                        and left.type == "member_expression"
+                        and _txt(_f(left, "object")) == "this"
+                    ):
+                        _record(_txt(_f(left, "property")), _f(sub, "right"))
+
+    if statuses and not non_login_status:
+        return True
+    return any(t in _LOGIN_ERROR_TAGS and error_status_map.get(t) in (401, 403) for t in tags)
+
+
 class TypeScriptReader:
     """Runs a guard once per mix of unknown answers: path outcomes, and is identity read."""
 
@@ -507,6 +599,9 @@ class TypeScriptReader:
     here: str = ""
     sent_at: str = ""
     refusal_at: str = ""
+    in_catch: int = 0
+    tested_unread_tokens: set[str] = set()
+    verified_tokens: set[str] = set()
 
     def analyze_function(
         self, target: ResolvedTarget, guard: GuardRef, ctx: _ResolveContext, depth: int
@@ -524,19 +619,27 @@ class TypeScriptReader:
         self.session_written = False
         outs: set[str] = set()
         cmp_outs: dict[tuple[bool, ...], set[str]] = {}
+        provisional_tokens: set[str] = set()
+        verified_refused_tokens: set[str] = set()
         for tried in range(MAX_PATHS):
             if whole and tried >= MAX_OPEN_PATHS and "continue" in outs:
                 break  # it can no longer be protected: stop looking
             self.env: ChainMap[str, Val] = ChainMap(dict(ctx.given))
             self.fn_scope = self.env.maps[0]
             self.stack = [("", "")] * depth
-            self.pos = self.in_try = 0
+            self.pos = self.in_try = self.in_catch = 0
             self.code = self.sent = None
             self.sent_at = self.refusal_at = self.here = ""
             self.seen: set[str] = set()
+            self.tested_unread_tokens: set[str] = set()
+            self.verified_tokens: set[str] = set()
             self.cmp_prefixes: list[tuple[bool, ...]] = []
             if (out := self.one_path(target, guard)) == "unresolved":
                 return ["unresolved"], self.reads_identity
+            if out == "provisional_refused_auth":
+                provisional_tokens |= self.tested_unread_tokens
+            elif out == "refused_auth" and ctx.verified_auth:
+                verified_refused_tokens |= self.verified_tokens
             outs.add(out)
             if out == "refused_auth" and self.refusal_at and self.refusal_at not in ctx.refusals:
                 ctx.refusals.append(self.refusal_at)
@@ -548,6 +651,12 @@ class TypeScriptReader:
             while self.plan and not self.plan[-1]:
                 self.plan.pop()
             if not self.plan:
+                if "provisional_refused_auth" in outs:
+                    outs.discard("provisional_refused_auth")
+                    if "continue" not in outs and (provisional_tokens & verified_refused_tokens):
+                        outs.add("refused_auth")
+                    else:
+                        outs.add("unresolved")
                 mixed = any(
                     len(v) > 1 and not (whole and "continue" not in v) for v in cmp_outs.values()
                 )
@@ -571,6 +680,8 @@ class TypeScriptReader:
         return self.choose()
 
     def test(self, v: Val) -> bool:
+        if tok_key := _token_key(v):
+            self.tested_unread_tokens.add(tok_key)
         kind = "unread" if v.kind == "req" and v.data and v.data in _UNREAD_ROOTS else v.kind
         if kind in _UNKNOWN_TRUTH or (v.kind in {"req", "res"} and v.data):
             return self._choose_kind(kind)
@@ -647,6 +758,8 @@ class TypeScriptReader:
     def refuse(self, login: bool) -> str:
         asked = self.seen & {"id", "cmp"}
         if login and "unread" in self.seen and not asked:
+            if self.tested_unread_tokens:
+                return "provisional_refused_auth"
             raise _Exit("unresolved", UNDEF)
         return "refused_auth" if login and asked else "stopped_non_auth"
 
@@ -773,7 +886,11 @@ class TypeScriptReader:
             caught = left.args[1]
         finally:
             self.in_try -= 1
-        self._block(_kids(_f(handler, "body")), _f(handler, "parameter"), caught)
+        self.in_catch += 1
+        try:
+            self._block(_kids(_f(handler, "body")), _f(handler, "parameter"), caught)
+        finally:
+            self.in_catch -= 1
 
     def _key(self, n: Node | None) -> str | None:
         if n and n.type == "member_expression":
@@ -932,7 +1049,7 @@ class TypeScriptReader:
                 named = v.data != "headers" and norm != "?" and not _NOT_LOGIN_HEADER.search(norm)
                 if self.ctx.framework.verified_only and named:
                     return CMP
-                return TOKEN if named else UNREAD
+                return Val("unread", ("token", path)) if named else UNREAD
             return Val(v.kind, path)
         if v == CMP and key == "value" and self.ctx.framework.verified_only:
             return CMP
@@ -1013,7 +1130,17 @@ class TypeScriptReader:
                 raise _Exit("unresolved", UNDEF)
             return self.promise(p_args[0])
         if t == "new_expression":
-            return self.unread(_txt(_f(n, "constructor")), "new", self.args(_f(n, "arguments")))
+            ctor_name = _txt(_f(n, "constructor"))
+            ctor_args = self.args(_f(n, "arguments"))
+            root = ctor_name.partition(".")[0]
+            if root not in self.env and re.fullmatch(r"[\w$.]+", ctor_name):
+                target = self.ctx.resolve_name(ctor_name, self.fp)
+                if target and target.kind == "function":
+                    if target.file_path:
+                        self.ctx.files_read.append(target.file_path)
+                    if (body := _class_body_for_target(target, self.fp)) is not None:
+                        return Val("err", _is_login_error_class(body, self.ctx.error_status_map))
+            return self.unread(ctor_name, "new", ctor_args)
         parts = [self.ev(c) for c in _kids(n) if "type" not in c.type]
         if any(p.kind in _NEST_LIVE for p in parts):
             self.nest_unread()
@@ -1027,6 +1154,8 @@ class TypeScriptReader:
         a = self.ev(_f(n, "left"))
         if op in {"&&", "||", "??"}:
             if op == "??":
+                if tok_key := _token_key(a):
+                    self.tested_unread_tokens.add(tok_key)
                 if a == FOUND:
                     return CMP
                 if a.kind in _UNKNOWN_TRUTH or (a.kind in {"req", "res"} and a.data):
@@ -1230,6 +1359,8 @@ class TypeScriptReader:
                 self.ctx.verified_auth = True
                 self.seen.add("id")
                 self.reads_identity = True
+                if tok_key := _token_key(args[0]):
+                    self.verified_tokens.add(tok_key)
                 if target.symbol != "jsonwebtoken.verify":
                     return Val("promise", (False, Val("err", False)))
                 if any(a.kind != "obj" for a in args[2:]):
@@ -1384,10 +1515,12 @@ class TypeScriptReader:
             if self.ctx.framework.nest_guard:
                 raise _Exit("unresolved", UNDEF)
             return self.invoke(fn, args)
-        for i, (how, val, seen) in enumerate(found):
+        for i, (how, val, seen, tested_toks, ver_toks) in enumerate(found):
             last = i == len(found) - 1
             if last or (self._choose_kind("cmp") if "cmp" in seen else self.choose()):
                 self.seen |= seen
+                self.tested_unread_tokens |= tested_toks
+                self.verified_tokens |= ver_toks
                 if how == "return":
                     return val
                 raise _Exit(how, val)
@@ -1395,7 +1528,14 @@ class TypeScriptReader:
 
     def explore(self, fn: Val, args: list[Val]) -> list[Any] | None:
         """Every distinct ``(how, value, kinds seen)`` of a call; None if it changes the request."""
-        outer = (self.plan, self.pos, self.seen, self.cmp_prefixes)
+        outer = (
+            self.plan,
+            self.pos,
+            self.seen,
+            self.cmp_prefixes,
+            self.tested_unread_tokens,
+            self.verified_tokens,
+        )
         found: dict[str, list[Any]] = {}
         shared = self.env.maps[-1]
         before, sent, was_written = (
@@ -1407,6 +1547,7 @@ class TypeScriptReader:
         try:
             for _ in range(MAX_PATHS):
                 self.pos, self.seen, self.cmp_prefixes, self.here = 0, set(), [], ""
+                self.tested_unread_tokens, self.verified_tokens = set(), set()
                 try:
                     how, val = "return", self.invoke(fn, args)
                 except _Exit as left:
@@ -1417,8 +1558,10 @@ class TypeScriptReader:
                 if (self.code, self.sent, self.session_written) != (sent[0], sent[1], was_written):
                     return None
                 key = repr((how, val, "id" in self.seen, "cmp" in self.seen))
-                old = found.setdefault(key, [how, val, set()])
+                old = found.setdefault(key, [how, val, set(), set(), set()])
                 old[2].update(self.seen)
+                old[3].update(self.tested_unread_tokens)
+                old[4].update(self.verified_tokens)
                 if how == "unresolved":
                     return [tuple(old)]
                 while self.plan and not self.plan[-1]:
@@ -1426,12 +1569,19 @@ class TypeScriptReader:
                 if not self.plan:
                     return [tuple(v) for v in found.values()]
                 self.plan[-1] = False
-            return [("unresolved", UNDEF, set())]
+            return [("unresolved", UNDEF, set(), set(), set())]
         finally:
             shared.clear()
             shared.update(before)
             self.code, self.sent, self.sent_at, self.here = sent
-            self.plan, self.pos, self.seen, self.cmp_prefixes = outer
+            (
+                self.plan,
+                self.pos,
+                self.seen,
+                self.cmp_prefixes,
+                self.tested_unread_tokens,
+                self.verified_tokens,
+            ) = outer
 
     def library(self, lib: str, args: list[Val]) -> Val:
         """Configure a library guard: ``jwt({...})``, ``passport.authenticate('jwt', cb)``."""
@@ -1519,6 +1669,8 @@ class TypeScriptReader:
             return UNDEF
         if fn.kind == "next":
             if not self.test(args[0] if args else UNDEF):
+                if self.in_catch > 0:
+                    raise _Exit("unresolved", UNDEF)
                 raise _Exit("handler", UNDEF)
             self._set_sent(self.refuse(args[0].kind == "err" and args[0].data))
             return UNDEF
@@ -1701,7 +1853,7 @@ class TypeScriptReader:
         u = "unread" in kinds or any(v.kind == "req" and v.data in _UNREAD_ROOTS for v in vals)
         closes = closes or "cmp" in kinds
         # Still one login token only when nothing else went in.
-        sent = TOKEN if all(v.kind == "lit" or v == TOKEN for v in vals) else UNREAD
+        sent = TOKEN if all(v.kind == "lit" or _is_token(v) for v in vals) else UNREAD
         out = FOUND if "id" in kinds else sent if u else _blend(vals) if closes else UNKNOWN
         if out is not UNKNOWN and self.in_try and self.choose():
             self.seen.add(out.kind)
@@ -1719,7 +1871,7 @@ class TypeScriptReader:
     def from_caller(self, v: Val) -> bool:
         """A credential taken from the headers, cookies or session; never the body or query."""
         if v.kind != "req":
-            return v.kind == "id" or v in (CMP, TOKEN)
+            return v.kind == "id" or v == CMP or _is_token(v)
         name = str(v.data)
         return bool(_TOKEN_HEADER.match(name)) and not _NOT_LOGIN_HEADER.search(name)
 
@@ -2485,6 +2637,7 @@ def resolve_guards(
     reader: TypeScriptReader | None = None,
     route: str | None = None,
     hono: HonoProject | None = None,
+    error_status_map: dict[str, int] | None = None,
 ) -> AuthResolutionResult:
     """Combine an ordered list of guards into the route's login status."""
     files: list[str] = []
@@ -2508,7 +2661,13 @@ def resolve_guards(
                 o for o in old if all(_path_test(route or "", *q) == a for q, a in o[0].items())
             )
             if (hit := next(same, None)) is None:
-                ctx = _ResolveContext(resolve_name, framework, route, given=given)
+                ctx = _ResolveContext(
+                    resolve_name,
+                    framework,
+                    route,
+                    given=given,
+                    error_status_map=error_status_map or {},
+                )
                 hit = (
                     ctx.asked,
                     _run_guard(g, ctx, reader),
