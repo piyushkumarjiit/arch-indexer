@@ -887,3 +887,97 @@ func main() {
     )
     assert by_route["GET /a/x"]["login_status"] == AUTH_STATUS_PROTECTED
     assert by_route["GET /b/x"]["login_status"] == AUTH_STATUS_PROTECTED
+
+
+def test_fiber_bare_block_shadowing_and_expr_use_prefix_do_not_leak(tmp_path: Path) -> None:
+    """Bare lexical blocks and slice/expr Fiber Use prefixes must not leak guards to public routes."""
+    by_route = _index_go(
+        tmp_path,
+        "fiber_block_and_use_prefix",
+        {
+            "go.mod": "module example.com/fiberleak\n\ngo 1.22\n",
+            "main.go": """package main
+
+import "github.com/gofiber/fiber/v2"
+
+func RequireToken() fiber.Handler {
+\treturn func(c *fiber.Ctx) error {
+\t\tif c.Get("Authorization") == "" {
+\t\t\treturn c.SendStatus(fiber.StatusUnauthorized)
+\t\t}
+\t\treturn c.Next()
+\t}
+}
+
+func h(c *fiber.Ctx) error { return nil }
+
+func main() {
+\tapp := fiber.New()
+\tbase := "/api"
+\tapp.Use([]string{"/api", "/admin"}, RequireToken())
+\tapp.Use(base+"/v2", RequireToken())
+\tapp.Use(base[:2], RequireToken())
+\tapp.Get("/public", h)
+
+\tr := app.Group("/pub")
+\t{
+\t\tr := app.Group("/admin", RequireToken())
+\t\tr.Get("/secret", h)
+\t}
+\tr.Get("/open", h)
+
+\tg := app.Group("/guarded", RequireToken())
+\t{
+\t\tg = app.Group("/reassigned")
+\t}
+\tg.Get("/after", h)
+}
+""",
+        },
+    )
+    assert by_route["GET /public"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert by_route["GET /admin/secret"]["login_status"] == AUTH_STATUS_PROTECTED
+    open_ep = by_route.get("GET /pub/open") or by_route["GET /admin/open"]
+    assert open_ep["login_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert by_route["GET /reassigned/after"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+
+
+def test_helper_with_unrelated_same_named_ctx_param_is_not_guard(tmp_path: Path) -> None:
+    """Calling a helper with an unrelated param named c/w must not inherit caller HTTP ctx."""
+    by_route = _index_go(
+        tmp_path,
+        "helper_param_collision",
+        {
+            "go.mod": "module example.com/helpercoll\n\ngo 1.22\n",
+            "main.go": """package main
+
+import (
+\t"net/http"
+\t"github.com/gin-gonic/gin"
+)
+
+type MetricClient struct{}
+
+func (m *MetricClient) AbortWithStatus(code int) {}
+
+func logMetric(c *MetricClient) {
+\tc.AbortWithStatus(http.StatusUnauthorized)
+}
+
+func NotAGuard(c *gin.Context) {
+\t_ = c.GetHeader("Authorization")
+\tlogMetric(&MetricClient{})
+\tc.Next()
+}
+
+func h(c *gin.Context) {}
+
+func main() {
+\tr := gin.New()
+\tr.Use(NotAGuard)
+\tr.GET("/open", h)
+}
+""",
+        },
+    )
+    assert by_route["GET /open"]["login_status"] == AUTH_STATUS_NOT_DETERMINED

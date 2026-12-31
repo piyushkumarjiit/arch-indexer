@@ -1094,7 +1094,7 @@ def _analyze_guard_body(
                     elif depth < max_depth:
                         g = prog.callee(sub.child_by_field_name("function"), cur_fn)
                         if g is not None and g.body is not None and g.fq not in seen:
-                            g_ctx = set(cur_ctx)
+                            g_ctx: set[str] = set()
                             args = _args(sub)
                             for a_idx, a in enumerate(args):
                                 if (

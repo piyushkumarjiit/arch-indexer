@@ -1479,7 +1479,14 @@ def _verify_go_declarative_guards(
                             cur_mws.append(fq)
                 elif mname == "Use" and args:
                     if (
-                        args[0].type not in ("interpreted_string_literal", "raw_string_literal")
+                        args[0].type
+                        not in (
+                            "interpreted_string_literal",
+                            "raw_string_literal",
+                            "composite_literal",
+                            "binary_expression",
+                            "slice_expression",
+                        )
                         and not in_conditional
                     ):
                         for a in args:
@@ -1544,9 +1551,10 @@ def _verify_go_declarative_guards(
                     if body is not None and not _has_goto(body):
                         _walk_block(body, fn_routers, fn_types, False)
                 elif ch.type == "block":
-                    r_arg = dict(router_mws) if in_conditional else router_mws
-                    t_arg = dict(local_types) if in_conditional else local_types
-                    _walk_block(ch, r_arg, t_arg, in_conditional)
+                    _walk_block(ch, dict(router_mws), dict(local_types), in_conditional)
+                    for v in _assigned_lhs_names(ch):
+                        router_mws.pop(v, None)
+                        local_types.pop(v, None)
                 elif ch.type in ("for_statement", "select_statement"):
                     for v in _assigned_lhs_names(ch):
                         router_mws.pop(v, None)
