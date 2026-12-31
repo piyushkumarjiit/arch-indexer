@@ -238,7 +238,11 @@ def _unwrap_wrapped_handler(
 
 
 def _default_export_fqname(
-    root_node: Node, module_name: str, source_bytes: bytes
+    root_node: Node,
+    module_name: str,
+    source_bytes: bytes,
+    *,
+    allow_anonymous: bool = False,
 ) -> tuple[str | None, int]:
     """Return ``(fqname, line)`` for the module's ``export default`` symbol, if any."""
     local_lines: dict[str, int] | None = None
@@ -261,16 +265,19 @@ def _default_export_fqname(
                 name_node = sub.child_by_field_name("name")
                 if name_node is not None:
                     return f"{module_name}.{_get_node_text(name_node, source_bytes)}", line
-                return f"{module_name}.default#L{line}", line
+                if allow_anonymous:
+                    return f"{module_name}.default#L{line}", line
             elif sub.type in ("function", "function_expression", "arrow_function"):
-                return f"{module_name}.default#L{line}", line
+                if allow_anonymous:
+                    return f"{module_name}.default#L{line}", line
             elif sub.type == "call_expression":
                 if local_lines is None:
                     local_lines = _collect_local_callable_lines(root_node, source_bytes)
                 unwrapped = _unwrap_wrapped_handler(sub, local_lines, source_bytes)
                 if unwrapped is not None:
                     return f"{module_name}.{unwrapped[0]}", unwrapped[1]
-                return f"{module_name}.default#L{line}", line
+                if allow_anonymous:
+                    return f"{module_name}.default#L{line}", line
             elif sub.type == "identifier":
                 name = _get_node_text(sub, source_bytes)
                 if local_lines is None:
@@ -547,7 +554,9 @@ def _nextjs_app_api_routes(
         if segs and segs[-1] == "index":
             segs.pop()
         route_path = "/api/" + "/".join(segs) if segs else "/api"
-        fqname, line = _default_export_fqname(root_node, module_name, source_bytes)
+        fqname, line = _default_export_fqname(
+            root_node, module_name, source_bytes, allow_anonymous=True
+        )
         if fqname is None:
             return []
         handler_name = fqname.rsplit(".", 1)[-1]
