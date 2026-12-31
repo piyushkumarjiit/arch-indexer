@@ -4902,9 +4902,7 @@ class GoPlugin(LanguagePlugin):
             cobra_cmd_runs: dict[str, str] | None = None,
             enclosing_fq: str | None = None,
             non_router_vars: set[str] | None = None,
-            dispatch_tables: dict[
-                str, tuple[str, list[tuple[Node | None, dict[str, Node] | Node]]]
-            ]
+            dispatch_tables: dict[str, tuple[str, list[tuple[Node | None, dict[str, Node] | Node]]]]
             | None = None,
         ) -> None:
             if params_node is None:
@@ -5025,9 +5023,7 @@ class GoPlugin(LanguagePlugin):
                 call_pmw: list[str] = []
                 if e.handler_param is not None and e.handler_param < len(args):
                     h_arg = resolve_bound_node(args[e.handler_param]) or args[e.handler_param]
-                    h_name, h_fq = resolve_handler(
-                        h_arg, enclosing_fq, local_types, recv_struct_fq
-                    )
+                    h_name, h_fq = resolve_handler(h_arg, enclosing_fq, local_types, recv_struct_fq)
                     _, h_wrappers = _unwrap_net_http_handler(h_arg, source_bytes)
                     call_mw = _middleware_names(h_wrappers, source_bytes, raw_imports_by_local)
                     call_pmw = proven_names(h_wrappers, local_types, recv_struct_fq)
@@ -5068,7 +5064,13 @@ class GoPlugin(LanguagePlugin):
                                         ep_auth_syms.append(m)
                                     if is_p and m not in ep_proven_syms:
                                         ep_proven_syms.append(m)
-                            for m in (*ep_proven_syms, *e.auth_mw, *e.proven_mw, *call_mw, *call_pmw):
+                            for m in (
+                                *ep_proven_syms,
+                                *e.auth_mw,
+                                *e.proven_mw,
+                                *call_mw,
+                                *call_pmw,
+                            ):
                                 if m not in ep_auth_syms:
                                     ep_auth_syms.append(m)
                             for m in (*e.proven_mw, *call_pmw):
