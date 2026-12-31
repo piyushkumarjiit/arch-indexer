@@ -744,6 +744,8 @@ def detect_framework_coverage(
     for ep in entrypoint_rows:
         if str(ep.get("kind") or "").lower() != "http":
             continue
+        if "<unknown>" in str(ep.get("route_or_trigger") or ""):
+            continue
         orig_file = str(ep.get("file_path") or "")
         ep_file = orig_file
         uid = file_to_unit.get(ep_file)

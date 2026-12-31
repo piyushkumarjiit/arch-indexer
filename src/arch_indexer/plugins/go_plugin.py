@@ -5001,19 +5001,18 @@ class GoPlugin(LanguagePlugin):
                     if isinstance(p, int) and p != e.variadic_param
                 }
                 vals = {p: eval_str(args[p]) if p < len(args) else None for p in need}
-                path_unknown = any(v is None for v in vals.values())
+                fixed_unknown = any(v is None for v in vals.values())
                 fixed = {p: (v if v is not None else "<unknown>") for p, v in vals.items()}
                 if e.variadic_param is not None:
-                    subs_list = []
+                    subs_list: list[tuple[dict[int, str], bool]] = []
                     for a in args[e.variadic_param :]:
                         s = eval_str(a)
                         if s is None:
-                            path_unknown = True
-                            subs_list.append({**fixed, e.variadic_param: "<unknown>"})
+                            subs_list.append(({**fixed, e.variadic_param: "<unknown>"}, True))
                         else:
-                            subs_list.append({**fixed, e.variadic_param: s})
+                            subs_list.append(({**fixed, e.variadic_param: s}, fixed_unknown))
                 else:
-                    subs_list = [fixed]
+                    subs_list = [(fixed, fixed_unknown)]
                 if not subs_list:
                     continue
                 call_mw: list[str] = []
@@ -5032,7 +5031,7 @@ class GoPlugin(LanguagePlugin):
                 else:
                     h_fq = enclosing_fq
                     h_name = enclosing_fq.rsplit(".", 1)[-1] if enclosing_fq else "handler"
-                for subs in subs_list:
+                for subs, entry_path_unknown in subs_list:
                     cur = ""
                     for pt in e.prefix_tmpls:
                         cur = _join_route(cur, _render_tmpl(pt, subs))
@@ -5049,7 +5048,7 @@ class GoPlugin(LanguagePlugin):
                         base_nid, inline_pfx, inline_known, sub_route, call_node.start_byte
                     ):
                         route = cp.full_path
-                        if path_unknown or cp.prefix_unknown or not cp.login_decidable:
+                        if entry_path_unknown or cp.prefix_unknown or not cp.login_decidable:
                             ep_auth_syms: list[str] = []
                             ep_auth_status = AUTH_STATUS_NOT_DETERMINED
                             ep_auth_reason: str | None = AUTH_REASON_UNRESOLVED_GUARD
@@ -5846,19 +5845,7 @@ class GoPlugin(LanguagePlugin):
         path_unknown = raw_pat is None
         if path_unknown:
             if not fw and "net/http" not in raw_imports_by_local.get(recv, ""):
-                if recv in non_router_vars:
-                    return
-                hnode = rc.handler
-                is_plausible_handler = hnode is not None and (
-                    hnode.type in ("func_literal", "selector_expression", "call_expression")
-                    or (
-                        hnode.type == "identifier"
-                        and resolve_fn_node is not None
-                        and resolve_fn_node(hnode, local_types, recv_struct_fq)[1]
-                    )
-                )
-                if not is_plausible_handler:
-                    return
+                return
             raw_pat = "<unknown>"
         if (
             not path_unknown

@@ -269,9 +269,96 @@ func main() {
         ],
         entrypoint_rows=eps,
     )
-    assert not any(
-        d["reason"] in ("framework_detected_no_routes", "low_route_coverage") for d in diags
+    assert any(d["reason"] == "framework_detected_no_routes" for d in diags)
+
+
+def test_untyped_non_router_calls_not_emitted_as_unknown_routes(tmp_path: Path) -> None:
+    """Untyped non-HTTP calls in files importing chi/gin/echo do not emit /<unknown> routes."""
+    eps, _ = _index_go(
+        tmp_path,
+        "untyped_non_router",
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": """package main
+
+import (
+\t"context"
+\t"net/http"
+\t"os"
+\t"github.com/go-chi/chi/v5"
+)
+
+type Req struct{ ID string }
+type Obj struct{ Key string }
+
+func handleReal(w http.ResponseWriter, r *http.Request) {}
+
+func doWork(ctx context.Context, r chi.Router, req Req, obj Obj) {
+\tstore, cache := getStores()
+\tstore.Get(ctx, req.ID)
+\tcache.Delete(ctx, obj.Key)
+\tr.Get(os.Getenv("DYN_ROUTE"), handleReal)
+}
+""",
+        },
     )
+    assert len(eps) == 1
+    assert eps[0]["method"] == "GET"
+    assert eps[0]["route_or_trigger"] == "/<unknown>"
+    assert eps[0]["symbol_fqname"] == "main.handleReal"
+
+
+def test_variadic_helper_unknown_does_not_taint_literal_routes(tmp_path: Path) -> None:
+    """A non-literal variadic arg does not downgrade sibling literal routes in the same call."""
+    eps, _ = _index_go(
+        tmp_path,
+        "variadic_partial",
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": """package main
+
+import (
+\t"net/http"
+\t"os"
+\t"github.com/go-chi/chi/v5"
+)
+
+func requireAuth(next http.Handler) http.Handler {
+\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+\t\tif r.Header.Get("Authorization") == "" {
+\t\t\thttp.Error(w, "unauthorized", http.StatusUnauthorized)
+\t\t\treturn
+\t\t}
+\t\tnext.ServeHTTP(w, r)
+\t})
+}
+
+func sharedHandler(w http.ResponseWriter, r *http.Request) {}
+
+func registerAll(r chi.Router, h http.HandlerFunc, paths ...string) {
+\tfor _, p := range paths {
+\t\tr.Get(p, h)
+\t}
+}
+
+func setup(r chi.Router) {
+\tr.Use(requireAuth)
+\tregisterAll(r, sharedHandler, "/known", os.Getenv("DYN_PATH"))
+}
+""",
+        },
+    )
+    by_route = {ep["route_or_trigger"]: ep for ep in eps}
+    assert "/known" in by_route
+    known_ep = by_route["/known"]
+    assert known_ep["confidence"] == "exact"
+    assert known_ep["auth_status"] == AUTH_STATUS_PROTECTED
+    assert "requireAuth" in known_ep["auth_symbols_json"]
+
+    assert "/<unknown>" in by_route
+    unk_ep = by_route["/<unknown>"]
+    assert unk_ep["confidence"] == "partial"
+    assert unk_ep["auth_status"] == AUTH_STATUS_NOT_DETERMINED
 
 
 def test_helper_callsite_handler_middleware_preserved(tmp_path: Path) -> None:
