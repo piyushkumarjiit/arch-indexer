@@ -729,7 +729,9 @@ func main() {
 
 
 def test_go_guard_false_positive_bypasses_stay_open(tmp_path: Path) -> None:
-    """Uncalled closures, loops, non-returning status calls, and else-only Gin refusals stay open."""
+    """Uncalled closures, loops, non-returning status calls, and else-only Gin
+    refusals stay open.
+    """
     by_route = _index_go(
         tmp_path,
         "guard_bypasses",
