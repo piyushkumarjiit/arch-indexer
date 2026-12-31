@@ -1786,6 +1786,8 @@ class _ModuleFacts:
     admin_get_urls: dict[str, list[Node]] = field(default_factory=dict)
     # Django admin.register(Model, AdminCls) calls: (model_name, admin_cls_expr)
     admin_registrations: list[tuple[str, str]] = field(default_factory=list)
+    # 1-based definition line for module-level functions/classes and ``Class.method``
+    symbol_lines: dict[str, int] = field(default_factory=dict)
 
 
 def _unwrap_return_type(node: Node, source: bytes) -> tuple[bool, str] | None:
@@ -2228,11 +2230,12 @@ def _gather_module_facts(
             name_node = node.child_by_field_name("name")
             if name_node is not None:
                 fn_name = _get_node_text(name_node, source_bytes)
+                qual = f"{class_scope}.{fn_name}" if class_scope else fn_name
+                facts.symbol_lines.setdefault(qual, node.start_point[0] + 1)
                 ret_node = node.child_by_field_name("return_type")
                 if ret_node is not None:
                     ret_info = _unwrap_return_type(ret_node, source_bytes)
                     if ret_info is not None:
-                        qual = f"{class_scope}.{fn_name}" if class_scope else fn_name
                         facts.return_types.setdefault(qual, ret_info)
                 if module_level:
                     params_node = node.child_by_field_name("parameters")
@@ -2359,6 +2362,7 @@ def _gather_module_facts(
             name_node = node.child_by_field_name("name")
             if name_node is not None:
                 cls_name = _get_node_text(name_node, source_bytes)
+                facts.symbol_lines.setdefault(cls_name, node.start_point[0] + 1)
                 if (
                     cls_name in facts.classes
                     or cls_name in facts.bindings
@@ -3198,6 +3202,48 @@ class _Resolver:
                     return cand
         return target
 
+    def _resolve_star_import_symbol(
+        self, module: str, sym: str, depth: int = 0, seen: frozenset[str] = frozenset()
+    ) -> _Target | None:
+        """Follow ``from <mod> import *`` chains to the module defining ``sym``."""
+        if depth > MAX_RESOLVE_DEPTH or module in seen:
+            return None
+        facts = self.facts(module)
+        if facts is None:
+            return None
+        if sym in facts.classes or sym in facts.functions or sym in facts.variables:
+            return ("internal", module, sym)
+        if not facts.star_imports:
+            return None
+        next_seen = seen | {module}
+        for raw_mod in sorted(facts.star_imports):
+            if raw_mod.startswith("."):
+                dots = len(raw_mod) - len(raw_mod.lstrip("."))
+                tail = raw_mod[dots:]
+                pkg_parts = facts.importable.split(".")
+                if not facts.is_package:
+                    pkg_parts = pkg_parts[:-1]
+                up = dots - 1
+                if up > len(pkg_parts):
+                    continue
+                base = pkg_parts[: len(pkg_parts) - up] if up else pkg_parts
+                abs_mod = ".".join([*base, tail]) if tail else ".".join(base)
+            else:
+                abs_mod = raw_mod
+            cand_t = self.resolve_django_module(abs_mod, facts)
+            if cand_t is None or cand_t[0] not in ("module", "internal"):
+                continue
+            cand_mod = cand_t[1]
+            hit = self._resolve_star_import_symbol(cand_mod, sym, depth + 1, next_seen)
+            if hit is not None:
+                return hit
+            cand_facts = self.facts(cand_mod)
+            if cand_facts is not None and sym in cand_facts.bindings:
+                res = self.resolve_django_symbol(cand_mod, sym, depth + 1)
+                if res is not None and res[0] == "internal":
+                    return res
+        return None
+
     def resolve_django_symbol(self, module: str, text: str, depth: int = 0) -> _Target | None:
         """Resolve ``text`` in ``module``, falling back to package-root stripped Django modules."""
         if depth > MAX_RESOLVE_DEPTH:
@@ -3205,6 +3251,10 @@ class _Resolver:
         target = self.resolve(module, text, depth)
         if target is not None and target[0] == "internal":
             return target
+        if target is None and "." not in text:
+            star_hit = self._resolve_star_import_symbol(module, text, depth + 1)
+            if star_hit is not None:
+                return star_hit
         mod_facts = self.facts(module)
         if mod_facts is None:
             return target
@@ -3218,8 +3268,43 @@ class _Resolver:
             mod_part, sym_part = fq.rsplit(".", 1)
             pkg_t = self.resolve_django_module(mod_part, mod_facts)
             if pkg_t is not None and pkg_t[0] in ("module", "internal"):
+                star_hit = self._resolve_star_import_symbol(pkg_t[1], sym_part, depth + 1)
+                if star_hit is not None:
+                    return star_hit
+                pkg_facts = self.facts(pkg_t[1])
+                if pkg_t[1] != module and pkg_facts is not None and sym_part in pkg_facts.bindings:
+                    bound_hit = self.resolve_django_symbol(pkg_t[1], sym_part, depth + 1)
+                    if bound_hit is not None and bound_hit[0] == "internal":
+                        return bound_hit
                 return ("internal", pkg_t[1], sym_part)
+            stripped_hit = self._resolve_stripped_prefix_symbol(mod_part, sym_part, module, depth)
+            if stripped_hit is not None:
+                return stripped_hit
         return target
+
+    def _resolve_stripped_prefix_symbol(
+        self, mod_part: str, sym_part: str, module: str, depth: int
+    ) -> _Target | None:
+        """Resolve ``pkg.rest`` imports whose leading package is outside the indexed tree.
+
+        Only succeeds when ``rest`` is an internal module that defines or re-exports ``sym_part``,
+        so unrelated external imports never get attributed to local files.
+        """
+        if "." not in mod_part:
+            return None
+        rest = mod_part.split(".", 1)[1]
+        cand = self.resolve_dotted(rest)
+        if cand is None or cand[0] not in ("module", "internal") or cand[1] == module:
+            return None
+        star_hit = self._resolve_star_import_symbol(cand[1], sym_part, depth + 1)
+        if star_hit is not None:
+            return star_hit
+        cand_facts = self.facts(cand[1])
+        if cand_facts is not None and sym_part in cand_facts.bindings:
+            bound_hit = self.resolve_django_symbol(cand[1], sym_part, depth + 1)
+            if bound_hit is not None and bound_hit[0] == "internal":
+                return bound_hit
+        return None
 
     def resolve_factory_return(self, target: _Target, depth: int = 0) -> _Target | None:
         """Resolve an internal factory function target to its returned router/app target."""
@@ -7186,6 +7271,18 @@ class PythonPlugin(LanguagePlugin):
                         names = re.findall(r"[^\W\d][\w.]*", given.replace(".as_view", ""))
                         swapped = any(resolver.replaced(module_name, x) for x in names)
                         args = module_name, _as_view_call(view_node, source_bytes)
+                        view_mod, view_sym = (
+                            handler_fqname.rsplit(".", 1)
+                            if "." in handler_fqname
+                            else ("", handler_fqname)
+                        )
+                        target_file = resolver.paths.get(view_mod, rel_path)
+                        target_facts = resolver.facts(view_mod) if target_file != rel_path else None
+                        target_line = (
+                            target_facts.symbol_lines.get(view_sym, call_node.start_point[0] + 1)
+                            if target_facts is not None
+                            else call_node.start_point[0] + 1
+                        )
                         seen_paths: set[tuple[str, str]] = set()
                         for prefixes, _ in prefix_variants:
                             full_route = _join_route_paths(*prefixes, norm_route)
@@ -7204,8 +7301,11 @@ class PythonPlugin(LanguagePlugin):
                                         "name": handler_name,
                                         "method": m,
                                         "route_or_trigger": full_route,
-                                        "file_path": rel_path,
-                                        "line": call_node.start_point[0] + 1,
+                                        "file_path": target_file,
+                                        "source_file": rel_path
+                                        if target_file != rel_path
+                                        else None,
+                                        "line": target_line,
                                         "symbol_fqname": handler_fqname,
                                         "auth_symbols_json": json.dumps(symbols),
                                         "auth_evidence": (
@@ -7289,6 +7389,8 @@ class PythonPlugin(LanguagePlugin):
                             for v in act_vs
                         ]
                     )
+                    vs_target_file = resolver.paths.get(vs_mod, rel_path)
+                    vs_facts = resolver.facts(vs_mod) if vs_target_file != rel_path else None
                     for prefixes, _ in r_prefixes:
                         for sub_p, v, nm, fq, act in specs:
                             symbols, evidences, reason = [], [], None
@@ -7296,14 +7398,29 @@ class PythonPlugin(LanguagePlugin):
                                 symbols, evidences, reason = resolver.drf_login_with_evidence(
                                     (vs_mod, vs_name), v, act
                                 )
+                            sym_key = (
+                                f"{vs_name}.{act}"
+                                if vs_facts is not None
+                                and act
+                                and f"{vs_name}.{act}" in vs_facts.symbol_lines
+                                else vs_name
+                            )
+                            vs_line = (
+                                vs_facts.symbol_lines.get(sym_key, reg_line)
+                                if vs_facts is not None
+                                else reg_line
+                            )
                             add_entrypoint(
                                 {
                                     "kind": "http",
                                     "name": nm,
                                     "method": v,
                                     "route_or_trigger": _join_route_paths(*prefixes, sub_p),
-                                    "file_path": rel_path,
-                                    "line": reg_line,
+                                    "file_path": vs_target_file,
+                                    "source_file": (
+                                        rel_path if vs_target_file != rel_path else None
+                                    ),
+                                    "line": vs_line,
                                     "symbol_fqname": fq,
                                     "auth_symbols_json": json.dumps(symbols),
                                     "auth_evidence": json.dumps(evidences) if symbols else None,
