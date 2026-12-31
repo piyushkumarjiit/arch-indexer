@@ -421,18 +421,22 @@ class DrfReader(DrfViews):
             )
         return False
 
-    def _is_auth_read(self, n: Node | None, fp: str, req: str) -> bool:
+    def _is_auth_read(
+        self, n: Node | None, fp: str, req: str, *, none_on_missing: bool = False
+    ) -> bool:
         """Whether ``n`` reads an auth header or HTTP_ META key without a non-empty default."""
         if n is None:
             return False
         if n.type == "parenthesized_expression" and _kids(n):
-            return self._is_auth_read(_kids(n)[0], fp, req)
+            return self._is_auth_read(_kids(n)[0], fp, req, none_on_missing=none_on_missing)
         if n.type != "call":
             return False
         fn_node = _f(n, "function")
         fn_txt = flat(fn_node)
         args = _kids(_f(n, "arguments"))
         if fn_txt.endswith(".split") and not args and fn_node is not None:
+            if none_on_missing:
+                return False
             return self._is_auth_read(_f(fn_node, "object"), fp, req)
         if (
             self.cls_named(fn_txt, fp)
@@ -440,7 +444,7 @@ class DrfReader(DrfViews):
             and self.fixed(fn_txt, fp, 1)
             and [flat(a) for a in args] == [req]
         ):
-            return True
+            return not none_on_missing
         if fn_txt in {f"{req}.headers.get", f"{req}.META.get"} and 1 <= len(args) <= 2:
             if not _is_text(args[0]):
                 return False
@@ -449,11 +453,15 @@ class DrfReader(DrfViews):
                 return False
             if len(args) == 2:
                 d = args[1]
-                return d.type == "none" or (_is_text(d) and _txt(d).strip("\"'") == "")
+                return d.type == "none" or (
+                    not none_on_missing and _is_text(d) and _txt(d).strip("\"'") == ""
+                )
             return True
         return False
 
-    def _helper_reads_auth(self, cls: Cls, name: str) -> bool:
+    def _helper_reads_auth(
+        self, cls: Cls, name: str, *, none_on_missing: bool = False
+    ) -> bool:
         """Whether ``cls.name(self, request)`` returns only auth header reads or ``None``."""
         hit = self.find(cls, name)
         if hit is None or hit[2] is None:
@@ -483,6 +491,8 @@ class DrfReader(DrfViews):
             return False
         read_vars: set[str] = set()
         for n in body:
+            if n.type == "pass_statement":
+                continue
             if n.type == "expression_statement" and len(_kids(n)) == 1:
                 assign = _kids(n)[0]
                 if assign.type == "assignment" and not _f(assign, "type"):
@@ -490,15 +500,21 @@ class DrfReader(DrfViews):
                     if (
                         var.isidentifier()
                         and var not in names
-                        and self._is_auth_read(_f(assign, "right"), fp, req)
+                        and self._is_auth_read(
+                            _f(assign, "right"), fp, req, none_on_missing=none_on_missing
+                        )
                     ):
                         read_vars.add(var)
                         continue
-            if not any(c.type == "return_statement" for c in _walk(n)):
-                continue
             if n.type == "if_statement" and not _f(n, "alternative"):
-                then = _kids(_f(n, "consequence"))
-                if len(then) == 1 and then[0].type == "return_statement":
+                then = [
+                    c for c in _kids(_f(n, "consequence")) if not only_text(c) and c.type != "comment"
+                ]
+                if (
+                    len(then) == 1
+                    and then[0].type == "return_statement"
+                    and self._safe_helper_cond(_f(n, "condition"), read_vars, fp, req)
+                ):
                     continue
             if n.type != "return_statement":
                 return False
@@ -509,11 +525,45 @@ class DrfReader(DrfViews):
             rkids = _kids(r)
             if not rkids or rkids[0].type == "none":
                 continue
-            if self._is_read_var_expr(rkids[0], read_vars):
+            if len(rkids) != 1:
+                return False
+            if (
+                rkids[0].type == "identifier"
+                and _txt(rkids[0]) in read_vars
+                or (not none_on_missing and self._is_read_var_expr(rkids[0], read_vars))
+            ):
                 continue
-            if not self._is_auth_read(rkids[0], fp, req):
+            if not self._is_auth_read(
+                rkids[0], fp, req, none_on_missing=none_on_missing
+            ):
                 return False
         return True
+
+    def _safe_helper_cond(
+        self, cond: Node | None, read_vars: set[str], fp: str, req: str
+    ) -> bool:
+        while cond is not None and cond.type == "parenthesized_expression" and _kids(cond):
+            cond = _kids(cond)[0]
+        if cond is None:
+            return False
+        if cond.type == "not_operator" and len(_kids(cond)) == 1:
+            cond = _kids(cond)[0]
+        elif (
+            cond.type == "comparison_operator"
+            and len(_kids(cond)) == 2
+            and _kids(cond)[1].type == "none"
+        ):
+            cond = _kids(cond)[0]
+        return self._is_read_var_expr(cond, read_vars) or self._is_auth_read(cond, fp, req)
+
+    def _is_const_index(self, n: Node) -> bool:
+        if n.type == "integer":
+            return True
+        if n.type == "unary_operator" and len(_kids(n)) == 1:
+            return _kids(n)[0].type == "integer"
+        if n.type == "slice":
+            return all(self._is_const_index(k) for k in _kids(n))
+        return False
 
     def _is_read_var_expr(self, n: Node, read_vars: set[str]) -> bool:
         """Whether ``n`` is ``var``, ``var.strip()``, or ``var[...].strip()``."""
@@ -526,7 +576,13 @@ class DrfReader(DrfViews):
             return obj is not None and self._is_read_var_expr(obj, read_vars)
         if n.type == "subscript":
             val = _f(n, "value")
-            return val is not None and self._is_read_var_expr(val, read_vars)
+            idxs = [c for c in _kids(n) if c != val]
+            return (
+                val is not None
+                and bool(idxs)
+                and all(self._is_const_index(c) for c in idxs)
+                and self._is_read_var_expr(val, read_vars)
+            )
         return n.type == "identifier" and _txt(n) in read_vars
 
     def _gives_none_direct(
@@ -549,17 +605,7 @@ class DrfReader(DrfViews):
         x, rhs = _txt(_f(assign, "left")), _f(assign, "right")
         if not x.isidentifier() or x in names or rhs is None:
             return False
-        ok = self._is_auth_read(rhs, fp, names[1])
-        if not ok and rhs.type == "call":
-            fn_txt = flat(_f(rhs, "function"))
-            args = _kids(_f(rhs, "arguments"))
-            if fn_txt.startswith(f"{names[0]}.") and [flat(a) for a in args] == [names[1]]:
-                hname = fn_txt.removeprefix(f"{names[0]}.")
-                if hname.isidentifier() and self._helper_reads_auth(cls, hname):
-                    ok = True
-                    if helpers is not None:
-                        helpers.add(hname)
-        if not ok or second.type != "if_statement" or not _quits(second):
+        if second.type != "if_statement" or not _quits(second):
             return False
         cond = _f(second, "condition")
         while cond is not None and cond.type == "parenthesized_expression" and _kids(cond):
@@ -572,7 +618,23 @@ class DrfReader(DrfViews):
             cond = _f(cond, "left")
             while cond is not None and cond.type == "parenthesized_expression" and _kids(cond):
                 cond = _kids(cond)[0]
-        return flat(cond) in {f"not {x}", f"{x} is None"}
+        cond_txt = flat(cond)
+        if cond_txt not in {f"not {x}", f"{x} is None"}:
+            return False
+        none_on_missing = cond_txt == f"{x} is None"
+        ok = self._is_auth_read(rhs, fp, names[1], none_on_missing=none_on_missing)
+        if not ok and rhs.type == "call":
+            fn_txt = flat(_f(rhs, "function"))
+            args = _kids(_f(rhs, "arguments"))
+            if fn_txt.startswith(f"{names[0]}.") and [flat(a) for a in args] == [names[1]]:
+                hname = fn_txt.removeprefix(f"{names[0]}.")
+                if hname.isidentifier() and self._helper_reads_auth(
+                    cls, hname, none_on_missing=none_on_missing
+                ):
+                    ok = True
+                    if helpers is not None:
+                        helpers.add(hname)
+        return ok
 
     def asks_settings(self, cls: Cls) -> bool:
         """Whether a function only tells whether a setting is on."""

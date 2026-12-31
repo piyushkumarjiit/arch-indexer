@@ -500,3 +500,260 @@ def test_direct_base_authentication_helper_and_bad_default(tmp_path: Path) -> No
             ),
         },
     ) == {"GET": "not_determined"}
+
+
+def test_direct_base_auth_helper_rebind_and_is_none_on_empty_rejected(tmp_path: Path) -> None:
+    cases = {
+        "rebind": (
+            "    def _extract_key(self, request):\n"
+            "        token = request.headers.get('Authorization')\n"
+            "        if not token:\n"
+            "            token = 'guest-token'\n"
+            "        return token\n"
+            "    def authenticate(self, request):\n"
+            "        raw = self._extract_key(request)\n"
+            "        if not raw:\n"
+            "            return None\n"
+            "        return ('guest', None)\n"
+        ),
+        "sub_call": (
+            "    def _extract_key(self, request):\n"
+            "        token = request.headers.get('Authorization')\n"
+            "        return token[side_effect()]\n"
+            "    def authenticate(self, request):\n"
+            "        raw = self._extract_key(request)\n"
+            "        if not raw:\n"
+            "            return None\n"
+            "        return ('guest', None)\n"
+        ),
+        "is_none_empty_default": (
+            "    def authenticate(self, request):\n"
+            "        raw = request.headers.get('Authorization', '')\n"
+            "        if raw is None:\n"
+            "            return None\n"
+            "        return ('guest', None)\n"
+        ),
+        "is_none_get_auth_header": (
+            "    def authenticate(self, request):\n"
+            "        raw = get_authorization_header(request)\n"
+            "        if raw is None:\n"
+            "            return None\n"
+            "        return ('guest', None)\n"
+        ),
+        "is_none_split": (
+            "    def authenticate(self, request):\n"
+            "        parts = request.headers.get('Authorization', '').split()\n"
+            "        if parts is None:\n"
+            "            return None\n"
+            "        return ('guest', None)\n"
+        ),
+    }
+    for name, body in cases.items():
+        assert _statuses(
+            tmp_path / name,
+            {
+                **BASE,
+                "proj/settings.py": SETTINGS,
+                "app/__init__.py": "",
+                "app/views.py": (
+                    "from rest_framework.authentication import BaseAuthentication, get_authorization_header\n"
+                    "from rest_framework.permissions import IsAuthenticated\n"
+                    "from rest_framework.response import Response\n"
+                    "from rest_framework.views import APIView\n"
+                    "def side_effect(): return 0\n"
+                    "class BypassAuth(BaseAuthentication):\n"
+                    + body
+                    + "class ItemView(APIView):\n"
+                    "    authentication_classes = [BypassAuth]\n"
+                    "    permission_classes = [IsAuthenticated]\n"
+                    "    def get(self, request): return Response('ok')\n"
+                ),
+            },
+        ) == {"GET": "not_determined"}
+
+
+def test_passthrough_handler_and_exc_mapper_bypasses_rejected(tmp_path: Path) -> None:
+    view_py = (
+        "from rest_framework.permissions import IsAuthenticated\n"
+        "from rest_framework.response import Response\n"
+        "from rest_framework.views import APIView\n"
+        "class ItemView(APIView):\n"
+        "    permission_classes = [IsAuthenticated]\n"
+        "    def get(self, request): return Response('ok')\n"
+    )
+    bad_handlers = {
+        "kwarg": (
+            "from rest_framework.views import exception_handler as drf_handler\n"
+            "def normalize(**kw): pass\n"
+            "def custom_handler(exc, context):\n"
+            "    response = drf_handler(exc, context)\n"
+            "    normalize(resp=response)\n"
+            "    return response\n"
+        ),
+        "alias": (
+            "from rest_framework.views import exception_handler as drf_handler\n"
+            "def make_ok(r): pass\n"
+            "def custom_handler(exc, context):\n"
+            "    response = drf_handler(exc, context)\n"
+            "    r = response\n"
+            "    make_ok(r)\n"
+            "    return response\n"
+        ),
+        "ctx_param": (
+            "from rest_framework.views import exception_handler as drf_handler\n"
+            "def make_ok(c): pass\n"
+            "def custom_handler(exc, ctx):\n"
+            "    response = drf_handler(exc, ctx)\n"
+            "    make_ok(ctx)\n"
+            "    return response\n"
+        ),
+        "else_return_none": (
+            "from rest_framework.views import exception_handler as drf_handler\n"
+            "def custom_handler(exc, context):\n"
+            "    response = drf_handler(exc, context)\n"
+            "    if response is None:\n"
+            "        pass\n"
+            "    else:\n"
+            "        return None\n"
+            "    return response\n"
+        ),
+        "mapper_object": (
+            "from builtins import object as O\n"
+            "from rest_framework.views import exception_handler as drf_handler\n"
+            "def to_api(exc):\n"
+            "    if isinstance(exc, O):\n"
+            "        return None\n"
+            "    return exc\n"
+            "def custom_handler(exc, context):\n"
+            "    exc = to_api(exc)\n"
+            "    return drf_handler(exc, context)\n"
+        ),
+        "mapper_perm_denied": (
+            "from django.core.exceptions import PermissionDenied\n"
+            "from rest_framework.views import exception_handler as drf_handler\n"
+            "def to_api(exc):\n"
+            "    if isinstance(exc, PermissionDenied):\n"
+            "        return None\n"
+            "    return exc\n"
+            "def custom_handler(exc, context):\n"
+            "    exc = to_api(exc)\n"
+            "    return drf_handler(exc, context)\n"
+        ),
+        "mapper_unresolved": (
+            "from unknown_pkg import Something\n"
+            "from rest_framework.views import exception_handler as drf_handler\n"
+            "def to_api(exc):\n"
+            "    if isinstance(exc, Something):\n"
+            "        return None\n"
+            "    return exc\n"
+            "def custom_handler(exc, context):\n"
+            "    exc = to_api(exc)\n"
+            "    return drf_handler(exc, context)\n"
+        ),
+        "mapper_drf_subclass": (
+            "from rest_framework.exceptions import NotAuthenticated\n"
+            "from rest_framework.views import exception_handler as drf_handler\n"
+            "class MyAuth(NotAuthenticated): pass\n"
+            "def to_api(exc):\n"
+            "    if isinstance(exc, MyAuth):\n"
+            "        return None\n"
+            "    return exc\n"
+            "def custom_handler(exc, context):\n"
+            "    exc = to_api(exc)\n"
+            "    return drf_handler(exc, context)\n"
+        ),
+    }
+    for name, exc_py in bad_handlers.items():
+        assert _statuses(
+            tmp_path / name,
+            {
+                **BASE,
+                "proj/settings.py": "REST_FRAMEWORK = {'EXCEPTION_HANDLER': 'app.exc.custom_handler'}\n",
+                "app/__init__.py": "",
+                "app/exc.py": exc_py,
+                "app/views.py": view_py,
+            },
+        ) == {"GET": "not_determined"}
+
+
+def test_std_err_unsafe_subclass_and_and_rhs_rejected(tmp_path: Path) -> None:
+    view_py = (
+        "from rest_framework.permissions import IsAuthenticated\n"
+        "from rest_framework.response import Response\n"
+        "from rest_framework.views import APIView\n"
+        "class ItemView(APIView):\n"
+        "    permission_classes = [IsAuthenticated]\n"
+        "    def get(self, request): return Response('ok')\n"
+    )
+    settings_py = (
+        "REST_FRAMEWORK = {'EXCEPTION_HANDLER': 'drf_standardized_errors.handler.exception_handler'}\n"
+        "DRF_STANDARDIZED_ERRORS = {'EXCEPTION_HANDLER_CLASS': 'app.exc.CustomHandler'}\n"
+    )
+    bad_exc = {
+        "ok_status": (
+            "from drf_standardized_errors.handler import ExceptionHandler\n"
+            "from rest_framework.exceptions import APIException, NotAuthenticated\n"
+            "class OkExc(APIException):\n"
+            "    status_code = 200\n"
+            "class CustomHandler(ExceptionHandler):\n"
+            "    def convert_known_exceptions(self, exc):\n"
+            "        if isinstance(exc, NotAuthenticated):\n"
+            "            return OkExc()\n"
+            "        return super().convert_known_exceptions(exc)\n"
+        ),
+        "and_rhs": (
+            "from drf_standardized_errors.handler import ExceptionHandler\n"
+            "class DomainErr(Exception): pass\n"
+            "def make_ok(e): pass\n"
+            "class CustomHandler(ExceptionHandler):\n"
+            "    def convert_known_exceptions(self, exc):\n"
+            "        if isinstance(exc, DomainErr) and make_ok(exc):\n"
+            "            pass\n"
+            "        return super().convert_known_exceptions(exc)\n"
+        ),
+    }
+    for name, exc_py in bad_exc.items():
+        assert _statuses(
+            tmp_path / name,
+            {
+                **BASE,
+                "proj/settings.py": settings_py,
+                "app/__init__.py": "",
+                "app/exc.py": exc_py,
+                "app/views.py": view_py,
+            },
+        ) == {"GET": "not_determined"}
+
+
+def test_renderer_var_cycle_does_not_crash(tmp_path: Path) -> None:
+    view_py = (
+        "from rest_framework.permissions import IsAuthenticated\n"
+        "from rest_framework.response import Response\n"
+        "from rest_framework.views import APIView\n"
+        "class ItemView(APIView):\n"
+        "    permission_classes = [IsAuthenticated]\n"
+        "    def get(self, request): return Response('ok')\n"
+    )
+    for name, settings_py in {
+        "mutual": (
+            "A = B\n"
+            "B = A\n"
+            "REST_FRAMEWORK = {'DEFAULT_RENDERER_CLASSES': A}\n"
+        ),
+        "self_cond": (
+            "DEBUG = False\n"
+            "RENDERERS = ['rest_framework.renderers.JSONRenderer']\n"
+            "if DEBUG:\n"
+            "    RENDERERS = RENDERERS\n"
+            "REST_FRAMEWORK = {'DEFAULT_RENDERER_CLASSES': RENDERERS}\n"
+        ),
+    }.items():
+        assert _statuses(
+            tmp_path / name,
+            {
+                **BASE,
+                "proj/settings.py": settings_py,
+                "app/__init__.py": "",
+                "app/views.py": view_py,
+            },
+        ) == {"GET": "not_determined"}

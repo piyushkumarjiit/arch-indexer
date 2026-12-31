@@ -1017,14 +1017,6 @@ class DrfViews(PythonReader):
                 ):
                     added = _kids(_f(user.parent, "arguments"))[-1]
                     more.extend(self._classes(fp, added) or [UNKNOWN])
-                elif (
-                    key == ""
-                    and user.type == "subscript"
-                    and item
-                    not in {f"DEFAULT_{n.upper()}" for n in (*RULES, *HELPERS)}
-                    | {"EXCEPTION_HANDLER", "UNAUTHENTICATED_USER", "UNAUTHENTICATED_TOKEN"}
-                ):
-                    continue
                 else:
                     out.append(None)
             else:
@@ -1047,12 +1039,17 @@ class DrfViews(PythonReader):
             return self._classes(fp, val_node)
         return Items([Val("cls", ("", PERMS + "AllowAny"))] if "PERM" in key else [])
 
-    def _renderer_items(self, fp: str, node: Node | None) -> Items | None:
+    def _renderer_items(
+        self, fp: str, node: Node | None, seen: frozenset[str] = frozenset()
+    ) -> Items | None:
         """Accept literal ``rest_framework.renderers.*`` lists or a safe module variable."""
         if node is None:
             return None
         if node.type == "identifier":
-            return self._renderer_var(fp, _txt(node))
+            var = _txt(node)
+            if var in seen:
+                return None
+            return self._renderer_var(fp, var, seen | {var})
         if node.type not in {"list", "tuple"}:
             return None
         items = self._classes(fp, node)
@@ -1139,10 +1136,13 @@ class DrfViews(PythonReader):
             out.extend(items)
         return out if out else None
 
-    def _renderer_var(self, fp: str, var: str) -> Items | None:
+    def _renderer_var(
+        self, fp: str, var: str, seen: frozenset[str] = frozenset()
+    ) -> Items | None:
         """Accept a module var holding literal renderers under ``if DEBUG:`` or ``if/else``."""
         if not var.isidentifier() or var in self.patched or var in self.attrs:
             return None
+        seen = seen | {var}
         out = Items()
         saw_assign = False
         allowed_nodes: set[int] = set()
@@ -1150,7 +1150,7 @@ class DrfViews(PythonReader):
             if s.type == "expression_statement" and len(_kids(s)) == 1:
                 e = _kids(s)[0]
                 if e.type == "assignment" and flat(_f(e, "left")) == var and not _f(e, "type"):
-                    items = self._renderer_items(fp, _f(e, "right"))
+                    items = self._renderer_items(fp, _f(e, "right"), seen)
                     if items is None:
                         return None
                     out.extend(items)
@@ -1162,17 +1162,17 @@ class DrfViews(PythonReader):
                     continue
                 if not clauses and self._is_debug_if(_f(s, "condition")):
                     got = self._var_renderer_block(
-                        fp, var, _kids(_f(s, "consequence")), True, allowed_nodes
+                        fp, var, _kids(_f(s, "consequence")), True, allowed_nodes, seen
                     )
                     if got is None:
                         continue
                     out.extend(got)
                 elif len(clauses) == 1:
                     g1 = self._var_renderer_block(
-                        fp, var, _kids(_f(s, "consequence")), False, allowed_nodes
+                        fp, var, _kids(_f(s, "consequence")), False, allowed_nodes, seen
                     )
                     g2 = self._var_renderer_block(
-                        fp, var, _kids(_f(clauses[0], "body")), False, allowed_nodes
+                        fp, var, _kids(_f(clauses[0], "body")), False, allowed_nodes, seen
                     )
                     if g1 is None or g2 is None:
                         continue
@@ -1191,7 +1191,13 @@ class DrfViews(PythonReader):
         return out
 
     def _var_renderer_block(
-        self, fp: str, var: str, stmts: list[Node], allow_extend: bool, allowed: set[int]
+        self,
+        fp: str,
+        var: str,
+        stmts: list[Node],
+        allow_extend: bool,
+        allowed: set[int],
+        seen: frozenset[str] = frozenset(),
     ) -> Items | None:
         out = Items()
         local_allowed: list[int] = []
@@ -1213,11 +1219,11 @@ class DrfViews(PythonReader):
                     and _txt(_f(rhs, "operator")) == "+"
                     and flat(_f(rhs, "left")) == var
                 ):
-                    items = self._renderer_items(fp, _f(rhs, "right"))
+                    items = self._renderer_items(fp, _f(rhs, "right"), seen)
                     if items is not None:
                         local_allowed.append(_f(rhs, "left").start_byte)
                 else:
-                    items = self._renderer_items(fp, _f(e, "right"))
+                    items = self._renderer_items(fp, _f(e, "right"), seen)
                 if items is None:
                     return None
                 out.extend(items)
@@ -1244,7 +1250,7 @@ class DrfViews(PythonReader):
                     ):
                         return None
                 else:
-                    items = self._renderer_items(fp, args[0])
+                    items = self._renderer_items(fp, args[0], seen)
                 if items is None:
                     return None
                 out.extend(items)
@@ -1391,12 +1397,6 @@ class DrfViews(PythonReader):
                 cond = _f(s, "condition")
                 while cond is not None and cond.type == "parenthesized_expression" and _kids(cond):
                     cond = _kids(cond)[0]
-                if (
-                    cond is not None
-                    and cond.type == "boolean_operator"
-                    and _txt(_f(cond, "operator")) == "and"
-                ):
-                    cond = _f(cond, "left")
                 m = re.fullmatch(rf"isinstance\({re.escape(exc)},([\w.]+)\)", flat(cond))
                 if not m or not self.fixed("isinstance", fp, 0):
                     return False
@@ -1411,7 +1411,12 @@ class DrfViews(PythonReader):
                             rf"isinstance\({re.escape(exc)},([\w.]+)\)",
                             flat(_f(cl, "condition")),
                         )
-                        if not mc or not self.fixed(mc[1], fp, 1):
+                        if not mc:
+                            return False
+                        ecls_c = self.cls_named(mc[1], fp)
+                        if not (
+                            self.sole(ecls_c) if ecls_c[0] == fp else self.fixed(mc[1], fp, 1)
+                        ):
                             return False
                         sub = _kids(_f(cl, "consequence"))
                     else:
@@ -1432,17 +1437,7 @@ class DrfViews(PythonReader):
                 return False
             if lhs.type == "attribute" and _txt(_f(lhs, "attribute")) == "status_code":
                 obj = _txt(_f(lhs, "object"))
-                rtxt = flat(rhs)
-                ok_code = bool(re.fullmatch(r"4\d\d", rtxt))
-                if not ok_code and (m := re.fullmatch(r"(\w+)\.HTTP_4\w+", rtxt)):
-                    t = self.ctx.resolve_name(m[1], fp)
-                    ok_code = (
-                        t is not None
-                        and t.kind == "library"
-                        and t.library_name == "rest_framework.status"
-                        and self.fixed(m[1], fp, 1, True)
-                    )
-                if obj not in vars_ or not ok_code:
+                if obj not in vars_ or not self._is_error_status_code(rhs, fp):
                     return False
                 continue
             if lhs.type == "identifier" and _txt(lhs).isidentifier():
@@ -1454,15 +1449,53 @@ class DrfViews(PythonReader):
             return False
         return True
 
+    def _is_error_status_code(self, rhs: Node, fp: str, *, allow_5xx: bool = False) -> bool:
+        rtxt = flat(rhs)
+        pat = r"[45]\d\d" if allow_5xx else r"4\d\d"
+        if re.fullmatch(pat, rtxt):
+            return True
+        kpat = r"(\w+)\.HTTP_[45]\w+" if allow_5xx else r"(\w+)\.HTTP_4\w+"
+        if m := re.fullmatch(kpat, rtxt):
+            t = self.ctx.resolve_name(m[1], fp)
+            return (
+                t is not None
+                and t.kind == "library"
+                and t.library_name == "rest_framework.status"
+                and self.fixed(m[1], fp, 1, True)
+            )
+        return False
+
     def _is_drf_exc_call(self, fn: Node | None, fp: str) -> bool:
         fn_txt = flat(fn)
         cls = self.cls_named(fn_txt, fp)
         if not cls[0] and cls[1].startswith(DRF + "exceptions.") and self.fixed(fn_txt, fp, 1):
             return True
-        if cls[0] and self.sole(cls):
-            order = self.mro(cls) or []
-            return any(not c[0] and c[1].startswith(DRF + "exceptions.") for c in order)
-        return False
+        if not cls[0] or not (self.sole(cls) if cls[0] == fp else self.fixed(fn_txt, fp, 1)):
+            return False
+        order = self.mro(cls)
+        if order is None or not any(not c[0] and c[1].startswith(DRF + "exceptions.") for c in order):
+            return False
+        for c in [c for c in order if c[0]]:
+            if not self.sole(c):
+                return False
+            node, decs = self.definition(c)
+            if node is None or decs:
+                return False
+            for s in _kids(_f(node, "body")):
+                if only_text(s) or s.type in {"pass_statement", "comment"}:
+                    continue
+                e = _kids(s)[0] if s.type == "expression_statement" and len(_kids(s)) == 1 else s
+                if e.type != "assignment" or _f(e, "type"):
+                    return False
+                lhs, rhs = _f(e, "left"), _f(e, "right")
+                if lhs is None or lhs.type != "identifier" or rhs is None:
+                    return False
+                if _txt(lhs) == "status_code":
+                    if not self._is_error_status_code(rhs, c[0], allow_5xx=True):
+                        return False
+                elif not only_text(rhs) and rhs.type not in {"integer", "float", "true", "false", "none"}:
+                    return False
+        return True
 
     def _keeps_passthrough(self, body: list[Node], fp: str, names: list[str]) -> bool:
         """Accept a project handler that delegates once to DRF's ``exception_handler``."""
@@ -1476,10 +1509,6 @@ class DrfViews(PythonReader):
                 if t.type == "attribute"
             ):
                 return False
-            if n.type == "call":
-                fn_txt = flat(_f(n, "function"))
-                if fn_txt.rsplit(".", 1)[-1].endswith("Response"):
-                    return False
         drf_calls = [
             node
             for n in body
@@ -1532,9 +1561,11 @@ class DrfViews(PythonReader):
             or flat(after[-1]) != f"return {resp_var}"
         ):
             return False
-        return self._safe_after_handler(after, resp_var, exc_name)
+        return self._safe_after_handler(after, resp_var, exc_name, ctx_name)
 
-    def _safe_after_handler(self, stmts: list[Node], resp_var: str, exc_name: str) -> bool:
+    def _safe_after_handler(
+        self, stmts: list[Node], resp_var: str, exc_name: str, ctx_name: str
+    ) -> bool:
         """Allow safe data formatting and returns after DRF's ``exception_handler``."""
         reaches = _REACHES.pattern.strip(r"\b()").split("|")
         for s in stmts:
@@ -1543,32 +1574,43 @@ class DrfViews(PythonReader):
                     return False
                 if node.type == "identifier" and _txt(node) in reaches:
                     return False
+                if node.type == "identifier" and _txt(node) == resp_var:
+                    up = node.parent
+                    if up is None:
+                        return False
+                    ok_use = (
+                        up.type == "return_statement"
+                        or (
+                            up.type == "attribute"
+                            and _f(up, "object") == node
+                            and _txt(_f(up, "attribute")) == "data"
+                        )
+                        or (
+                            up.type == "comparison_operator"
+                            and flat(up) in {f"{resp_var} is None", f"{resp_var} is not None"}
+                        )
+                        or (up.type == "not_operator" and flat(up) == f"not {resp_var}")
+                        or (up.type == "if_statement" and _f(up, "condition") == node)
+                    )
+                    if not ok_use:
+                        return False
                 if node.type == "call":
                     fn_txt = flat(_f(node, "function"))
                     if fn_txt.rsplit(".", 1)[-1].endswith("Response"):
                         return False
-                    if fn_txt.startswith(f"{resp_var}.") and not fn_txt.startswith(
-                        f"{resp_var}.data."
-                    ):
-                        return False
                     args = _kids(_f(node, "arguments"))
-                    if any(
-                        flat(a) in {resp_var, "context", "view"}
-                        or flat(a).startswith(("context[", "context."))
-                        for a in args
-                    ):
-                        return False
+                    for a in args:
+                        val = _f(a, "value") if a.type == "keyword_argument" else a
+                        vtxt = flat(val)
+                        if vtxt in {ctx_name, "view"} or vtxt.startswith(
+                            (f"{ctx_name}[", f"{ctx_name}.")
+                        ):
+                            return False
             for m in _walk(s):
                 for t in _targets(m):
-                    if t.type == "identifier" and _txt(t) == resp_var:
-                        return False
-                    if (
-                        t.type == "attribute"
-                        and flat(t) not in {f"{resp_var}.data"}
-                        and not flat(t).startswith(f"{resp_var}.data[")
-                    ):
+                    if t.type == "attribute":
                         obj = flat(_f(t, "object"))
-                        if obj in {resp_var, "context", "view"} or obj.startswith("context["):
+                        if obj in {ctx_name, "view"} or obj.startswith(f"{ctx_name}["):
                             return False
             for r in [node for node in _walk(s) if node.type == "return_statement"]:
                 r_txt = flat(r)
@@ -1580,14 +1622,16 @@ class DrfViews(PythonReader):
         return True
 
     def _inside_none_check(self, r: Node, resp_var: str) -> bool:
+        child = r
         up = r.parent
         while up is not None and up.type != "function_definition":
-            if up.type == "if_statement" and flat(_f(up, "condition")) in {
-                f"{resp_var} is None",
-                f"not {resp_var}",
-            }:
+            if (
+                up.type == "if_statement"
+                and child == _f(up, "consequence")
+                and flat(_f(up, "condition")) in {f"{resp_var} is None", f"not {resp_var}"}
+            ):
                 return True
-            up = up.parent
+            child, up = up, up.parent
         return False
 
     def _safe_exc_mapper(self, fn_name: str, fp: str) -> bool:
@@ -1612,14 +1656,20 @@ class DrfViews(PythonReader):
         if not self.fixed("isinstance", cls[0], 0):
             return False
         forbidden = {
+            "?",
             "rest_framework.exceptions.NotAuthenticated",
             "rest_framework.exceptions.AuthenticationFailed",
             "rest_framework.exceptions.PermissionDenied",
             "rest_framework.exceptions.APIException",
+            "django.core.exceptions.PermissionDenied",
             "Exception",
             "BaseException",
             "builtins.Exception",
             "builtins.BaseException",
+            "object",
+            "builtins.object",
+            "type",
+            "builtins.type",
         }
         for s in body[:-1]:
             if s.type != "if_statement" or any(c.type == "else_clause" for c in _kids(s)):
@@ -1635,8 +1685,24 @@ class DrfViews(PythonReader):
                 if not (self.sole(ecls) if ecls[0] == cls[0] else self.fixed(m[1], cls[0], 1)):
                     return False
                 _, lib = ecls
-                if lib in forbidden or lib.startswith(DRF + "exceptions."):
+                if not lib or lib in forbidden or lib.startswith(DRF + "exceptions."):
                     return False
+                if ecls[0]:
+                    if not self.sole(ecls):
+                        return False
+                    order = self.mro(ecls)
+                    if order is None or any(
+                        c[1]
+                        in {
+                            "?",
+                            "django.core.exceptions.PermissionDenied",
+                            "type",
+                            "builtins.type",
+                        }
+                        or c[1].startswith(DRF + "exceptions.")
+                        for c in order
+                    ):
+                        return False
         return True
 
     def _keeps(self, body: list[Node], fp: str, names: list[str], held: set[str]) -> bool:
