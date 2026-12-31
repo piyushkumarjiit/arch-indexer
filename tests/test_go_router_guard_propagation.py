@@ -726,3 +726,162 @@ func main() {
         },
     )
     assert by_route["GET /api/data"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+
+
+def test_go_guard_false_positive_bypasses_stay_open(tmp_path: Path) -> None:
+    """Uncalled closures, loops, non-returning status calls, and else-only Gin refusals stay open."""
+    by_route = _index_go(
+        tmp_path,
+        "guard_bypasses",
+        {
+            "go.mod": "module example.com/bypasses\n\ngo 1.22\n",
+            "main.go": """package main
+
+import (
+\t"net/http"
+\t"strings"
+\t"github.com/gin-gonic/gin"
+\t"github.com/gofiber/fiber/v2"
+\t"github.com/labstack/echo/v4"
+\t"github.com/pocketbase/pocketbase"
+\t"github.com/pocketbase/pocketbase/core"
+)
+
+func GinClosureBypass(c *gin.Context) {
+\t_ = c.GetHeader("Authorization")
+\tonFail := func() {
+\t\tc.AbortWithStatus(http.StatusUnauthorized)
+\t}
+\t_ = onFail
+\tc.Next()
+}
+
+func GinElseOnlyBypass(c *gin.Context) {
+\tif c.Request.Method == "GET" {
+\t} else {
+\t\tc.AbortWithStatus(http.StatusUnauthorized)
+\t\treturn
+\t}
+\t_ = c.GetHeader("Authorization")
+}
+
+func NetHTTPLoopBypass(next http.Handler) http.Handler {
+\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+\t\tfor _, tok := range strings.Fields(r.Header.Get("Authorization")) {
+\t\t\tif tok == "banned" {
+\t\t\t\thttp.Error(w, "forbidden", http.StatusForbidden)
+\t\t\t\treturn
+\t\t\t}
+\t\t}
+\t\tnext.ServeHTTP(w, r)
+\t})
+}
+
+func FiberNoReturnBypass(c *fiber.Ctx) error {
+\tif c.Get("Authorization") == "" {
+\t\tc.Status(fiber.StatusUnauthorized)
+\t}
+\treturn c.Next()
+}
+
+func EchoNoReturnBypass(next echo.HandlerFunc) echo.HandlerFunc {
+\treturn func(c echo.Context) error {
+\t\tif c.Request().Header.Get("Authorization") == "" {
+\t\t\tc.NoContent(http.StatusUnauthorized)
+\t\t}
+\t\treturn next(c)
+\t}
+}
+
+func PBNoReturnBypass(e *core.RequestEvent) error {
+\tif e.Request.Header.Get("Authorization") == "" {
+\t\te.UnauthorizedError("denied", nil)
+\t}
+\treturn e.Next()
+}
+
+func ginH(c *gin.Context) {}
+func fiberH(c *fiber.Ctx) error { return nil }
+func echoH(c echo.Context) error { return nil }
+func httpH(w http.ResponseWriter, r *http.Request) {}
+
+func main() {
+\tg := gin.New()
+\tg.Group("/gin-closure", GinClosureBypass).GET("/x", ginH)
+\tg.Group("/gin-else", GinElseOnlyBypass).GET("/x", ginH)
+
+\tmux := http.NewServeMux()
+\tmux.Handle("/http-loop", NetHTTPLoopBypass(http.HandlerFunc(httpH)))
+
+\tf := fiber.New()
+\tf.Group("/fiber-noret", FiberNoReturnBypass).Get("/x", fiberH)
+
+\te := echo.New()
+\te.Group("/echo-noret", EchoNoReturnBypass).GET("/x", echoH)
+
+\tpb := pocketbase.New()
+\tpb.OnServe().BindFunc(func(se *core.ServeEvent) error {
+\t\tse.Router.GET("/pb-noret", func(re *core.RequestEvent) error {
+\t\t\treturn nil
+\t\t}).BindFunc(PBNoReturnBypass)
+\t\treturn se.Next()
+\t})
+}
+""",
+        },
+    )
+    for key in (
+        "GET /gin-closure/x",
+        "GET /gin-else/x",
+        "ANY /http-loop",
+        "GET /fiber-noret/x",
+        "GET /echo-noret/x",
+        "GET /pb-noret",
+    ):
+        assert by_route[key]["login_status"] == AUTH_STATUS_NOT_DETERMINED, key
+
+
+def test_gin_redirect_with_abort_and_return_is_protected(tmp_path: Path) -> None:
+    """Gin conditional c.Redirect paired with c.Abort() and return proves protection."""
+    by_route = _index_go(
+        tmp_path,
+        "gin_redirect_abort",
+        {
+            "go.mod": "module example.com/ginredir\n\ngo 1.22\n",
+            "main.go": """package main
+
+import (
+\t"net/http"
+\t"github.com/gin-gonic/gin"
+)
+
+func RedirectThenAbort(c *gin.Context) {
+\tif c.GetHeader("Authorization") == "" {
+\t\tc.Redirect(http.StatusFound, "/login")
+\t\tc.Abort()
+\t\treturn
+\t}
+\tc.Next()
+}
+
+func AbortThenRedirect(c *gin.Context) {
+\tif c.GetHeader("Authorization") == "" {
+\t\tc.Abort()
+\t\tc.Redirect(http.StatusFound, "/login")
+\t\treturn
+\t}
+\tc.Next()
+}
+
+func ginH(c *gin.Context) {}
+
+func main() {
+\tg := gin.New()
+\tg.Group("/a", RedirectThenAbort).GET("/x", ginH)
+\tg.Group("/b", AbortThenRedirect).GET("/x", ginH)
+}
+""",
+        },
+    )
+    assert by_route["GET /a/x"]["login_status"] == AUTH_STATUS_PROTECTED
+    assert by_route["GET /b/x"]["login_status"] == AUTH_STATUS_PROTECTED

@@ -56,10 +56,12 @@ def kids(n: Node | None) -> list[Node]:
     return [c for c in n.named_children if c.type != "comment"] if n is not None else []
 
 
-def walk(n: Node | None) -> Iterator[Node]:
+def walk(n: Node | None, *, skip_types: tuple[str, ...] = ()) -> Iterator[Node]:
     stack = [n] if n is not None else []
     while stack:
         cur = stack.pop()
+        if cur.type in skip_types:
+            continue
         yield cur
         stack.extend(cur.named_children)
 
@@ -852,7 +854,7 @@ def _is_refusal_expr(
 
 
 def _has_auth_evidence(node: Node, f: Fn) -> bool:
-    for n in walk(node):
+    for n in walk(node, skip_types=("func_literal",)):
         if n.type == "call_expression":
             fn_t = txt(n.child_by_field_name("function"), f.src)
             if _NON_AUTH_HINT.search(fn_t):
@@ -878,23 +880,23 @@ def _has_auth_evidence(node: Node, f: Fn) -> bool:
 
 
 def _has_suspicious_blank_call(node: Node, src: bytes) -> bool:
-    for n in walk(node):
-        if n.type == "func_literal":
-            continue
+    for n in walk(node, skip_types=("func_literal",)):
         if n.type in ("assignment_statement", "short_var_declaration"):
             lhs = n.child_by_field_name("left")
             rhs = n.child_by_field_name("right")
             if (
                 lhs is not None
                 and any(c.type == "identifier" and c.text == b"_" for c in kids(lhs))
-                and any(c.type == "call_expression" for c in walk(rhs))
+                and any(
+                    c.type == "call_expression" for c in walk(rhs, skip_types=("func_literal",))
+                )
             ):
                 return True
         elif n.type == "var_spec":
             names_n = n.children_by_field_name("name")
             val_n = n.child_by_field_name("value")
             if any(nm.text == b"_" for nm in names_n) and any(
-                c.type == "call_expression" for c in walk(val_n)
+                c.type == "call_expression" for c in walk(val_n, skip_types=("func_literal",))
             ):
                 return True
     return False
@@ -996,6 +998,9 @@ def _analyze_guard_body(
                         local_refused or cq_refused,
                     )
                 alt_refused = refusal_count > alt_ref_before
+                if alt_refused and not cq_refused and not local_refused:
+                    refusal_count = alt_ref_before
+                    alt_refused = False
                 if cq_refused:
                     if (
                         alt is not None
@@ -1036,6 +1041,9 @@ def _analyze_guard_body(
                 scan_node(st, cur_fn, cur_ctx, cur_next, depth, seen, if_depth, local_refused)
                 continue
 
+            if st.type in ("for_statement", "select_statement", "defer_statement", "go_statement"):
+                continue
+
             if local_refused and not in_conditional and _has_suspicious_blank_call(st, cur_fn.src):
                 saw_suspicious_after_refusal = True
 
@@ -1043,17 +1051,25 @@ def _analyze_guard_body(
                 saw_bad_next = True
 
             http_ok = _http_ok(cur_fn)
-            has_ret_after = idx + 1 < len(steps) and steps[idx + 1].type == "return_statement"
+            has_ret_after = any(later.type == "return_statement" for later in steps[idx + 1 :])
             has_gin_abort = fw == "gin" and any(
                 txt(s.child_by_field_name("function"), cur_fn.src)
                 in {f"{c}.Abort" for c in cur_ctx}
-                for later in steps[idx + 1 :]
-                for s in walk(later)
+                for sibling in steps
+                if sibling.type
+                not in (
+                    "if_statement",
+                    "expression_switch_statement",
+                    "type_switch_statement",
+                    "for_statement",
+                    "select_statement",
+                    "defer_statement",
+                    "go_statement",
+                )
+                for s in walk(sibling, skip_types=("func_literal",))
                 if s.type == "call_expression"
             )
-            for sub in walk(st):
-                if sub.type == "func_literal":
-                    continue
+            for sub in walk(st, skip_types=("func_literal",)):
                 if sub.type == "call_expression":
                     outside = cur_fn.outside(sub.child_by_field_name("function"))
                     if VERIFIER.fullmatch(outside):
@@ -1069,8 +1085,10 @@ def _analyze_guard_body(
                         http_ok=http_ok,
                         gin_abort_follows=has_gin_abort,
                     ):
-                        needs_ret = fw in ("gin", "net_http") and depth == 0 and in_conditional
-                        if (not needs_ret or has_ret_after) and if_depth < 2:
+                        needs_ret = depth == 0 and in_conditional
+                        if (
+                            not needs_ret or st.type == "return_statement" or has_ret_after
+                        ) and if_depth < 2:
                             refusal_count += 1
                             local_refused = True
                     elif depth < max_depth:
@@ -1099,9 +1117,9 @@ def _analyze_guard_body(
                                 )
                                 if refusal_count > ref_before:
                                     if (
-                                        fw == "net_http"
-                                        and depth == 0
+                                        depth == 0
                                         and in_conditional
+                                        and st.type != "return_statement"
                                         and not has_ret_after
                                     ):
                                         refusal_count = ref_before
