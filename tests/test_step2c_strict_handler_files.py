@@ -493,3 +493,53 @@ def test_drf_package_prefix_explicit_reexport_attributes_view_file(tmp_path: Pat
     assert item_routes
     assert all(r["file_path"] == "shop/views/items.py" for r in item_routes)
     assert all(r["symbol_fqname"] == "shop.views.items.ItemViewSet" for r in item_routes)
+
+
+def test_nextjs_anonymous_default_export_pages_do_not_emit_spa_routes(tmp_path: Path) -> None:
+    (tmp_path / "package.json").write_text('{"dependencies": {"next": "15.0.0"}}')
+    for rel, code in [
+        (
+            "src/app/login/page.tsx",
+            "export default async function () {\n  return <div />;\n}\n",
+        ),
+        (
+            "src/app/arrow/page.tsx",
+            "export default () => <div />;\n",
+        ),
+        (
+            "src/app/wrapped-anon/page.tsx",
+            "const memo = (fn: any) => fn;\nexport default memo(() => <div />);\n",
+        ),
+        (
+            "src/app/named/page.tsx",
+            "export default function NamedPage() {\n  return <div />;\n}\n",
+        ),
+        (
+            "pages/api/anon.ts",
+            "export default async function (_req: any, res: any) {\n"
+            "  return res.status(200).json({ ok: true });\n"
+            "}\n",
+        ),
+    ]:
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(code)
+
+    files = sorted(
+        p for p in tmp_path.rglob("*") if p.is_file() and p.suffix in {".ts", ".tsx", ".js", ".jsx"}
+    )
+    plugin = TypeScriptPlugin()
+    unit = IndexUnit(
+        unit_id="ts:app",
+        name="app",
+        language="typescript",
+        root_dir=tmp_path,
+        files=files,
+    )
+    res = plugin.index_unit_tier2(unit, {})
+    spa_routes = [ep for ep in res.entrypoints if ep["kind"] == "spa_route"]
+    http_routes = [ep for ep in res.entrypoints if ep["kind"] == "http"]
+
+    assert [ep["route_or_trigger"] for ep in spa_routes] == ["/named"]
+    assert spa_routes[0]["symbol_fqname"] == "src.app.named.page.NamedPage"
+    assert [ep["route_or_trigger"] for ep in http_routes] == ["/api/anon"]
