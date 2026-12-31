@@ -2989,6 +2989,8 @@ class JavaPlugin(LanguagePlugin):
             "SecurityFilterChain",
             "WebSecurityConfigurerAdapter",
             "HttpSecurity",
+            "@SpringBootApplication",
+            "@Configuration",
         )
         auth_tokens = (
             "PreAuthorize",
@@ -3007,7 +3009,7 @@ class JavaPlugin(LanguagePlugin):
             except OSError:
                 return sorted(path_by_rel)
             if any(tok in text for tok in sec_tokens) or any(
-                tok in Path(rel).name.lower() for tok in ("security", "config")
+                tok in Path(rel).name.lower() for tok in ("security", "config", "application")
             ):
                 return sorted(path_by_rel)
             if any(tok in text for tok in auth_tokens):

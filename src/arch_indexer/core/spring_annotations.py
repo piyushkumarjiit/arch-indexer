@@ -157,7 +157,9 @@ def _decode_java_string(raw: str) -> str | None:
     i = 0
     while i < len(inner):
         ch = inner[i]
-        if ch == "\\" and i + 1 < len(inner):
+        if ch == "\\":
+            if i + 1 >= len(inner):
+                return None
             nxt = inner[i + 1]
             if nxt in ('"', "'", "\\"):
                 out.append(nxt)
@@ -170,6 +172,8 @@ def _decode_java_string(raw: str) -> str | None:
             else:
                 out.append(nxt)
             i += 2
+        elif ch == '"':
+            return None
         else:
             out.append(ch)
             i += 1
@@ -311,7 +315,7 @@ class _SpelParser:
         return tok
 
     def parse(self) -> bool:
-        if not self.tokens:
+        if not self.tokens or any(tok[0] != "STR" and tok[1] == "?" for tok in self.tokens):
             return False
         res = self._parse_or()
         return res and self.pos == len(self.tokens)

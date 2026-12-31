@@ -478,3 +478,139 @@ def test_incremental_edit_security_config_reindexes_controllers(tmp_path: Path) 
             "WHERE route_or_trigger = '/secret'"
         ).fetchone()
         assert row == (AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_UNRESOLVED_GUARD)
+
+
+def test_concat_strings_and_spel_ternary_are_not_proven(tmp_path: Path) -> None:
+    """String concatenation and SpEL ternary/Elvis expressions must not be marked protected."""
+    by_route = _index_java_files(
+        tmp_path,
+        {
+            "src/main/java/app/SecurityConfig.java": """
+package app;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
+
+@EnableMethodSecurity(securedEnabled = true, jsr250Enabled = true)
+public class SecurityConfig {}
+""",
+            "src/main/java/app/EdgeController.java": """
+package app;
+import jakarta.annotation.security.RolesAllowed;
+import org.springframework.security.access.annotation.Secured;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+public class EdgeController {
+    @Secured("ROLE_" + "ANONYMOUS")
+    @GetMapping("/bad/secured-concat")
+    public void securedConcat() {}
+
+    @RolesAllowed("ROLE_" + "ANONYMOUS")
+    @GetMapping("/bad/roles-concat")
+    public void rolesConcat() {}
+
+    @PreAuthorize("hasRole('" + "ANONYMOUS" + "')")
+    @GetMapping("/bad/pre-concat-role")
+    public void preConcatRole() {}
+
+    @PreAuthorize("isAuthenticated() && " + MY_EXPR + "")
+    @GetMapping("/bad/pre-concat-and")
+    public void preConcatAnd() {}
+
+    @PreAuthorize("isAuthenticated() and #flag ? hasRole('ADMIN') : permitAll()")
+    @GetMapping("/bad/ternary")
+    public void ternary() {}
+
+    @PreAuthorize("(isAuthenticated()) and #flag ? hasRole('ADMIN') : permitAll()")
+    @GetMapping("/bad/paren-ternary")
+    public void parenTernary() {}
+
+    @PreAuthorize("isAuthenticated() ?: permitAll()")
+    @GetMapping("/bad/elvis")
+    public void elvis() {}
+
+    @PreAuthorize("hasRole('USER?ADMIN')")
+    @GetMapping("/ok/question-in-literal")
+    public void questionInLiteral() {}
+}
+""",
+        },
+    )
+
+    for path in (
+        "/bad/secured-concat",
+        "/bad/roles-concat",
+        "/bad/pre-concat-role",
+        "/bad/pre-concat-and",
+        "/bad/ternary",
+        "/bad/paren-ternary",
+        "/bad/elvis",
+    ):
+        ep = by_route[("GET", path)]
+        assert ep["auth_status"] == AUTH_STATUS_NOT_DETERMINED, path
+        assert ep["auth_status_reason"] == AUTH_REASON_UNRESOLVED_GUARD, path
+
+    ok_ep = by_route[("GET", "/ok/question-in-literal")]
+    assert ok_ep["auth_status"] == AUTH_STATUS_PROTECTED
+
+
+def test_incremental_edit_bootstrap_class_reindexes_controllers(tmp_path: Path) -> None:
+    """Removing @EnableMethodSecurity from @SpringBootApplication/@Configuration widens reindex."""
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True, exist_ok=True)
+    (repo / "pom.xml").write_text("<project/>", encoding="utf-8")
+    app = repo / "src/main/java/app/Bootstrap.java"
+    ctrl = repo / "src/main/java/app/Ctrl.java"
+    app.parent.mkdir(parents=True, exist_ok=True)
+    app.write_text(
+        "package app;\n"
+        "import org.springframework.boot.autoconfigure.SpringBootApplication;\n"
+        "import org.springframework.security.config.annotation.method.configuration"
+        ".EnableMethodSecurity;\n"
+        "@SpringBootApplication\n"
+        "@EnableMethodSecurity\n"
+        "public class Bootstrap {}\n",
+        encoding="utf-8",
+    )
+    ctrl.write_text(
+        "package app;\n"
+        "import org.springframework.security.access.prepost.PreAuthorize;\n"
+        "import org.springframework.web.bind.annotation.GetMapping;\n"
+        "import org.springframework.web.bind.annotation.RestController;\n"
+        "@RestController\n"
+        "public class Ctrl {\n"
+        '    @PreAuthorize("isAuthenticated()")\n'
+        '    @GetMapping("/secret")\n'
+        "    public void secret() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    cache = tmp_path / "cache"
+    docs = tmp_path / "docs"
+    run_index(repo, cache_dir=cache, docs_dir=str(docs), offline=True, tier2_only=True)
+
+    db_path = next(cache.glob("repos/*/index.db"))
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT auth_status, auth_status_reason FROM entrypoints "
+            "WHERE route_or_trigger = '/secret'"
+        ).fetchone()
+        assert row == (AUTH_STATUS_PROTECTED, None)
+
+    app.write_text(
+        "package app;\n"
+        "import org.springframework.boot.autoconfigure.SpringBootApplication;\n"
+        "@SpringBootApplication\n"
+        "public class Bootstrap {}\n",
+        encoding="utf-8",
+    )
+    run_index(repo, cache_dir=cache, docs_dir=str(docs), offline=True, tier2_only=True)
+
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT auth_status, auth_status_reason FROM entrypoints "
+            "WHERE route_or_trigger = '/secret'"
+        ).fetchone()
+        assert row == (AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_UNRESOLVED_GUARD)
