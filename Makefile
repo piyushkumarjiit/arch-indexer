@@ -6,7 +6,7 @@ check:
 	pytest -q -n auto
 
 lint:
-	ruff check .
+	ruff check . && ruff format --check .
 
 format:
 	ruff format .
