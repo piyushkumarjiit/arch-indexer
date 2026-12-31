@@ -1285,9 +1285,8 @@ def _verify_go_declarative_guards(
 
     from arch_indexer.plugins.go_plugin import (
         GoPlugin,
-        _arg_nodes,
         _is_proven_go_middleware,
-        _is_safe_go_with_config_call,
+        _is_safe_proven_go_middleware_call,
         _parse_go_mod_module,
     )
 
@@ -1381,12 +1380,7 @@ def _verify_go_declarative_guards(
                     if fq in proven_fqs:
                         return fq
                     if _is_proven_go_middleware(f"{op_txt}.{fld_txt}", raw_imports):
-                        call_args = (
-                            _arg_nodes(arg.child_by_field_name("arguments"))
-                            if arg.type == "call_expression"
-                            else []
-                        )
-                        if not call_args or _is_safe_go_with_config_call(arg, src):
+                        if _is_safe_proven_go_middleware_call(fld_txt, arg, src):
                             return fq
                         return None
                 elif op_txt in local_types:
@@ -1514,6 +1508,30 @@ def _verify_go_declarative_guards(
                 return True
             return False
 
+        def _has_goto(node: Any) -> bool:
+            stack = [node]
+            while stack:
+                cur = stack.pop()
+                if cur.type == "goto_statement":
+                    return True
+                if cur.type != "func_literal" or cur is node:
+                    stack.extend(cur.named_children)
+            return False
+
+        def _assigned_lhs_names(node: Any) -> set[str]:
+            out: set[str] = set()
+            stack = [node]
+            while stack:
+                cur = stack.pop()
+                if cur.type == "assignment_statement":
+                    lhs_n = cur.child_by_field_name("left")
+                    if lhs_n is not None:
+                        for c in lhs_n.named_children:
+                            if c.type == "identifier" and c.text:
+                                out.add(c.text.decode("utf-8", "replace"))
+                stack.extend(cur.named_children)
+            return out
+
         def _walk_block(
             node: Any,
             router_mws: dict[str, list[str]],
@@ -1527,22 +1545,35 @@ def _verify_go_declarative_guards(
                     _seed_params(ch.child_by_field_name("receiver"), fn_types)
                     _seed_params(ch.child_by_field_name("parameters"), fn_types)
                     body = ch.child_by_field_name("body")
-                    if body is not None:
+                    if body is not None and not _has_goto(body):
                         _walk_block(body, fn_routers, fn_types, False)
                 elif ch.type == "block":
                     r_arg = dict(router_mws) if in_conditional else router_mws
                     t_arg = dict(local_types) if in_conditional else local_types
                     _walk_block(ch, r_arg, t_arg, in_conditional)
+                elif ch.type in ("for_statement", "select_statement"):
+                    for v in _assigned_lhs_names(ch):
+                        router_mws.pop(v, None)
+                        local_types.pop(v, None)
+                    _walk_block(ch, dict(router_mws), dict(local_types), True)
                 elif ch.type in (
                     "expression_case",
                     "type_case",
                     "default_case",
                     "communication_case",
-                ) or ch.type in cond_node_types:
+                ):
                     _walk_block(ch, dict(router_mws), dict(local_types), True)
+                elif ch.type in cond_node_types:
+                    _walk_block(ch, dict(router_mws), dict(local_types), True)
+                    for v in _assigned_lhs_names(ch):
+                        router_mws.pop(v, None)
+                        local_types.pop(v, None)
                 elif ch.type == "func_literal":
+                    for v in _assigned_lhs_names(ch):
+                        router_mws.pop(v, None)
+                        local_types.pop(v, None)
                     body = ch.child_by_field_name("body")
-                    if body is not None:
+                    if body is not None and not _has_goto(body):
                         lit_types = dict(local_types)
                         _seed_params(ch.child_by_field_name("parameters"), lit_types)
                         _walk_block(body, dict(router_mws), lit_types, True)

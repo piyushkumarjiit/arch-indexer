@@ -622,3 +622,107 @@ func main() {
         },
     )
     assert by_route["ANY /open"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
+
+
+def test_proven_go_middleware_factories_with_positional_args(tmp_path: Path) -> None:
+    """Non-config proven Go auth middleware factories with arguments remain protected."""
+    by_route = _index_go(
+        tmp_path,
+        "proven_pos_args",
+        {
+            "go.mod": "module example.com/posargs\n\ngo 1.23\n",
+            "main.go": """package main
+
+import (
+\t"net/http"
+\t"github.com/gin-gonic/gin"
+\t"github.com/go-chi/chi/v5"
+\t"github.com/go-chi/chi/v5/middleware"
+\t"github.com/go-chi/jwtauth/v5"
+\techojwt "github.com/labstack/echo-jwt/v4"
+\t"github.com/labstack/echo/v4"
+\t"github.com/pocketbase/pocketbase"
+\t"github.com/pocketbase/pocketbase/apis"
+\t"github.com/pocketbase/pocketbase/core"
+)
+
+func ginH(c *gin.Context) {}
+func echoH(c echo.Context) error { return nil }
+func chiH(w http.ResponseWriter, r *http.Request) {}
+
+func main() {
+\tg := gin.New()
+\tg.Use(gin.BasicAuthForRealm(gin.Accounts{"u": "p"}, "realm"))
+\tg.GET("/gin-basic", ginH)
+
+\te := echo.New()
+\te.Use(echojwt.JWT([]byte("secret")))
+\te.GET("/echo-jwt", echoH)
+
+\tr := chi.NewRouter()
+\tr.Group(func(sub chi.Router) {
+\t\tsub.Use(middleware.BasicAuth("realm", map[string]string{"u": "p"}))
+\t\tsub.Get("/chi-basic", chiH)
+\t})
+\tr.Group(func(sub chi.Router) {
+\t\tsub.Use(jwtauth.Authenticator(nil))
+\t\tsub.Get("/chi-jwt", chiH)
+\t})
+
+\tpb := pocketbase.New()
+\tpb.OnServe().BindFunc(func(e *core.ServeEvent) error {
+\t\te.Router.GET("/pb-users", func(e *core.RequestEvent) error {
+\t\t\treturn nil
+\t\t}).Bind(apis.RequireAuth("users"))
+\t\treturn e.Next()
+\t})
+}
+""",
+        },
+    )
+    for key in (
+        "GET /gin-basic",
+        "GET /echo-jwt",
+        "GET /chi-basic",
+        "GET /chi-jwt",
+        "GET /pb-users",
+    ):
+        assert by_route[key]["login_status"] == AUTH_STATUS_PROTECTED, key
+
+
+def test_fiber_conditional_outer_reassignment_and_goto_stay_open(tmp_path: Path) -> None:
+    """Conditional reassignment of an outer router variable and goto functions stay open."""
+    by_route = _index_go(
+        tmp_path,
+        "fiber_cond_reassign",
+        {
+            "go.mod": "module example.com/fibercond\n\ngo 1.22\n",
+            "main.go": """package main
+
+import "github.com/gofiber/fiber/v2"
+
+var publicMode = true
+
+func RequireToken() fiber.Handler {
+\treturn func(c *fiber.Ctx) error {
+\t\tif c.Get("Authorization") == "" {
+\t\t\treturn c.SendStatus(fiber.StatusUnauthorized)
+\t\t}
+\t\treturn c.Next()
+\t}
+}
+
+func h(c *fiber.Ctx) error { return nil }
+
+func main() {
+\tapp := fiber.New()
+\tr := app.Group("/api", RequireToken())
+\tif publicMode {
+\t\tr = app.Group("/api")
+\t}
+\tr.Get("/data", h)
+}
+""",
+        },
+    )
+    assert by_route["GET /api/data"]["login_status"] == AUTH_STATUS_NOT_DETERMINED

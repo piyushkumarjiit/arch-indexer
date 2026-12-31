@@ -664,6 +664,21 @@ def _is_safe_go_with_config_call(node: Node, source_bytes: bytes) -> bool:
     return True
 
 
+def _is_safe_proven_go_middleware_call(
+    func_name: str, node: Node, source_bytes: bytes
+) -> bool:
+    if func_name.endswith("WithConfig"):
+        return _is_safe_go_with_config_call(node, source_bytes)
+    if func_name == "New":
+        call_args = (
+            _arg_nodes(node.child_by_field_name("arguments"))
+            if node.type == "call_expression"
+            else []
+        )
+        return not call_args or _is_safe_go_with_config_call(node, source_bytes)
+    return True
+
+
 def _proven_middleware_names(
     nodes: list[Node], source_bytes: bytes, raw_imports: Mapping[str, str] | None
 ) -> list[str]:
@@ -678,16 +693,7 @@ def _proven_middleware_names(
         if not txt or not _is_proven_go_middleware(txt, raw_imports) or txt in proven:
             continue
         _, func_name = txt.split(".", 1)
-        call_args = (
-            _arg_nodes(node.child_by_field_name("arguments"))
-            if node.type == "call_expression"
-            else []
-        )
-        if call_args and not _is_safe_go_with_config_call(node, source_bytes):
-            continue
-        if func_name.endswith("WithConfig") and not _is_safe_go_with_config_call(
-            node, source_bytes
-        ):
+        if not _is_safe_proven_go_middleware_call(func_name, node, source_bytes):
             continue
         proven.append(txt)
     return proven
