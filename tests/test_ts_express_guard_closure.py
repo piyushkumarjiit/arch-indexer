@@ -546,3 +546,37 @@ def test_conditional_error_handler_and_conditional_status_expr_not_determined(
     )
     assert eps["GET /cond-handler"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
     assert eps["GET /cond-expr"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+
+
+def test_error_handler_property_mismatch_stays_not_determined(tmp_path: Path) -> None:
+    """Error class setting type='UNAUTHORIZED' does not match handler checking err.code."""
+    eps = _index_ts(
+        tmp_path,
+        {
+            "src/app.ts": (
+                'import express from "express";\n'
+                "const ErrorMap = { UNAUTHORIZED: 401 };\n"
+                "class TypeOnlyErr extends Error {\n"
+                '  type = "UNAUTHORIZED";\n'
+                "}\n"
+                "const g = (req: any, res: any, next: any) => {\n"
+                "  if (!req.user) throw new TypeOnlyErr();\n"
+                "  next();\n"
+                "};\n"
+                "const app1 = express();\n"
+                'app1.get("/if-mismatch", g, (req, res) => res.json({}));\n'
+                "app1.use((err: any, req: any, res: any, next: any) => {\n"
+                '  if (err.code === "UNAUTHORIZED") return res.status(401).end();\n'
+                "  res.status(500).end();\n"
+                "});\n"
+                "const app2 = express();\n"
+                'app2.get("/map-mismatch", g, (req, res) => res.json({}));\n'
+                "app2.use((err: any, req: any, res: any, next: any) => {\n"
+                "  if (err.code) return res.status(ErrorMap[err.code] || 500).end();\n"
+                "  res.status(500).end();\n"
+                "});\n"
+            ),
+        },
+    )
+    assert eps["GET /if-mismatch"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert eps["GET /map-mismatch"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED

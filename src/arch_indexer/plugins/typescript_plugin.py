@@ -5968,9 +5968,10 @@ class _ExpressLayers:
     mounted: set[tuple[str, str]] = field(default_factory=set)
     loose: bool = False
     hono: HonoProject | None = None
-    error_handlers: dict[tuple[str, str], list[tuple[_Spot, dict[str, int], set[str]]]] = field(
-        default_factory=dict
-    )
+    error_handlers: dict[
+        tuple[str, str],
+        list[tuple[_Spot, dict[tuple[str, str], int], set[tuple[str, str]]]],
+    ] = field(default_factory=dict)
 
     def add_mount(self, key: tuple[str, str, str, str, str | None], spot: _Spot | str) -> None:
         """Record where a router is mounted; two spots for one key leave the order unknown."""
@@ -6221,19 +6222,20 @@ def _collect_express_error_handler(
     if body is None:
         return True
 
-    err_map: dict[str, int] = {}
-    err_conflicts: set[str] = set()
+    err_map: dict[tuple[str, str], int] = {}
+    err_conflicts: set[tuple[str, str]] = set()
 
-    def _record(tag: str, code: int) -> None:
+    def _record(prop: str, tag: str, code: int) -> None:
         if tag not in {"UNAUTHORIZED", "UNAUTHENTICATED", "FORBIDDEN"}:
             return
-        if tag in err_conflicts:
+        k = (prop, tag)
+        if k in err_conflicts:
             return
-        if code not in (401, 403) or (tag in err_map and err_map[tag] != code):
-            err_map.pop(tag, None)
-            err_conflicts.add(tag)
+        if code not in (401, 403) or (k in err_map and err_map[k] != code):
+            err_map.pop(k, None)
+            err_conflicts.add(k)
         else:
-            err_map[tag] = code
+            err_map[k] = code
 
     def _enclosing_block(node: Node) -> Node:
         cur = node.parent
@@ -6255,7 +6257,9 @@ def _collect_express_error_handler(
                     tbl_sub = _unwrap_ts_value(tbl_sub.child_by_field_name("left")) or tbl_sub
             if tbl_sub.type != "subscript_expression":
                 continue
-            if _err_prop_of(tbl_sub.child_by_field_name("index"), err_name, fn_src) is None:
+            if (
+                err_prop := _err_prop_of(tbl_sub.child_by_field_name("index"), err_name, fn_src)
+            ) is None:
                 continue
             obj = _unwrap_ts_value(tbl_sub.child_by_field_name("object"))
             obj_src = fn_src
@@ -6283,7 +6287,7 @@ def _collect_express_error_handler(
                     key_str = _get_node_text(k_n, obj_src).strip().strip("'\"`")
                     val_txt = _get_node_text(v_n, obj_src).strip()
                     if val_txt.isdigit():
-                        _record(key_str, int(val_txt))
+                        _record(err_prop, key_str, int(val_txt))
         elif sub.type == "if_statement":
             cond = _unwrap_ts_value(sub.child_by_field_name("condition"))
             if cond is not None and cond.type == "binary_expression":
@@ -6292,19 +6296,19 @@ def _collect_express_error_handler(
                     left = cond.child_by_field_name("left")
                     right = cond.child_by_field_name("right")
                     tag_n = None
-                    if _err_prop_of(left, err_name, fn_src) is not None:
+                    if (err_prop := _err_prop_of(left, err_name, fn_src)) is not None:
                         tag_n = right
-                    elif _err_prop_of(right, err_name, fn_src) is not None:
+                    elif (err_prop := _err_prop_of(right, err_name, fn_src)) is not None:
                         tag_n = left
-                    if tag_n is not None and tag_n.type == "string":
+                    if tag_n is not None and err_prop is not None and tag_n.type == "string":
                         tag = _string_value(tag_n, fn_src)
                         cons = sub.child_by_field_name("consequence")
                         if tag and cons is not None and not _calls_name(cons, next_name, fn_src):
                             for code in _res_status_codes(cons, res_name, fn_src):
-                                _record(tag, code)
+                                _record(err_prop, tag, code)
         elif sub.type == "switch_statement":
             val = _unwrap_ts_value(sub.child_by_field_name("value"))
-            if _err_prop_of(val, err_name, fn_src) is None:
+            if (err_prop := _err_prop_of(val, err_name, fn_src)) is None:
                 continue
             sw_body = sub.child_by_field_name("body")
             for case in sw_body.named_children if sw_body else ():
@@ -6314,7 +6318,7 @@ def _collect_express_error_handler(
                 tag = _string_value(cval, fn_src) if cval is not None else None
                 if tag and not _calls_name(case, next_name, fn_src):
                     for code in _res_status_codes(case, res_name, fn_src):
-                        _record(tag, code)
+                        _record(err_prop, tag, code)
     if err_map or err_conflicts:
         layers.error_handlers.setdefault(key, []).append((spot, err_map, err_conflicts))
     return True
@@ -6342,8 +6346,8 @@ def _apply_express_login(
     unsure = unsure_prefix or layers.loose or top in layers.mounted or top not in layers.apps
     route = None if unsure else (f"{full}?" if trailing_slash else full)
     refs += ep.pop("_express_guards", [])
-    error_status_map: dict[str, int] = {}
-    error_conflicts: set[str] = set()
+    error_status_map: dict[tuple[str, str], int] = {}
+    error_conflicts: set[tuple[str, str]] = set()
     for key, spot, _path in chain:
         for err_spot, err_map, err_conflicts_item in layers.error_handlers.get(key, ()):
             if (
@@ -6353,17 +6357,17 @@ def _apply_express_login(
                 or not (err_spot.block[0] <= spot.pos < err_spot.block[1])
             ):
                 continue
-            for tag in err_conflicts_item:
-                error_status_map.pop(tag, None)
-                error_conflicts.add(tag)
-            for tag, code in err_map.items():
-                if tag in error_conflicts:
+            for k in err_conflicts_item:
+                error_status_map.pop(k, None)
+                error_conflicts.add(k)
+            for k, code in err_map.items():
+                if k in error_conflicts:
                     continue
-                if tag in error_status_map and error_status_map[tag] != code:
-                    error_status_map.pop(tag, None)
-                    error_conflicts.add(tag)
+                if k in error_status_map and error_status_map[k] != code:
+                    error_status_map.pop(k, None)
+                    error_conflicts.add(k)
                 else:
-                    error_status_map[tag] = code
+                    error_status_map[k] = code
     login = resolve_guards(
         refs,
         names,

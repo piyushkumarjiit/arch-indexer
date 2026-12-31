@@ -249,7 +249,7 @@ class _ResolveContext:
     asked: dict[tuple[str, Any], Val] = field(default_factory=dict)
     refusals: list[str] = field(default_factory=list)
     verified_auth: bool = False
-    error_status_map: dict[str, int] = field(default_factory=dict)
+    error_status_map: dict[tuple[str, str], int] = field(default_factory=dict)
 
 
 def _is_token(v: Val) -> bool:
@@ -551,7 +551,7 @@ def _literal_int_or_str(n: Node | None) -> int | str | None:
     return None
 
 
-def _is_login_error_class(body: Node, error_status_map: dict[str, int]) -> bool:
+def _is_login_error_class(body: Node, error_status_map: dict[tuple[str, str], int]) -> bool:
     """True when a same-repo error class carries a literal 401/403 status or mapped auth tag."""
     status_props: dict[str, set[int]] = {}
     tag_props: dict[str, set[str]] = {}
@@ -578,7 +578,7 @@ def _is_login_error_class(body: Node, error_status_map: dict[str, int]) -> bool:
                     bad_props.add(prop)
                     explicit_non_login_status = True
             elif isinstance(lit, str):
-                if lit in _LOGIN_ERROR_TAGS and error_status_map.get(lit) in (401, 403):
+                if lit in _LOGIN_ERROR_TAGS and error_status_map.get((prop, lit)) in (401, 403):
                     if top_level:
                         tag_props.setdefault(prop, set()).add(lit)
                 else:
@@ -589,7 +589,7 @@ def _is_login_error_class(body: Node, error_status_map: dict[str, int]) -> bool:
             if (
                 isinstance(lit, str)
                 and lit in _LOGIN_ERROR_TAGS
-                and error_status_map.get(lit) in (401, 403)
+                and error_status_map.get((prop, lit)) in (401, 403)
             ):
                 if top_level:
                     tag_props.setdefault(prop, set()).add(lit)
@@ -2682,7 +2682,7 @@ def resolve_guards(
     reader: TypeScriptReader | None = None,
     route: str | None = None,
     hono: HonoProject | None = None,
-    error_status_map: dict[str, int] | None = None,
+    error_status_map: dict[tuple[str, str], int] | None = None,
 ) -> AuthResolutionResult:
     """Combine an ordered list of guards into the route's login status."""
     files: list[str] = []
