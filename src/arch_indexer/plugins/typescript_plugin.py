@@ -6165,18 +6165,19 @@ def _res_status_codes(node: Node, res_name: str, src: bytes) -> list[int]:
         if node.type in {"statement_block", "switch_case"}
         else [node]
     )
+    skip = _CONDITIONAL_TYPES | _FN_SCOPE_TYPES
     codes: list[int] = []
-    for stmt in stmts:
-        if stmt.type in _CONDITIONAL_TYPES:
+    stack = [s for s in reversed(stmts) if s.type not in skip]
+    while stack:
+        sub = stack.pop()
+        if sub.type in skip:
             continue
-        for sub in _walk(stmt):
-            if sub.type in _CONDITIONAL_TYPES:
-                continue
-            lit = _res_status_arg(sub, res_name, src)
-            if lit is not None and lit.type == "number":
-                txt = _get_node_text(lit, src).strip()
-                if txt.isdigit():
-                    codes.append(int(txt))
+        lit = _res_status_arg(sub, res_name, src)
+        if lit is not None and lit.type == "number":
+            txt = _get_node_text(lit, src).strip()
+            if txt.isdigit():
+                codes.append(int(txt))
+        stack.extend(c for c in reversed(sub.named_children) if c.type not in skip)
     return codes
 
 
@@ -6343,7 +6344,12 @@ def _apply_express_login(
     error_conflicts: set[str] = set()
     for key, spot, _path in chain:
         for err_spot, err_map, err_conflicts_item in layers.error_handlers.get(key, ()):
-            if spot is None or spot.runs_before(err_spot) is not True:
+            if (
+                spot is None
+                or spot.fn != err_spot.fn
+                or spot.pos >= err_spot.pos
+                or not (err_spot.block[0] <= spot.pos < err_spot.block[1])
+            ):
                 continue
             for tag in err_conflicts_item:
                 error_status_map.pop(tag, None)

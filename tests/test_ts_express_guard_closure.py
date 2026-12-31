@@ -469,3 +469,80 @@ def test_error_handler_scope_order_and_status_flow(tmp_path: Path) -> None:
     assert eps["GET /metric-only"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
     assert eps["GET /next-branch"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
     assert eps["GET /before-handler"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+
+
+def test_named_error_subclass_and_unrelated_code_param_remain_protected(tmp_path: Path) -> None:
+    """Setting this.name or an unrelated code param does not invalidate type/status."""
+    eps = _index_ts(
+        tmp_path,
+        {
+            "src/app.ts": (
+                'import express from "express";\n'
+                "class NamedAuthError extends Error {\n"
+                '  type = "UNAUTHORIZED" as const;\n'
+                '  constructor() { super(); this.name = "NamedAuthError"; }\n'
+                "}\n"
+                "class StatusWithCodeParam extends Error {\n"
+                "  status = 401;\n"
+                "  code: string;\n"
+                "  constructor(code: string) { super(); this.code = code; }\n"
+                "}\n"
+                "const g1 = (req: any, res: any, next: any) => {\n"
+                "  if (!req.user) throw new NamedAuthError();\n"
+                "  next();\n"
+                "};\n"
+                "const g2 = (req: any, res: any, next: any) => {\n"
+                '  if (!req.user) throw new StatusWithCodeParam("E_AUTH");\n'
+                "  next();\n"
+                "};\n"
+                "const app = express();\n"
+                'app.get("/named", g1, (req, res) => res.json({}));\n'
+                'app.get("/status-code-param", g2, (req, res) => res.json({}));\n'
+                "app.use((err: any, req: any, res: any, next: any) => {\n"
+                '  if (err.type === "UNAUTHORIZED") return res.status(401).end();\n'
+                "  res.status(500).end();\n"
+                "});\n"
+            ),
+        },
+    )
+    assert eps["GET /named"]["auth_status"] == AUTH_STATUS_PROTECTED
+    assert eps["GET /status-code-param"]["auth_status"] == AUTH_STATUS_PROTECTED
+
+
+def test_conditional_error_handler_and_conditional_status_expr_not_determined(
+    tmp_path: Path,
+) -> None:
+    """Conditionally registered handlers and &&/ternary status calls stay not_determined."""
+    eps = _index_ts(
+        tmp_path,
+        {
+            "src/app.ts": (
+                'import express from "express";\n'
+                "class TagErr extends Error {\n"
+                '  type = "UNAUTHORIZED";\n'
+                "}\n"
+                "const gTag = (req: any, res: any, next: any) => {\n"
+                "  if (!req.user) throw new TagErr();\n"
+                "  next();\n"
+                "};\n"
+                "const app1 = express();\n"
+                'app1.get("/cond-handler", gTag, (req, res) => res.json({}));\n'
+                "if (process.env.USE_CUSTOM_ERRORS) {\n"
+                "  app1.use((err: any, req: any, res: any, next: any) => {\n"
+                '    if (err.type === "UNAUTHORIZED") return res.status(401).end();\n'
+                "    res.status(500).end();\n"
+                "  });\n"
+                "}\n"
+                "const app2 = express();\n"
+                'app2.get("/cond-expr", gTag, (req, res) => res.json({}));\n'
+                "app2.use((err: any, req: any, res: any, next: any) => {\n"
+                '  if (err.type === "UNAUTHORIZED") {\n'
+                "    req.isApi && res.status(401).end();\n"
+                "  }\n"
+                "  res.status(500).end();\n"
+                "});\n"
+            ),
+        },
+    )
+    assert eps["GET /cond-handler"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert eps["GET /cond-expr"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED

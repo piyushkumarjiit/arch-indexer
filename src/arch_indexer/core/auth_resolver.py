@@ -553,36 +553,38 @@ def _literal_int_or_str(n: Node | None) -> int | str | None:
 
 def _is_login_error_class(body: Node, error_status_map: dict[str, int]) -> bool:
     """True when a same-repo error class carries a literal 401/403 status or mapped auth tag."""
-    statuses: set[int] = set()
-    tags: set[str] = set()
-    non_login_status = False
-    non_login_tag = False
+    status_props: dict[str, set[int]] = {}
+    tag_props: dict[str, set[str]] = {}
+    bad_props: set[str] = set()
+    explicit_non_login_status = False
 
     def _record(prop: str, val_node: Node | None, *, top_level: bool) -> None:
-        nonlocal non_login_status, non_login_tag
+        nonlocal explicit_non_login_status
         lit = _literal_int_or_str(val_node)
         if prop in {"status", "statusCode"}:
             if type(lit) is int and lit in (401, 403):
                 if top_level:
-                    statuses.add(lit)
+                    status_props.setdefault(prop, set()).add(lit)
             elif val_node is not None:
-                non_login_status = True
+                bad_props.add(prop)
+                if type(lit) is int:
+                    explicit_non_login_status = True
         elif prop == "code":
             if type(lit) is int:
                 if lit in (401, 403):
                     if top_level:
-                        statuses.add(lit)
+                        status_props.setdefault(prop, set()).add(lit)
                 else:
-                    non_login_status = True
+                    bad_props.add(prop)
+                    explicit_non_login_status = True
             elif isinstance(lit, str):
                 if lit in _LOGIN_ERROR_TAGS and error_status_map.get(lit) in (401, 403):
                     if top_level:
-                        tags.add(lit)
+                        tag_props.setdefault(prop, set()).add(lit)
                 else:
-                    non_login_tag = True
+                    bad_props.add(prop)
             elif val_node is not None:
-                non_login_status = True
-                non_login_tag = True
+                bad_props.add(prop)
         elif prop in {"type", "name"}:
             if (
                 isinstance(lit, str)
@@ -590,9 +592,9 @@ def _is_login_error_class(body: Node, error_status_map: dict[str, int]) -> bool:
                 and error_status_map.get(lit) in (401, 403)
             ):
                 if top_level:
-                    tags.add(lit)
+                    tag_props.setdefault(prop, set()).add(lit)
             elif val_node is not None:
-                non_login_tag = True
+                bad_props.add(prop)
 
     for c in _kids(body):
         if c.type in {"public_field_definition", "field_definition"}:
@@ -621,13 +623,11 @@ def _is_login_error_class(body: Node, error_status_map: dict[str, int]) -> bool:
                             top_level=id(sub) in top_assigns,
                         )
 
-    if non_login_status:
+    if explicit_non_login_status:
         return False
-    if statuses:
+    if any(p not in bad_props and vals for p, vals in status_props.items()):
         return True
-    if non_login_tag:
-        return False
-    return any(t in _LOGIN_ERROR_TAGS and error_status_map.get(t) in (401, 403) for t in tags)
+    return any(p not in bad_props and vals for p, vals in tag_props.items())
 
 
 class TypeScriptReader:
