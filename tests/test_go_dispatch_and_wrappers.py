@@ -308,6 +308,72 @@ func doWork(ctx context.Context, r chi.Router, req Req, obj Obj) {
     assert eps[0]["symbol_fqname"] == "main.handleReal"
 
 
+def test_env_path_vars_respect_shadowing_reassignment_and_lookupenv_ok(tmp_path: Path) -> None:
+    """Shadowed, reassigned, range-bound, and LookupEnv ok vars do not emit /<unknown>."""
+    eps, _ = _index_go(
+        tmp_path,
+        "env_shadowing",
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": """package main
+
+import (
+\t"net/http"
+\t"os"
+\t"github.com/go-chi/chi/v5"
+)
+
+var path = os.Getenv("OUTER_PATH")
+
+func hShadowParam(w http.ResponseWriter, r *http.Request) {}
+func hShadowClosure(w http.ResponseWriter, r *http.Request) {}
+func hShadowRoute(w http.ResponseWriter, r *http.Request) {}
+func hReassignedNonEnv(w http.ResponseWriter, r *http.Request) {}
+func hRangeVar(w http.ResponseWriter, r *http.Request) {}
+func hLookupOk(w http.ResponseWriter, r *http.Request) {}
+func hReassignedEnv(w http.ResponseWriter, r *http.Request) {}
+func hLookupVal(w http.ResponseWriter, r *http.Request) {}
+
+func withShadowedParam(r chi.Router, path string) {
+\tr.Get(path, hShadowParam)
+}
+
+func setup(r chi.Router, other string, items []string) {
+\tfn := func(path string) {
+\t\tr.Get(path, hShadowClosure)
+\t}
+\tfn(other)
+
+\tr.Route("/sub", func(path chi.Router) {
+\t\tpath.Get(other, hShadowRoute)
+\t})
+
+\tp := os.Getenv("TEMP_ENV")
+\tp = other
+\tr.Get(p, hReassignedNonEnv)
+
+\tfor _, path := range items {
+\t\tr.Get(path, hRangeVar)
+\t}
+
+\tval, ok := os.LookupEnv("LOOKUP_PATH")
+\t_ = ok
+\tr.Get(ok, hLookupOk)
+\tr.Get(val, hLookupVal)
+
+\tvar lateEnv string
+\tlateEnv = os.Getenv("LATE_ENV")
+\tr.Get(lateEnv, hReassignedEnv)
+}
+""",
+        },
+    )
+    syms = {ep["symbol_fqname"] for ep in eps}
+    assert syms == {"main.hLookupVal", "main.hReassignedEnv"}
+    for ep in eps:
+        assert ep["route_or_trigger"] == "/<unknown>"
+
+
 def test_variadic_helper_unknown_does_not_taint_literal_routes(tmp_path: Path) -> None:
     """A non-literal variadic arg does not downgrade sibling literal routes in the same call."""
     eps, _ = _index_go(

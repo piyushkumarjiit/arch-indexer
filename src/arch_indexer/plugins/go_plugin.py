@@ -4940,12 +4940,19 @@ class GoPlugin(LanguagePlugin):
             non_router_vars: set[str] | None = None,
             dispatch_tables: dict[str, tuple[str, list[tuple[Node | None, dict[str, Node] | Node]]]]
             | None = None,
+            env_path_vars: set[str] | None = None,
         ) -> None:
             if params_node is None:
                 return
             for pdecl in params_node.named_children:
                 if pdecl.type not in ("parameter_declaration", "variadic_parameter_declaration"):
                     continue
+                if env_path_vars is not None:
+                    for sub in pdecl.named_children:
+                        if sub.type == "identifier":
+                            pname = _get_node_text(sub, source_bytes).strip()
+                            if pname and pname != "_":
+                                env_path_vars.discard(pname)
                 tnode = pdecl.child_by_field_name("type")
                 ttext = _unwrap_type_name(tnode, source_bytes)
                 if not ttext:
@@ -5194,6 +5201,7 @@ class GoPlugin(LanguagePlugin):
                     enclosing_fq=enclosing_fq,
                     non_router_vars=non_router_vars,
                     dispatch_tables=dispatch_tables,
+                    env_path_vars=env_path_vars,
                 )
                 ps = node.child_by_field_name("parameters")
                 for param in ps.named_children if ps else ():
@@ -5309,7 +5317,9 @@ class GoPlugin(LanguagePlugin):
                             dispatch_tables[lname] = tbl
                         else:
                             dispatch_tables.pop(lname, None)
-                        if _is_env_call(unwrapped, source_bytes, raw_imports_by_local):
+                        if idx < len(rhs_nodes) and _is_env_call(
+                            unwrapped, source_bytes, raw_imports_by_local
+                        ):
                             env_path_vars.add(lname)
                         else:
                             env_path_vars.discard(lname)
@@ -5360,6 +5370,34 @@ class GoPlugin(LanguagePlugin):
                             else:
                                 env_path_vars.discard(vname)
 
+            elif node.type == "assignment_statement":
+                left = node.child_by_field_name("left")
+                right = node.child_by_field_name("right")
+                op = node.child_by_field_name("operator")
+                if left is not None and op is not None and op.text == b"=":
+                    rhs_nodes = list(right.named_children) if right is not None else []
+                    for idx, lnode in enumerate(left.named_children):
+                        if lnode.type == "identifier":
+                            lname = _get_node_text(lnode, source_bytes).strip()
+                            if lname and lname != "_":
+                                rnode = rhs_nodes[idx] if idx < len(rhs_nodes) else None
+                                if _is_env_call(rnode, source_bytes, raw_imports_by_local):
+                                    env_path_vars.add(lname)
+                                else:
+                                    env_path_vars.discard(lname)
+
+            elif node.type == "range_clause":
+                r_left = node.child_by_field_name("left")
+                if r_left is not None:
+                    lhs_nodes = (
+                        [r_left] if r_left.type == "identifier" else r_left.named_children
+                    )
+                    for c in lhs_nodes:
+                        if c.type == "identifier":
+                            lname = _get_node_text(c, source_bytes).strip()
+                            if lname and lname != "_":
+                                env_path_vars.discard(lname)
+
             elif node.type == "for_statement":
                 rc_node = next((c for c in node.named_children if c.type == "range_clause"), None)
                 fbody = node.child_by_field_name("body")
@@ -5383,6 +5421,9 @@ class GoPlugin(LanguagePlugin):
                             ]
                         else:
                             lhs_ids = []
+                        for lid in lhs_ids:
+                            if lid and lid != "_":
+                                env_path_vars.discard(lid)
                         prev_lb = cur_loop_bindings[0]
                         try:
                             for k_node, v_item in tbl_entries:
@@ -5582,6 +5623,7 @@ class GoPlugin(LanguagePlugin):
                         sub_types = dict(local_types)
                         sub_cobra = dict(cobra_cmd_runs)
                         sub_dispatch = dict(dispatch_tables)
+                        sub_env_vars = set(env_path_vars)
                         sub_params = fn_lit.child_by_field_name("parameters")
                         seed_param_types(
                             sub_params,
@@ -5590,6 +5632,7 @@ class GoPlugin(LanguagePlugin):
                             cobra_cmd_runs=sub_cobra,
                             enclosing_fq=enclosing_fq,
                             dispatch_tables=sub_dispatch,
+                            env_path_vars=sub_env_vars,
                         )
                         if sub_params is not None:
                             for pdecl in sub_params.named_children:
@@ -5617,7 +5660,7 @@ class GoPlugin(LanguagePlugin):
                                 sub_cobra,
                                 set(non_router_vars),
                                 sub_dispatch,
-                                set(env_path_vars),
+                                sub_env_vars,
                             )
                         return
 
@@ -5722,6 +5765,7 @@ class GoPlugin(LanguagePlugin):
                         enclosing_fq=child_fq,
                         non_router_vars=fn_non_routers,
                         dispatch_tables=fn_dispatch,
+                        env_path_vars=fn_env_vars,
                     )
                     seed_param_types(
                         child.child_by_field_name("parameters"),
@@ -5732,6 +5776,7 @@ class GoPlugin(LanguagePlugin):
                         enclosing_fq=child_fq,
                         non_router_vars=fn_non_routers,
                         dispatch_tables=fn_dispatch,
+                        env_path_vars=fn_env_vars,
                     )
                     body = child.child_by_field_name("body")
                     if body is not None:
