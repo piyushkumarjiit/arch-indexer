@@ -2319,7 +2319,7 @@ def _api_version_arg_info(attr: dict[str, Any]) -> tuple[str, bool]:
         is_num = bool(raw_pos and _NUMERIC_VERSION_RE.match(raw_pos[0]))
         return pos[0], is_num
     if len(raw_pos) >= 2 and raw_pos[0].isdigit() and raw_pos[1].isdigit():
-        return f"{raw_pos[0]}.{raw_pos[1]}", True
+        return f"{raw_pos[0]}.{raw_pos[1]}", False
     if raw_pos and _NUMERIC_VERSION_RE.match(raw_pos[0]):
         return raw_pos[0], True
     if ver := attr["named"].get("version", ""):
@@ -2330,14 +2330,9 @@ def _api_version_arg_info(attr: dict[str, Any]) -> tuple[str, bool]:
         return ver_raw, True
     if (maj := raw_named.get("majorversion", "")) and maj.isdigit():
         if (min_v := raw_named.get("minorversion", "")) and min_v.isdigit():
-            return f"{maj}.{min_v}", True
-        return maj, True
+            return f"{maj}.{min_v}", False
+        return maj, False
     return "", False
-
-
-def _api_version_arg(attr: dict[str, Any]) -> str:
-    """Extract an API version string from string or numeric attribute arguments."""
-    return _api_version_arg_info(attr)[0]
 
 
 def _format_api_version(ver: str, is_numeric: bool, substitute: bool) -> str:
@@ -3130,7 +3125,6 @@ def _collect_class_meta(tnode: Node, src: bytes) -> dict[str, Any]:
             if a["name"] == "ApiVersion" and (entry := _api_version_arg_info(a))[0]
         )
     )
-    api_versions = list(dict.fromkeys(v for v, _ in api_version_entries))
     api_version_neutral = any(a["name"] == "ApiVersionNeutral" for a in attrs)
     unknown_attrs = [
         a["name"]
@@ -3142,7 +3136,6 @@ def _collect_class_meta(tnode: Node, src: bytes) -> dict[str, Any]:
         "abstract": "abstract" in mods,
         "routes": [r for r in routes if r is not None],
         "area": area,
-        "api_versions": api_versions,
         "api_version_entries": api_version_entries,
         "api_version_neutral": api_version_neutral,
         "auth": [a["raw"] for a in attrs if a["name"] == "Authorize"],
@@ -3164,9 +3157,8 @@ def _merge_class_meta(
     prev["abstract"] = prev["abstract"] or meta["abstract"]
     prev["routes"] = list(dict.fromkeys([*prev["routes"], *meta["routes"]]))
     prev["area"] = prev["area"] or meta["area"]
-    prev["api_versions"] = list(dict.fromkeys([*prev["api_versions"], *meta["api_versions"]]))
     prev["api_version_entries"] = list(
-        dict.fromkeys([*prev.get("api_version_entries", ()), *meta.get("api_version_entries", ())])
+        dict.fromkeys([*prev["api_version_entries"], *meta["api_version_entries"]])
     )
     prev["api_version_neutral"] = prev["api_version_neutral"] or meta["api_version_neutral"]
     prev["auth"] = list(dict.fromkeys([*prev["auth"], *meta["auth"]]))
@@ -3312,9 +3304,6 @@ def _extract_controller_entrypoints(
             break
         if meta.get("api_version_entries"):
             class_versions = list(meta["api_version_entries"])
-            break
-        if meta.get("api_versions"):
-            class_versions = [(v, False) for v in meta["api_versions"]]
             break
 
     class_allow_anon = False
