@@ -1202,3 +1202,118 @@ def test_filter_guard_rejects_negated_positive_ops(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert _index_and_fetch(tmp_path)[("GET", "/items")][0] == "protected"
+
+
+def test_walk_stmt_inspects_local_decls_try_catch_and_loops(tmp_path: Path) -> None:
+    """Calls in local variable initializers, try/catch, and loops are not silently dropped."""
+    _write_files(
+        tmp_path,
+        {
+            "pom.xml": _pom_boot("3.3.5"),
+            "src/main/java/app/GuestAuthFilter.java": """
+                package app;
+                import jakarta.servlet.*;
+                import jakarta.servlet.http.*;
+                import org.springframework.security.core.context.SecurityContextHolder;
+                import org.springframework.web.filter.OncePerRequestFilter;
+                public class GuestAuthFilter extends OncePerRequestFilter {
+                    protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain fc) {
+                        SecurityContextHolder.getContext().setAuthentication(null);
+                    }
+                }
+            """,
+            "src/main/java/app/Ctrl.java": """
+                package app;
+                import org.springframework.web.bind.annotation.*;
+                @RestController
+                public class Ctrl {
+                    @GetMapping("/items") public void items() {}
+                }
+            """,
+        },
+    )
+    cfg = tmp_path / "src/main/java/app/SecurityConfig.java"
+    for body in (
+        """
+        HttpSecurity configured = http.addFilterBefore(new GuestAuthFilter(), UsernamePasswordAuthenticationFilter.class);
+        configured.authorizeHttpRequests(a -> a.anyRequest().authenticated());
+        return configured.build();
+        """,
+        """
+        http.authorizeHttpRequests(a -> a.anyRequest().authenticated());
+        try {
+            http.addFilterBefore(new GuestAuthFilter(), UsernamePasswordAuthenticationFilter.class);
+        } catch (Exception e) {}
+        return http.build();
+        """,
+        """
+        for (int i = 0; i < 1; i++) {
+            http.authorizeHttpRequests(a -> a.anyRequest().authenticated());
+        }
+        return http.build();
+        """,
+    ):
+        cfg.write_text(
+            f"""
+            package app;
+            import org.springframework.context.annotation.*;
+            import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+            import org.springframework.security.web.SecurityFilterChain;
+            import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+            @Configuration
+            public class SecurityConfig {{
+                @Bean
+                SecurityFilterChain chain(HttpSecurity http) throws Exception {{
+                    {body}
+                }}
+            }}
+            """,
+            encoding="utf-8",
+        )
+        assert _index_and_fetch(tmp_path)[("GET", "/items")][0] == "not_determined"
+
+
+def test_boot2_exact_chain_scope_trailing_slash_soundness(tmp_path: Path) -> None:
+    """Boot 2 exact http.antMatcher('/admin/secret') fails trailing-slash soundness while /** stays protected."""
+    _write_files(
+        tmp_path,
+        {
+            "pom.xml": _pom_boot("2.7.18"),
+            "src/main/java/app/SecurityConfig.java": """
+                package app;
+                import org.springframework.context.annotation.*;
+                import org.springframework.core.annotation.Order;
+                import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+                import org.springframework.security.config.annotation.web.configuration.WebSecurityConfigurerAdapter;
+                @Configuration
+                public class SecurityConfig {
+                    @Configuration @Order(1)
+                    public static class ExactScopeCfg extends WebSecurityConfigurerAdapter {
+                        protected void configure(HttpSecurity http) throws Exception {
+                            http.antMatcher("/admin/secret")
+                                .authorizeRequests().anyRequest().authenticated();
+                        }
+                    }
+                    @Configuration @Order(2)
+                    public static class WildcardScopeCfg extends WebSecurityConfigurerAdapter {
+                        protected void configure(HttpSecurity http) throws Exception {
+                            http.antMatcher("/other/**")
+                                .authorizeRequests().anyRequest().authenticated();
+                        }
+                    }
+                }
+            """,
+            "src/main/java/app/Ctrl.java": """
+                package app;
+                import org.springframework.web.bind.annotation.*;
+                @RestController
+                public class Ctrl {
+                    @GetMapping("/admin/secret") public void sec() {}
+                    @GetMapping("/other/users") public void oth() {}
+                }
+            """,
+        },
+    )
+    got = _index_and_fetch(tmp_path)
+    assert got[("GET", "/admin/secret")][0] == "not_determined"
+    assert got[("GET", "/other/users")][0] == "protected"

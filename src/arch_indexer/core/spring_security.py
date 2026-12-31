@@ -901,17 +901,53 @@ def _parse_chain_method(
             _process_call(c, in_if)
 
     def _walk_stmt(node: Node, in_if: bool) -> None:
-        if node.type == "if_statement":
+        nt = node.type
+        if nt == "if_statement":
             for fld in ("consequence", "alternative"):
                 if (ch := node.child_by_field_name(fld)) is not None:
                     _walk_stmt(ch, True)
-        elif node.type == "block":
-            for ch in node.named_children:
+        elif nt in ("block", "finally_clause", "synchronized_statement", "labeled_statement"):
+            for ch in _named_children(node):
                 _walk_stmt(ch, in_if)
-        elif node.type in ("return_statement", "expression_statement"):
+        elif nt in ("try_statement", "try_with_resources_statement"):
+            if (b := node.child_by_field_name("body")) is not None:
+                _walk_stmt(b, in_if)
+            for ch in _named_children(node):
+                if ch.type == "catch_clause":
+                    _walk_stmt(ch, True)
+                elif ch.type == "finally_clause":
+                    _walk_stmt(ch, in_if)
+        elif nt in (
+            "catch_clause",
+            "for_statement",
+            "enhanced_for_statement",
+            "while_statement",
+            "do_statement",
+            "switch_expression",
+            "switch_statement",
+            "switch_block",
+            "switch_block_statement_group",
+            "switch_rule",
+        ):
+            for ch in _named_children(node):
+                _walk_stmt(ch, True)
+        elif nt == "local_variable_declaration":
+            for decl in _named_children(node):
+                if decl.type == "variable_declarator":
+                    val = decl.child_by_field_name("value")
+                    if val is not None and val.type == "method_invocation":
+                        _walk_expr(val, in_if)
+        elif nt in ("return_statement", "expression_statement"):
             stmt_children = _named_children(node)
-            if stmt_children and stmt_children[0].type == "method_invocation":
-                _walk_expr(stmt_children[0], in_if)
+            if not stmt_children:
+                return
+            expr = stmt_children[0]
+            if expr.type == "assignment_expression":
+                rhs = expr.child_by_field_name("right")
+                if rhs is not None and rhs.type == "method_invocation":
+                    _walk_expr(rhs, in_if)
+            elif expr.type == "method_invocation":
+                _walk_expr(expr, in_if)
 
     for stmt in body.named_children:
         _walk_stmt(stmt, False)
@@ -1086,6 +1122,12 @@ def evaluate_route_with_chains(
             return AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_UNRESOLVED_GUARD, None
         status, ev = _eval_chain_route(chain, method, path, boot3=model.is_boot3_plus)
         if status == AUTH_STATUS_PROTECTED:
+            if (
+                not model.is_boot3_plus
+                and not path.endswith("/")
+                and not any(ant_match(p, path + "/") for p in chain.scope_patterns)
+            ):
+                return AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_UNRESOLVED_GUARD, None
             return AUTH_STATUS_PROTECTED, None, json.dumps([ev]) if ev else None
         if status == AUTH_STATUS_PUBLIC:
             return AUTH_STATUS_PUBLIC, None, None
