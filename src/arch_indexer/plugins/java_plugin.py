@@ -15,6 +15,10 @@ from typing import Any
 import tree_sitter_java as tsjava
 from tree_sitter import Language, Node, Parser
 
+from arch_indexer.core.auth_status import (
+    AUTH_REASON_FRAMEWORK_NOT_READ,
+    AUTH_STATUS_NOT_DETERMINED,
+)
 from arch_indexer.core.config import (
     DEFAULT_CHUNK_FILES,
     DEFAULT_UNIT_TIMEOUT_SEC,
@@ -22,6 +26,11 @@ from arch_indexer.core.config import (
     get_jvm_heap_mb,
 )
 from arch_indexer.core.source_scope import is_test_path
+from arch_indexer.core.spring_annotations import (
+    MethodSecurityConfig,
+    collect_unit_method_security,
+    evaluate_method_auth,
+)
 from arch_indexer.core.toolchain import (
     EXCLUDED_DIR_NAMES,
     _effective_runtimes,
@@ -745,6 +754,9 @@ def _extract_vertx_routes(
                 "col": rt["col"],
                 "symbol_fqname": rt["symbol_fqname"],
                 "auth_symbols_json": "[]",
+                "auth_status": AUTH_STATUS_NOT_DETERMINED,
+                "auth_status_reason": AUTH_REASON_FRAMEWORK_NOT_READ,
+                "auth_evidence": None,
             }
             if rt["block_end_line"] is not None:
                 ep["block_end_line"] = rt["block_end_line"]
@@ -905,6 +917,9 @@ def _extract_webflux_routes(
                             "col": col,
                             "symbol_fqname": sym_fqname,
                             "auth_symbols_json": "[]",
+                            "auth_status": AUTH_STATUS_NOT_DETERMINED,
+                            "auth_status_reason": AUTH_REASON_FRAMEWORK_NOT_READ,
+                            "auth_evidence": None,
                         }
                     )
 
@@ -1522,20 +1537,33 @@ def _is_guard_annotation(annotation: str) -> bool:
     return name is not None and name != "PermitAll"
 
 
-def _get_modifiers_and_annotations(node: Node, source_bytes: bytes) -> tuple[str, list[str]]:
-    """Extract visibility and annotations from Java modifiers node."""
+def _get_modifiers_and_annotations_with_lines(
+    node: Node, source_bytes: bytes
+) -> tuple[str, list[tuple[str, int]]]:
+    """Extract visibility and ``(annotation_text, 1_based_line)`` pairs from modifiers."""
     visibility = "package"
-    annotations: list[str] = []
+    annotations: list[tuple[str, int]] = []
 
     for child in node.children:
         if child.type == "modifiers":
             for mod_child in child.children:
                 if mod_child.type in ("annotation", "marker_annotation"):
-                    annotations.append(_get_node_text(mod_child, source_bytes).strip())
+                    annotations.append(
+                        (
+                            _get_node_text(mod_child, source_bytes).strip(),
+                            mod_child.start_point[0] + 1,
+                        )
+                    )
                 elif mod_child.type in ("public", "private", "protected"):
                     visibility = mod_child.type
 
     return visibility, annotations
+
+
+def _get_modifiers_and_annotations(node: Node, source_bytes: bytes) -> tuple[str, list[str]]:
+    """Extract visibility and annotations from Java modifiers node."""
+    visibility, ann_entries = _get_modifiers_and_annotations_with_lines(node, source_bytes)
+    return visibility, [ann for ann, _ in ann_entries]
 
 
 _JAVA_LANGUAGE = Language(tsjava.language())
@@ -2948,6 +2976,60 @@ class JavaPlugin(LanguagePlugin):
             note_fn(f"could not read {unit.unit_id} from root output ({e}); running it alone")
             return None
 
+    def partial_reindex_paths(
+        self, path_by_rel: dict[str, Path], changed_rels: list[str]
+    ) -> list[str]:
+        """Widen partial Tier-2 when Spring security config or guarded controllers change."""
+        if not changed_rels or not path_by_rel:
+            return changed_rels
+        sec_tokens = (
+            "EnableMethodSecurity",
+            "EnableGlobalMethodSecurity",
+            "anonymous(",
+            "SecurityFilterChain",
+            "WebSecurityConfigurerAdapter",
+            "HttpSecurity",
+            "@SpringBootApplication",
+            "@Configuration",
+        )
+        auth_tokens = (
+            "PreAuthorize",
+            "Secured",
+            "RolesAllowed",
+            "DenyAll",
+            "PermitAll",
+        )
+        needs_config_files = False
+        for rel in changed_rels:
+            p = path_by_rel.get(rel)
+            if p is None or not p.is_file():
+                return sorted(path_by_rel)
+            try:
+                text = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return sorted(path_by_rel)
+            if any(tok in text for tok in sec_tokens) or any(
+                tok in Path(rel).name.lower() for tok in ("security", "config", "application")
+            ):
+                return sorted(path_by_rel)
+            if any(tok in text for tok in auth_tokens):
+                needs_config_files = True
+
+        if not needs_config_files:
+            return changed_rels
+
+        selected = set(changed_rels)
+        for rel, p in path_by_rel.items():
+            if rel in selected or not p.is_file():
+                continue
+            try:
+                text = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if any(tok in text for tok in sec_tokens[:3]):
+                selected.add(rel)
+        return sorted(selected)
+
     def extract_definitions(
         self, unit: IndexUnit
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -3152,6 +3234,10 @@ class JavaPlugin(LanguagePlugin):
             known_prefixes,
             known_names,
         )
+        non_test_files = [
+            item for item in parsed_files if include_tests or not is_test_path(item[0])
+        ]
+        method_security_config = collect_unit_method_security(non_test_files)
 
         for rel_path, source_bytes, root, pkg_name in parsed_files:
             spans = _annotation_spans(root, LineColumns(source_bytes))
@@ -3176,6 +3262,7 @@ class JavaPlugin(LanguagePlugin):
                 method_return_elem_types=method_return_elem_types,
                 class_base_paths=class_base_paths,
                 class_superclass=class_superclass,
+                method_security_config=method_security_config,
             )
 
         return IndexResult(
@@ -3206,24 +3293,32 @@ class JavaPlugin(LanguagePlugin):
         where: tuple[str, str, int, str],
         entrypoints: list[dict[str, Any]],
         m_col: int = 0,
+        auth_entries: list[tuple[str, str]] | None = None,
+        method_security_config: MethodSecurityConfig | None = None,
     ) -> None:
         """Process, scheduled, queue, event, JAX-RS and gRPC entrypoints of one method."""
         m_name, m_fqname, m_line, rel_path = where
 
         def add(kind: str, method: str | None, trigger: str, auth: list[str] | None = None) -> None:
-            entrypoints.append(
-                {
-                    "kind": kind,
-                    "name": m_name,
-                    "method": method,
-                    "route_or_trigger": trigger,
-                    "file_path": rel_path,
-                    "line": m_line,
-                    "col": m_col,
-                    "symbol_fqname": m_fqname,
-                    "auth_symbols_json": json.dumps(auth or []),
-                }
-            )
+            ep: dict[str, Any] = {
+                "kind": kind,
+                "name": m_name,
+                "method": method,
+                "route_or_trigger": trigger,
+                "file_path": rel_path,
+                "line": m_line,
+                "col": m_col,
+                "symbol_fqname": m_fqname,
+                "auth_symbols_json": json.dumps(auth or []),
+            }
+            if kind == "http":
+                st, rsn, ev = evaluate_method_auth(
+                    auth_entries or [], method_security_config or MethodSecurityConfig()
+                )
+                ep["auth_status"] = st
+                ep["auth_status_reason"] = rsn
+                ep["auth_evidence"] = ev
+            entrypoints.append(ep)
 
         by_name = {_annotation_name(ann): ann for ann in annotations}
 
@@ -3292,6 +3387,7 @@ class JavaPlugin(LanguagePlugin):
         method_return_elem_types: dict[str, str] | None = None,
         class_base_paths: dict[str, list[str]] | None = None,
         class_superclass: dict[str, str] | None = None,
+        method_security_config: MethodSecurityConfig | None = None,
     ) -> None:
         """Extract imports, call references, Spring annotations and facts."""
         file_imports: dict[str, str] = {}
@@ -3365,7 +3461,8 @@ class JavaPlugin(LanguagePlugin):
             wildcard_imports=tuple(wildcard_imports),
         )
 
-        walk_stack: list[tuple[Node, str, list[str], list[str], dict[str, Any]]] = [
+        method_sec_cfg = method_security_config or MethodSecurityConfig()
+        walk_stack: list[tuple[Node, str, list[str], list[tuple[str, str]], dict[str, Any]]] = [
             (root, "", [""], [], {})
         ]
         while walk_stack:
@@ -3381,7 +3478,8 @@ class JavaPlugin(LanguagePlugin):
                 c_name = _get_node_text(name_node, source_bytes) if name_node else ""
                 prefix = current_class or pkg_name
                 child_class = f"{prefix}.{c_name}" if prefix else c_name
-                _, declarations = _get_modifiers_and_annotations(node, source_bytes)
+                _, decl_entries = _get_modifiers_and_annotations_with_lines(node, source_bytes)
+                declarations = [ann for ann, _ in decl_entries]
                 child_base_paths = [""]
                 child_auth = []
                 child_ctx = _class_entry_context(node, source_bytes, declarations, child_class)
@@ -3410,9 +3508,9 @@ class JavaPlugin(LanguagePlugin):
                                     local_base_paths.append(norm)
                     if local_base_paths:
                         child_base_paths = local_base_paths
-                for ann in declarations:
+                for ann, ann_line in decl_entries:
                     if _is_guard_annotation(ann):
-                        child_auth.append(ann)
+                        child_auth.append((ann, f"{rel_path}:{ann_line}"))
 
             # 3. Method Calls & Method References
             elif node.type == "method_invocation":
@@ -3488,22 +3586,33 @@ class JavaPlugin(LanguagePlugin):
                 m_line = node.start_point[0] + 1
                 m_col = columns.col(node.start_point[0], node.start_point[1])
                 m_fqname = f"{current_class}.{m_name}" if current_class else m_name
-                _, annotations = _get_modifiers_and_annotations(node, source_bytes)
+                _, ann_entries = _get_modifiers_and_annotations_with_lines(node, source_bytes)
+                annotations = [ann for ann, _ in ann_entries]
 
-                method_auth = [ann for ann in annotations if _is_auth_annotation(ann)]
-                method_guards = [ann for ann in method_auth if _is_guard_annotation(ann)]
+                method_auth = [
+                    (ann, f"{rel_path}:{ann_line}")
+                    for ann, ann_line in ann_entries
+                    if _is_auth_annotation(ann)
+                ]
+                method_guards = [
+                    (ann, loc) for ann, loc in method_auth if _is_guard_annotation(ann)
+                ]
                 # A method-level annotation overrides the declaring class's guard of the same
                 # family (Spring annotations by simple name, JSR-250 as one family), so
                 # method @PermitAll clears inherited guards and guards nothing itself.
-                overridden_guards = {_auth_override_key(ann) for ann in method_auth}
-                auth_symbols = [
+                overridden_guards = {_auth_override_key(ann) for ann, _ in method_auth}
+                auth_entries = [
                     *(
-                        ann
-                        for ann in current_auth
+                        (ann, loc)
+                        for ann, loc in current_auth
                         if _auth_override_key(ann) not in overridden_guards
                     ),
                     *method_guards,
                 ]
+                auth_symbols = [ann for ann, _ in auth_entries]
+                auth_status, auth_status_reason, auth_evidence = evaluate_method_auth(
+                    auth_entries, method_sec_cfg
+                )
 
                 is_feign = bool(class_ctx.get("is_feign"))
                 if is_feign:
@@ -3603,6 +3712,9 @@ class JavaPlugin(LanguagePlugin):
                                             "col": m_col,
                                             "symbol_fqname": m_fqname,
                                             "auth_symbols_json": json.dumps(auth_symbols),
+                                            "auth_status": auth_status,
+                                            "auth_status_reason": auth_status_reason,
+                                            "auth_evidence": auth_evidence,
                                         }
                                     )
 
@@ -3616,6 +3728,8 @@ class JavaPlugin(LanguagePlugin):
                         (m_name, m_fqname, m_line, rel_path),
                         entrypoints,
                         m_col,
+                        auth_entries=auth_entries,
+                        method_security_config=method_sec_cfg,
                     )
 
             walk_stack.extend(
