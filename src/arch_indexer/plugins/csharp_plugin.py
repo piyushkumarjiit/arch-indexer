@@ -460,6 +460,7 @@ class CSharpPlugin(LanguagePlugin):
             return changed_rels
 
         widened = set(changed_rels)
+        pending_ns: list[tuple[str, set[str], set[str]]] = []
         for rel, p in path_by_rel.items():
             if rel in widened or not rel.endswith(".cs") or not p.is_file():
                 continue
@@ -473,18 +474,24 @@ class CSharpPlugin(LanguagePlugin):
                 text = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            if "FallbackPolicy" in text or (
-                any_cs_changed
-                and (
-                    "ApiVersion" in text
-                    or "MapToApiVersion" in text
-                    or _API_VERSION_TOKEN_RE.search(text)
-                )
-            ):
+            if "FallbackPolicy" in text:
                 widened.add(rel)
                 continue
             file_ns = set(_NS_SCAN_RE.findall(text))
+            if any_cs_changed and (
+                "ApiVersion" in text
+                or "MapToApiVersion" in text
+                or _API_VERSION_TOKEN_RE.search(text)
+            ):
+                widened.add(rel)
+                changed_ns.update(file_ns)
+                continue
             file_usings = set(_USING_SCAN_RE.findall(text))
+            if (file_ns & changed_ns) or (file_usings & changed_ns):
+                widened.add(rel)
+            else:
+                pending_ns.append((rel, file_ns, file_usings))
+        for rel, file_ns, file_usings in pending_ns:
             if (file_ns & changed_ns) or (file_usings & changed_ns):
                 widened.add(rel)
         return sorted(widened)

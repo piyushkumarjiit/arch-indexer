@@ -378,3 +378,90 @@ def test_removing_all_options_tokens_in_other_namespace_refreshes_routes(tmp_pat
             ).fetchall()
         }
     assert incremental == cold_routes == {("GET", "/api/v1.0/Orders")}
+
+
+def test_removing_options_tokens_refreshes_inherited_versioned_controller(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _write_csproj(repo)
+    (repo / "ApiVersioningRegistration.cs").write_text(
+        "namespace App.Options;\n\n"
+        "public static class ApiVersioningRegistration\n"
+        "{\n"
+        "    public static void Configure(dynamic options)\n"
+        "    {\n"
+        "        options.SubstituteApiVersionInUrl = true;\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "ApiControllerBase.cs").write_text(
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "using Asp.Versioning;\n\n"
+        "namespace App.Base;\n\n"
+        "[ApiController]\n"
+        "[ApiVersion(1.0)]\n"
+        '[Route("api/v{version:apiVersion}/[controller]")]\n'
+        "public abstract class ApiControllerBase : ControllerBase\n"
+        "{\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "OrdersController.cs").write_text(
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "using App.Base;\n\n"
+        "namespace App.Controllers;\n\n"
+        "public class OrdersController : ApiControllerBase\n"
+        "{\n"
+        "    [HttpGet]\n"
+        "    public IActionResult Get() => Ok();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    cache_dir = tmp_path / "cache_inc"
+    run_index(repo, offline=True, cache_dir=cache_dir)
+    db_path = next(cache_dir.rglob("*.db"))
+    with IndexStore(db_path) as store:
+        initial = {
+            (r["method"], r["route_or_trigger"])
+            for r in store.conn.execute(
+                "SELECT method, route_or_trigger FROM entrypoints WHERE kind = 'http'"
+            ).fetchall()
+        }
+    assert initial == {("GET", "/api/v1/Orders")}
+
+    (repo / "ApiVersioningRegistration.cs").write_text(
+        "namespace App.Options;\n\n"
+        "public static class ApiVersioningRegistration\n"
+        "{\n"
+        "    public static void Configure(dynamic options)\n"
+        "    {\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    run_index(repo, offline=True, cache_dir=cache_dir)
+    with IndexStore(db_path) as store:
+        incremental = {
+            (r["method"], r["route_or_trigger"])
+            for r in store.conn.execute(
+                "SELECT method, route_or_trigger FROM entrypoints WHERE kind = 'http'"
+            ).fetchall()
+        }
+
+    cold = tmp_path / "cold"
+    cold.mkdir()
+    _write_csproj(cold)
+    for fname in ("ApiVersioningRegistration.cs", "ApiControllerBase.cs", "OrdersController.cs"):
+        (cold / fname).write_text((repo / fname).read_text(encoding="utf-8"), encoding="utf-8")
+    cold_cache = tmp_path / "cache_cold"
+    run_index(cold, offline=True, cache_dir=cold_cache)
+    with IndexStore(next(cold_cache.rglob("*.db"))) as store:
+        cold_routes = {
+            (r["method"], r["route_or_trigger"])
+            for r in store.conn.execute(
+                "SELECT method, route_or_trigger FROM entrypoints WHERE kind = 'http'"
+            ).fetchall()
+        }
+    assert incremental == cold_routes == {("GET", "/api/v1.0/Orders")}
