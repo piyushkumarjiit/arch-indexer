@@ -890,7 +890,10 @@ func main() {
 
 
 def test_fiber_bare_block_shadowing_and_expr_use_prefix_do_not_leak(tmp_path: Path) -> None:
-    """Bare lexical blocks and slice/expr Fiber Use prefixes must not leak guards to public routes."""
+    """Bare lexical blocks and slice/expr Fiber Use prefixes must not leak guards.
+
+    Guards must not leak to public routes.
+    """
     by_route = _index_go(
         tmp_path,
         "fiber_block_and_use_prefix",
