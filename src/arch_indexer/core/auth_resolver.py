@@ -556,27 +556,57 @@ def _is_login_error_class(body: Node, error_status_map: dict[str, int]) -> bool:
     statuses: set[int] = set()
     tags: set[str] = set()
     non_login_status = False
+    non_login_tag = False
 
-    def _record(prop: str, val_node: Node | None) -> None:
-        nonlocal non_login_status
+    def _record(prop: str, val_node: Node | None, *, top_level: bool) -> None:
+        nonlocal non_login_status, non_login_tag
         lit = _literal_int_or_str(val_node)
-        if prop in {"status", "statusCode", "code"} and type(lit) is int:
-            if lit in (401, 403):
-                statuses.add(lit)
-            else:
+        if prop in {"status", "statusCode"}:
+            if type(lit) is int and lit in (401, 403):
+                if top_level:
+                    statuses.add(lit)
+            elif val_node is not None:
                 non_login_status = True
-        elif prop in {"status", "statusCode"} and val_node is not None:
-            non_login_status = True
-        elif prop in {"type", "code", "name"} and isinstance(lit, str):
-            tags.add(lit)
+        elif prop == "code":
+            if type(lit) is int:
+                if lit in (401, 403):
+                    if top_level:
+                        statuses.add(lit)
+                else:
+                    non_login_status = True
+            elif isinstance(lit, str):
+                if lit in _LOGIN_ERROR_TAGS and error_status_map.get(lit) in (401, 403):
+                    if top_level:
+                        tags.add(lit)
+                else:
+                    non_login_tag = True
+            elif val_node is not None:
+                non_login_status = True
+                non_login_tag = True
+        elif prop in {"type", "name"}:
+            if (
+                isinstance(lit, str)
+                and lit in _LOGIN_ERROR_TAGS
+                and error_status_map.get(lit) in (401, 403)
+            ):
+                if top_level:
+                    tags.add(lit)
+            elif val_node is not None:
+                non_login_tag = True
 
     for c in _kids(body):
         if c.type in {"public_field_definition", "field_definition"}:
             if any(ch.type == "static" for ch in c.children):
                 continue
-            _record(_txt(_f(c, "name")), _f(c, "value"))
+            _record(_txt(_f(c, "name")), _f(c, "value"), top_level=True)
         elif c.type == "method_definition" and _txt(_f(c, "name")) == "constructor":
             ctor_body = _f(c, "body")
+            top_assigns: set[int] = set()
+            for stmt in _kids(ctor_body) if ctor_body else ():
+                if stmt.type == "expression_statement":
+                    for ch in _kids(stmt):
+                        if ch.type == "assignment_expression":
+                            top_assigns.add(id(ch))
             for sub in _walk(ctor_body) if ctor_body else ():
                 if sub.type == "assignment_expression":
                     left = _f(sub, "left")
@@ -585,10 +615,18 @@ def _is_login_error_class(body: Node, error_status_map: dict[str, int]) -> bool:
                         and left.type == "member_expression"
                         and _txt(_f(left, "object")) == "this"
                     ):
-                        _record(_txt(_f(left, "property")), _f(sub, "right"))
+                        _record(
+                            _txt(_f(left, "property")),
+                            _f(sub, "right"),
+                            top_level=id(sub) in top_assigns,
+                        )
 
-    if statuses and not non_login_status:
+    if non_login_status:
+        return False
+    if statuses:
         return True
+    if non_login_tag:
+        return False
     return any(t in _LOGIN_ERROR_TAGS and error_status_map.get(t) in (401, 403) for t in tags)
 
 
@@ -1133,13 +1171,20 @@ class TypeScriptReader:
             ctor_name = _txt(_f(n, "constructor"))
             ctor_args = self.args(_f(n, "arguments"))
             root = ctor_name.partition(".")[0]
-            if root not in self.env and re.fullmatch(r"[\w$.]+", ctor_name):
+            if root in self.env:
+                return Val("err", False)
+            if re.fullmatch(r"[\w$.]+", ctor_name):
                 target = self.ctx.resolve_name(ctor_name, self.fp)
                 if target and target.kind == "function":
                     if target.file_path:
                         self.ctx.files_read.append(target.file_path)
                     if (body := _class_body_for_target(target, self.fp)) is not None:
                         return Val("err", _is_login_error_class(body, self.ctx.error_status_map))
+                    return Val("err", False)
+                if target is None:
+                    is_bound = getattr(self.ctx.resolve_name, "is_bound", None)
+                    if callable(is_bound) and is_bound(root, self.fp):
+                        return Val("err", False)
             return self.unread(ctor_name, "new", ctor_args)
         parts = [self.ev(c) for c in _kids(n) if "type" not in c.type]
         if any(p.kind in _NEST_LIVE for p in parts):

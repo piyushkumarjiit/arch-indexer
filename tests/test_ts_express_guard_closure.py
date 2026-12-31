@@ -315,3 +315,157 @@ def test_fastify_unguarded_and_openapi_routes_carry_reason(tmp_path: Path) -> No
     assert by_route[("/spec-only", "route_source:openapi")]["auth_status_reason"] == (
         AUTH_REASON_NO_GUARD_DECORATOR
     )
+
+
+def test_reassigned_and_local_error_classes_stay_not_determined(tmp_path: Path) -> None:
+    """Reassigned, local, or reassigned default-exported error classes do not match by name."""
+    eps = _index_ts(
+        tmp_path,
+        {
+            "src/default_reassigned.ts": (
+                "class OtherError extends Error {}\n"
+                "class AuthError extends Error {\n"
+                "  status = 401;\n"
+                "}\n"
+                "AuthError = OtherError as any;\n"
+                "export default AuthError;\n"
+            ),
+            "src/app.ts": (
+                'import express from "express";\n'
+                'import DefaultAuthError from "./default_reassigned";\n'
+                "class PlainError extends Error {}\n"
+                "class ReassignedAuthError extends Error {\n"
+                "  status = 401;\n"
+                "}\n"
+                "ReassignedAuthError = PlainError as any;\n"
+                "const gReassigned = (req: any, res: any, next: any) => {\n"
+                "  if (!req.user) throw new ReassignedAuthError();\n"
+                "  next();\n"
+                "};\n"
+                "const gLocal = (req: any, res: any, next: any) => {\n"
+                "  const AuthError = PlainError;\n"
+                "  if (!req.user) throw new AuthError();\n"
+                "  next();\n"
+                "};\n"
+                "const gDefault = (req: any, res: any, next: any) => {\n"
+                "  if (!req.user) throw new DefaultAuthError();\n"
+                "  next();\n"
+                "};\n"
+                "const app = express();\n"
+                'app.get("/r1", gReassigned, (req, res) => res.json({}));\n'
+                'app.get("/r2", gLocal, (req, res) => res.json({}));\n'
+                'app.get("/r3", gDefault, (req, res) => res.json({}));\n'
+            ),
+        },
+    )
+    assert eps["GET /r1"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert eps["GET /r2"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert eps["GET /r3"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+
+
+def test_parameterized_or_conditional_error_class_is_not_determined(tmp_path: Path) -> None:
+    """Conflicting, parameterized, or conditional error classes stay not_determined."""
+    eps = _index_ts(
+        tmp_path,
+        {
+            "src/app.ts": (
+                'import express from "express";\n'
+                "class Status500Tagged extends Error {\n"
+                "  status = 500;\n"
+                '  type = "UNAUTHORIZED";\n'
+                "}\n"
+                "class ParamType extends Error {\n"
+                '  type = "UNAUTHORIZED";\n'
+                "  constructor(t: string) { super(); this.type = t; }\n"
+                "}\n"
+                "class ParamCode extends Error {\n"
+                "  code = 401;\n"
+                "  constructor(c: any) { super(); this.code = c; }\n"
+                "}\n"
+                "class ConditionalStatus extends Error {\n"
+                "  status?: number;\n"
+                "  constructor(flag: boolean) { super(); if (flag) this.status = 401; }\n"
+                "}\n"
+                "const mk = (Ctor: any, ...args: any[]) => (req: any, res: any, next: any) => {\n"
+                "  if (!req.user) throw new Ctor(...args);\n"
+                "  next();\n"
+                "};\n"
+                "const g1 = (req: any, res: any, next: any) => {\n"
+                "  if (!req.user) throw new Status500Tagged();\n"
+                "  next();\n"
+                "};\n"
+                "const g2 = (req: any, res: any, next: any) => {\n"
+                '  if (!req.user) throw new ParamType("INTERNAL_ERROR");\n'
+                "  next();\n"
+                "};\n"
+                "const g3 = (req: any, res: any, next: any) => {\n"
+                "  if (!req.user) throw new ParamCode(500);\n"
+                "  next();\n"
+                "};\n"
+                "const g4 = (req: any, res: any, next: any) => {\n"
+                "  if (!req.user) throw new ConditionalStatus(false);\n"
+                "  next();\n"
+                "};\n"
+                "const app = express();\n"
+                'app.get("/e1", g1, (req, res) => res.json({}));\n'
+                'app.get("/e2", g2, (req, res) => res.json({}));\n'
+                'app.get("/e3", g3, (req, res) => res.json({}));\n'
+                'app.get("/e4", g4, (req, res) => res.json({}));\n'
+                "app.use((err: any, req: any, res: any, next: any) => {\n"
+                '  if (err.type === "UNAUTHORIZED") return res.status(401).end();\n'
+                "  res.status(500).end();\n"
+                "});\n"
+            ),
+        },
+    )
+    assert eps["GET /e1"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert eps["GET /e2"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert eps["GET /e3"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert eps["GET /e4"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+
+
+def test_error_handler_scope_order_and_status_flow(tmp_path: Path) -> None:
+    """Error-handler mappings require status flow, no next(), matching app chain, and order."""
+    eps = _index_ts(
+        tmp_path,
+        {
+            "src/app.ts": (
+                'import express from "express";\n'
+                "const MetricCodes = { UNAUTHORIZED: 401 };\n"
+                "class TagErr extends Error {\n"
+                '  type = "UNAUTHORIZED";\n'
+                "}\n"
+                "class FobErr extends Error {\n"
+                '  code = "FORBIDDEN";\n'
+                "}\n"
+                "const gTag = (req: any, res: any, next: any) => {\n"
+                "  if (!req.user) throw new TagErr();\n"
+                "  next();\n"
+                "};\n"
+                "const gFob = (req: any, res: any, next: any) => {\n"
+                "  if (!req.user) throw new FobErr();\n"
+                "  next();\n"
+                "};\n"
+                "const app1 = express();\n"
+                'app1.get("/metric-only", gTag, (req, res) => res.json({}));\n'
+                'app1.get("/next-branch", gFob, (req, res) => res.json({}));\n'
+                "app1.use((err: any, req: any, res: any, next: any) => {\n"
+                "  console.log(MetricCodes[err.type]);\n"
+                '  if (err.code === "FORBIDDEN") {\n'
+                "    if (req.skip) return next(err);\n"
+                "    return res.status(403).end();\n"
+                "  }\n"
+                "  res.status(500).end();\n"
+                "});\n"
+                "const app2 = express();\n"
+                "app2.use((err: any, req: any, res: any, next: any) => {\n"
+                '  if (err.type === "UNAUTHORIZED") return res.status(401).end();\n'
+                "  res.status(500).end();\n"
+                "});\n"
+                'app2.get("/before-handler", gTag, (req, res) => res.json({}));\n'
+            ),
+        },
+    )
+    assert eps["GET /metric-only"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert eps["GET /next-branch"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+    assert eps["GET /before-handler"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
