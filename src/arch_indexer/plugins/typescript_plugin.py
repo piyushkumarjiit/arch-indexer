@@ -44,11 +44,13 @@ from arch_indexer.core.auth_resolver import (
     resolve_guards,
 )
 from arch_indexer.core.auth_status import (
+    AUTH_REASON_FRAMEWORK_NOT_READ,
     AUTH_REASON_NO_GUARD_DECORATOR,
     AUTH_REASON_UNRESOLVED_GUARD,
     AUTH_STATUS_NOT_DETERMINED,
     AUTH_STATUS_PROTECTED,
     AUTH_STATUS_PUBLIC,
+    parse_auth_symbols,
 )
 from arch_indexer.core.config import (
     DEFAULT_CHUNK_FILES,
@@ -1800,10 +1802,6 @@ def _resolve_base_controller_guards(
             acc_tainted = True
             break
         guards._names._file_imports(base_fp)
-        if guards._names._bound[base_fp][base_sym]:
-            has_unreadable = True
-            acc_tainted = True
-            break
         found = [
             (n, decs)
             for n, decs in _collect_nestjs_classes(base_root)
@@ -1815,6 +1813,12 @@ def _resolve_base_controller_guards(
             acc_tainted = True
             break
         base_node, base_decs = found[0]
+        # The class's own declaration counts as one binding; any other binding shadows it.
+        own = 1 if base_node.type == "class_declaration" else 0
+        if guards._names._bound[base_fp][base_sym] > own:
+            has_unreadable = True
+            acc_tainted = True
+            break
         base_pg = _collect_nestjs_passport_guards(base_root, base_src)
         base_consts = _collect_module_const_strings(base_root, base_src)
         b_proven, b_unproven, b_unknown, b_meta, b_tainted = _inspect_nestjs_decorators(
@@ -3724,7 +3728,7 @@ def _collect_pattern_names(node: Node | None, source_bytes: bytes, out: set[str]
     if node is None:
         return
     ntype = node.type
-    if ntype in ("identifier", "shorthand_property_identifier_pattern"):
+    if ntype in ("identifier", "type_identifier", "shorthand_property_identifier_pattern"):
         name = _get_node_text(node, source_bytes).strip()
         if name:
             out.add(name)
@@ -5176,7 +5180,12 @@ class _GuardNames:
                     # Two scopes binding one name to different modules: trust neither.
                     out[local] = entry if out.get(local, entry) == entry else ("", None)
                 continue
-            if n.type in ("variable_declarator", "function_declaration", "assignment_expression"):
+            if n.type in (
+                "variable_declarator",
+                "function_declaration",
+                "class_declaration",
+                "assignment_expression",
+            ):
                 name = n.child_by_field_name("name") or n.child_by_field_name("left")
                 if name is not None:
                     if name.type == "member_expression":
@@ -5277,6 +5286,8 @@ class _GuardNames:
         target, sym = self._barrel(target, sym)
         if (loaded := self._load(target)) is None:
             return None
+        self._file_imports(target)
+        target_bound = self._bound.get(target, Counter())
         if sym is None:
             decl = _unwrap_ts_value(_find_decl(loaded[1], "default"))
             named = decl if decl is None or decl.type == "identifier" else None
@@ -5287,8 +5298,14 @@ class _GuardNames:
                     return None
                 seen.add((target, sym))
                 return self(f"{sym}.{rest}" if rest else sym, target, seen)
+        if target_bound[sym.partition(".")[0]] > 1:
+            return None
         full = f"{sym}.{rest}" if rest else sym
         return ResolvedTarget("function", file_path=target, source=loaded[0], symbol=full)
+
+    def is_bound(self, name: str, from_file: str) -> bool:
+        self._file_imports(from_file)
+        return self._bound.get(from_file, {}).get(name, 0) > 0
 
 
 _NEST_CHECKS = (b"canActivate", b"handleRequest")
@@ -5438,9 +5455,13 @@ class _NestGuards:
             for n, decs in _collect_nestjs_classes(root)
             if named[:1] == [n.child_by_field_name("name")]
         ]
-        if len(named) != 1 or not found or self._names._bound[fp][cls]:
+        if len(named) != 1 or not found:
             return False, (), ()
         node, decs = found[0]
+        # The class's own declaration counts as one binding; any other binding shadows it.
+        own = 1 if node.type == "class_declaration" else 0
+        if self._names._bound[fp][cls] > own:
+            return False, (), ()
         exported = node.parent is not None and node.parent.type == "export_statement"
         body = node.child_by_field_name("body")
         members = [c for c in body.named_children if c.type != "comment"] if body else []
@@ -5947,6 +5968,10 @@ class _ExpressLayers:
     mounted: set[tuple[str, str]] = field(default_factory=set)
     loose: bool = False
     hono: HonoProject | None = None
+    error_handlers: dict[
+        tuple[str, str],
+        list[tuple[_Spot, dict[tuple[str, str, str], int], set[tuple[str, str, str]]]],
+    ] = field(default_factory=dict)
 
     def add_mount(self, key: tuple[str, str, str, str, str | None], spot: _Spot | str) -> None:
         """Record where a router is mounted; two spots for one key leave the order unknown."""
@@ -6066,6 +6091,272 @@ def _scope_covers(scope: _Scope, route: str) -> bool | None:
     return True
 
 
+def _fn_params_list(fn_node: Node, src: bytes) -> list[str] | None:
+    params_node = fn_node.child_by_field_name("parameters")
+    if params_node is None:
+        return None
+    out: list[str] = []
+    for c in params_node.named_children:
+        if c.type == "comment":
+            continue
+        pat = c.child_by_field_name("pattern") or c
+        out.append(_get_node_text(pat, src).strip())
+    return out
+
+
+def _err_prop_of(node: Node | None, err_name: str, src: bytes) -> str | None:
+    if node is None or node.type != "member_expression":
+        return None
+    obj = node.child_by_field_name("object")
+    prop = node.child_by_field_name("property")
+    if obj is None or prop is None or _get_node_text(obj, src).strip() != err_name:
+        return None
+    pname = _get_node_text(prop, src).strip()
+    return pname if pname in {"type", "code", "name"} else None
+
+
+def _calls_name(node: Node, name: str, src: bytes) -> bool:
+    for sub in _walk(node):
+        if sub.type == "call_expression":
+            fn = sub.child_by_field_name("function")
+            if fn is not None and _get_node_text(fn, src).strip() == name:
+                return True
+    return False
+
+
+def _res_status_arg(sub: Node, res_name: str, src: bytes) -> Node | None:
+    """Return arg when ``sub`` is ``res.sendStatus(x)`` or chained ``res.status(x).send(...)``."""
+    if sub.type != "call_expression":
+        return None
+    fn = sub.child_by_field_name("function")
+    if fn is None or fn.type != "member_expression":
+        return None
+    obj = fn.child_by_field_name("object")
+    prop = fn.child_by_field_name("property")
+    if obj is None or prop is None or _get_node_text(obj, src).strip() != res_name:
+        return None
+    pname = _get_node_text(prop, src).strip()
+    if pname not in {"status", "sendStatus"}:
+        return None
+    if pname == "status":
+        p = sub.parent
+        pp = p.parent if p is not None else None
+        if (
+            p is None
+            or p.type != "member_expression"
+            or p.child_by_field_name("object") != sub
+            or pp is None
+            or pp.type != "call_expression"
+            or pp.child_by_field_name("function") != p
+        ):
+            return None
+        send_prop = p.child_by_field_name("property")
+        if send_prop is None or _get_node_text(send_prop, src).strip() not in {
+            "send",
+            "json",
+            "end",
+            "jsonp",
+            "sendFile",
+            "redirect",
+            "render",
+        }:
+            return None
+    args = _arg_nodes(sub.child_by_field_name("arguments"))
+    return _unwrap_ts_value(args[0]) if args else None
+
+
+def _res_status_codes(node: Node, res_name: str, src: bytes) -> list[int]:
+    """Return literal status codes from unconditional top-level status-sending calls in ``node``."""
+    stmts = list(node.named_children) if node.type in {"statement_block", "switch_case"} else [node]
+    skip = _CONDITIONAL_TYPES | _FN_SCOPE_TYPES
+    codes: list[int] = []
+    stack = [s for s in reversed(stmts) if s.type not in skip]
+    while stack:
+        sub = stack.pop()
+        if sub.type in skip:
+            continue
+        lit = _res_status_arg(sub, res_name, src)
+        if lit is not None and lit.type == "number":
+            txt = _get_node_text(lit, src).strip()
+            if txt.isdigit():
+                codes.append(int(txt))
+        stack.extend(c for c in reversed(sub.named_children) if c.type not in skip)
+    return codes
+
+
+def _collect_express_error_handler(
+    arg: Node,
+    rel_path: str,
+    src: bytes,
+    names: _GuardNames,
+    layers: _ExpressLayers,
+    *,
+    key: tuple[str, str] | None = None,
+    spot: _Spot | None = None,
+    record: bool = True,
+) -> bool:
+    """If ``arg`` is a 4-param Express error handler, record its tag->status mappings."""
+    u = _unwrap_ts_value(arg)
+    if u is None:
+        return False
+    fn_node = _inline_callback_node(u)
+    fn_fp, fn_src = rel_path, src
+    if fn_node is None and u.type in {"identifier", "member_expression"}:
+        target = names(_get_node_text(u, src).strip(), rel_path)
+        if target is None or target.kind != "function" or not target.source:
+            return False
+        fn_fp = target.file_path or rel_path
+        fn_src = target.source if isinstance(target.source, bytes) else target.source.encode()
+        root = _root(fn_fp, fn_src)
+        decl = _find_decl(root, target.symbol or "")
+        fn_node = _inline_callback_node(_unwrap_ts_value(decl)) if decl is not None else None
+    if fn_node is None:
+        return False
+    params = _fn_params_list(fn_node, fn_src)
+    if params is None or len(params) != 4:
+        return False
+    if not record or key is None or spot is None:
+        return True
+    err_name, _, res_name, next_name = params
+    body = fn_node.child_by_field_name("body")
+    if body is None:
+        return True
+
+    err_map: dict[tuple[str, str, str], int] = {}
+    err_conflicts: set[tuple[str, str, str]] = set()
+
+    def _instanceof_base(node: Node) -> str | None:
+        """Class id an enclosing ``if (err instanceof X)`` requires; "" if none, None if unsure."""
+        base = ""
+        child, cur = node, node.parent
+        while cur is not None and child != body:
+            if cur.type == "if_statement":
+                cond = _unwrap_ts_value(cur.child_by_field_name("condition"))
+                op_n = cond.child_by_field_name("operator") if cond is not None else None
+                if (
+                    cond is not None
+                    and cond.type == "binary_expression"
+                    and op_n is not None
+                    and _get_node_text(op_n, fn_src).strip() == "instanceof"
+                ):
+                    left = cond.child_by_field_name("left")
+                    right = cond.child_by_field_name("right")
+                    if (
+                        base
+                        or child != cur.child_by_field_name("consequence")
+                        or left is None
+                        or right is None
+                        or _get_node_text(left, fn_src).strip() != err_name
+                    ):
+                        return None
+                    tgt = names(_get_node_text(right, fn_src).strip(), fn_fp)
+                    if tgt is None or tgt.kind != "function" or not tgt.symbol:
+                        return None
+                    base = f"{tgt.file_path or fn_fp}::{tgt.symbol}"
+            child, cur = cur, cur.parent
+        return base
+
+    def _record(prop: str, tag: str, code: int, at: Node) -> None:
+        if tag not in {"UNAUTHORIZED", "UNAUTHENTICATED", "FORBIDDEN"}:
+            return
+        if (base := _instanceof_base(at)) is None:
+            return
+        k = (prop, tag, base)
+        if k in err_conflicts:
+            return
+        if code not in (401, 403) or (k in err_map and err_map[k] != code):
+            err_map.pop(k, None)
+            err_conflicts.add(k)
+        else:
+            err_map[k] = code
+
+    def _enclosing_block(node: Node) -> Node:
+        cur = node.parent
+        while cur is not None and cur != body:
+            if cur.type in {"statement_block", "if_statement", "switch_case"}:
+                return cur
+            cur = cur.parent
+        return body
+
+    fn_root = _root(fn_fp, fn_src)
+    for sub in _walk(body):
+        if (arg0 := _res_status_arg(sub, res_name, fn_src)) is not None:
+            if _calls_name(_enclosing_block(sub), next_name, fn_src):
+                continue
+            tbl_sub = arg0
+            if tbl_sub.type == "binary_expression":
+                op_n = tbl_sub.child_by_field_name("operator")
+                if op_n is not None and _get_node_text(op_n, fn_src).strip() in {"||", "??"}:
+                    tbl_sub = _unwrap_ts_value(tbl_sub.child_by_field_name("left")) or tbl_sub
+            if tbl_sub.type != "subscript_expression":
+                continue
+            if (
+                err_prop := _err_prop_of(tbl_sub.child_by_field_name("index"), err_name, fn_src)
+            ) is None:
+                continue
+            obj = _unwrap_ts_value(tbl_sub.child_by_field_name("object"))
+            obj_src = fn_src
+            if obj is not None and obj.type == "identifier":
+                tbl_name = _get_node_text(obj, fn_src).strip()
+                local_decl = _find_decl(fn_root, tbl_name)
+                if local_decl is not None:
+                    obj = _unwrap_ts_value(local_decl)
+                elif (tbl_tgt := names(tbl_name, fn_fp)) is not None and tbl_tgt.source:
+                    obj_src = (
+                        tbl_tgt.source
+                        if isinstance(tbl_tgt.source, bytes)
+                        else tbl_tgt.source.encode()
+                    )
+                    t_root = _root(tbl_tgt.file_path or fn_fp, obj_src)
+                    obj = _unwrap_ts_value(_find_decl(t_root, tbl_tgt.symbol or tbl_name))
+            if obj is not None and obj.type == "object":
+                for pair in obj.named_children:
+                    if pair.type != "pair":
+                        continue
+                    k_n = pair.child_by_field_name("key")
+                    v_n = _unwrap_ts_value(pair.child_by_field_name("value"))
+                    if k_n is None or v_n is None or v_n.type != "number":
+                        continue
+                    key_str = _get_node_text(k_n, obj_src).strip().strip("'\"`")
+                    val_txt = _get_node_text(v_n, obj_src).strip()
+                    if val_txt.isdigit():
+                        _record(err_prop, key_str, int(val_txt), sub)
+        elif sub.type == "if_statement":
+            cond = _unwrap_ts_value(sub.child_by_field_name("condition"))
+            if cond is not None and cond.type == "binary_expression":
+                op_n = cond.child_by_field_name("operator")
+                if op_n is not None and _get_node_text(op_n, fn_src).strip() in {"==", "==="}:
+                    left = cond.child_by_field_name("left")
+                    right = cond.child_by_field_name("right")
+                    tag_n = None
+                    if (err_prop := _err_prop_of(left, err_name, fn_src)) is not None:
+                        tag_n = right
+                    elif (err_prop := _err_prop_of(right, err_name, fn_src)) is not None:
+                        tag_n = left
+                    if tag_n is not None and err_prop is not None and tag_n.type == "string":
+                        tag = _string_value(tag_n, fn_src)
+                        cons = sub.child_by_field_name("consequence")
+                        if tag and cons is not None and not _calls_name(cons, next_name, fn_src):
+                            for code in _res_status_codes(cons, res_name, fn_src):
+                                _record(err_prop, tag, code, sub)
+        elif sub.type == "switch_statement":
+            val = _unwrap_ts_value(sub.child_by_field_name("value"))
+            if (err_prop := _err_prop_of(val, err_name, fn_src)) is None:
+                continue
+            sw_body = sub.child_by_field_name("body")
+            for case in sw_body.named_children if sw_body else ():
+                if case.type != "switch_case":
+                    continue
+                cval = case.child_by_field_name("value")
+                tag = _string_value(cval, fn_src) if cval is not None else None
+                if tag and not _calls_name(case, next_name, fn_src):
+                    for code in _res_status_codes(case, res_name, fn_src):
+                        _record(err_prop, tag, code, sub)
+    if err_map or err_conflicts:
+        layers.error_handlers.setdefault(key, []).append((spot, err_map, err_conflicts))
+    return True
+
+
 def _apply_express_login(
     ep: dict[str, Any],
     chain: list[tuple[tuple[str, str], _Spot | None, str]],
@@ -6088,7 +6379,37 @@ def _apply_express_login(
     unsure = unsure_prefix or layers.loose or top in layers.mounted or top not in layers.apps
     route = None if unsure else (f"{full}?" if trailing_slash else full)
     refs += ep.pop("_express_guards", [])
-    login = resolve_guards(refs, names, layers.semantics, None, route, layers.hono)
+    error_status_map: dict[tuple[str, str, str], int] = {}
+    error_conflicts: set[tuple[str, str, str]] = set()
+    for key, spot, _path in chain:
+        for err_spot, err_map, err_conflicts_item in layers.error_handlers.get(key, ()):
+            if (
+                spot is None
+                or spot.fn != err_spot.fn
+                or spot.pos >= err_spot.pos
+                or not (err_spot.block[0] <= spot.pos < err_spot.block[1])
+            ):
+                continue
+            for k in err_conflicts_item:
+                error_status_map.pop(k, None)
+                error_conflicts.add(k)
+            for k, code in err_map.items():
+                if k in error_conflicts:
+                    continue
+                if k in error_status_map and error_status_map[k] != code:
+                    error_status_map.pop(k, None)
+                    error_conflicts.add(k)
+                else:
+                    error_status_map[k] = code
+    login = resolve_guards(
+        refs,
+        names,
+        layers.semantics,
+        None,
+        route,
+        layers.hono,
+        error_status_map=error_status_map,
+    )
     status, reason = login.status, login.reason
     if layers.hono:
         ep["_stubs"] = login.stubs
@@ -8066,14 +8387,16 @@ class TypeScriptPlugin(LanguagePlugin):
             )
             fastify = FastifyLogin(fastify_unit)
             for ep in entrypoints:
-                if (at := ep.pop("_fastify_at", None)) is not None and (
-                    hooks := fastify.login(
+                if (at := ep.pop("_fastify_at", None)) is not None:
+                    if hooks := fastify.login(
                         ep["file_path"], at, ep["route_or_trigger"], ep["method"]
-                    )
-                ):
-                    ep["auth_status"] = AUTH_STATUS_PROTECTED
-                    ep["auth_symbols_json"] = json.dumps(hooks)
-                    ep["auth_evidence"] = json.dumps([""] * len(hooks))
+                    ):
+                        ep["auth_status"] = AUTH_STATUS_PROTECTED
+                        ep["auth_symbols_json"] = json.dumps(hooks)
+                        ep["auth_evidence"] = json.dumps([""] * len(hooks))
+                    else:
+                        ep["auth_status"] = AUTH_STATUS_NOT_DETERMINED
+                        ep["auth_status_reason"] = AUTH_REASON_FRAMEWORK_NOT_READ
 
         next_middlewares: dict[Path, tuple[str, str, tuple[str, ...]]] = {}
         root_middlewares: set[Path] = set()
@@ -8126,6 +8449,19 @@ class TypeScriptPlugin(LanguagePlugin):
                 if status == AUTH_STATUS_PROTECTED:
                     ep["auth_symbols_json"] = json.dumps(login.auth_symbols)
                     ep["auth_evidence"] = json.dumps(login.auth_evidence)
+
+        for ep in entrypoints:
+            if ep.get("kind") != "http":
+                continue
+            status = ep.get("auth_status")
+            if not status:
+                ep["auth_status"] = AUTH_STATUS_NOT_DETERMINED
+                status = AUTH_STATUS_NOT_DETERMINED
+            if status == AUTH_STATUS_NOT_DETERMINED and not ep.get("auth_status_reason"):
+                has_syms = bool(parse_auth_symbols(ep.get("auth_symbols_json")))
+                ep["auth_status_reason"] = (
+                    AUTH_REASON_UNRESOLVED_GUARD if has_syms else AUTH_REASON_NO_GUARD_DECORATOR
+                )
 
         entrypoints.extend(
             _extract_package_json_bins(
@@ -9194,10 +9530,28 @@ class TypeScriptPlugin(LanguagePlugin):
                         if http_method == "USE" and guard_names and express_layers:
                             scopes = _express_scopes(first_arg, module_consts, source_bytes)
                             used = arg_nodes if scopes is None else arg_nodes[1:]
-                            refs = _express_guard_refs(used, rel_path, source_bytes, guard_names)
-                            express_layers.uses.setdefault((rel_path, bound_recv), []).append(
+                            use_spot = _Spot.of(node)
+                            use_key = (rel_path, bound_recv)
+                            non_err_used = [
+                                u
+                                for u in used
+                                if not _collect_express_error_handler(
+                                    u,
+                                    rel_path,
+                                    source_bytes,
+                                    guard_names,
+                                    express_layers,
+                                    key=use_key,
+                                    spot=use_spot,
+                                    record=scopes is None,
+                                )
+                            ]
+                            refs = _express_guard_refs(
+                                non_err_used, rel_path, source_bytes, guard_names
+                            )
+                            express_layers.uses.setdefault(use_key, []).append(
                                 (
-                                    _Spot.of(node),
+                                    use_spot,
                                     scopes or [("/", "path", True)],
                                     refs,
                                     scopes is None,

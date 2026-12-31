@@ -30,6 +30,10 @@ from arch_indexer.config import (
     DEFAULT_MAX_PARALLEL_UNITS,
     RepoCachePaths,
 )
+from arch_indexer.core.auth_status import (
+    AUTH_REASON_NO_GUARD_DECORATOR,
+    AUTH_STATUS_NOT_DETERMINED,
+)
 from arch_indexer.core.config import (
     effective_jvm_heap_mb,
     effective_node_heap_mb,
@@ -2574,6 +2578,19 @@ def run_index(
             scope_options=scope_options,
         )
         if new_entries:
+            ts_paths = {
+                str(f["path"])
+                for f in file_recs
+                if f.get("language") in {"typescript", "javascript"}
+            }
+            for ep in new_entries:
+                if (
+                    ep.get("kind") == "http"
+                    and ep.get("file_path") in ts_paths
+                    and not ep.get("auth_status")
+                ):
+                    ep["auth_status"] = AUTH_STATUS_NOT_DETERMINED
+                    ep["auth_status_reason"] = AUTH_REASON_NO_GUARD_DECORATOR
             store.insert_unit_data(
                 entrypoints=[
                     {

@@ -13,6 +13,7 @@ from typing import Any, Protocol
 import yaml
 
 from arch_indexer.core.auth_status import (
+    AUTH_REASON_NO_GUARD_DECORATOR,
     AUTH_STATUS_NOT_DETERMINED,
     AUTH_STATUS_PROTECTED,
     AUTH_STATUS_PUBLIC,
@@ -666,7 +667,11 @@ class OpenAPIRouteSource:
                             "symbol_fqname": sym_fq,
                             "auth_symbols_json": json.dumps(auth_syms),
                             "auth_status": auth_status,
-                            "auth_status_reason": None,
+                            "auth_status_reason": (
+                                AUTH_REASON_NO_GUARD_DECORATOR
+                                if auth_status == AUTH_STATUS_NOT_DETERMINED
+                                else None
+                            ),
                             "confidence": "exact" if sym_fq is not None else "heuristic",
                             "rule_id": "route_source:openapi",
                         }
