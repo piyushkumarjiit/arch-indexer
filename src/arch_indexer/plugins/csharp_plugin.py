@@ -473,7 +473,14 @@ class CSharpPlugin(LanguagePlugin):
                 text = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            if "FallbackPolicy" in text:
+            if "FallbackPolicy" in text or (
+                any_cs_changed
+                and (
+                    "ApiVersion" in text
+                    or "MapToApiVersion" in text
+                    or _API_VERSION_TOKEN_RE.search(text)
+                )
+            ):
                 widened.add(rel)
                 continue
             file_ns = set(_NS_SCAN_RE.findall(text))
