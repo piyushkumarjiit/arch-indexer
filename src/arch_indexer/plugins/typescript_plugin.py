@@ -5970,7 +5970,7 @@ class _ExpressLayers:
     hono: HonoProject | None = None
     error_handlers: dict[
         tuple[str, str],
-        list[tuple[_Spot, dict[tuple[str, str], int], set[tuple[str, str]]]],
+        list[tuple[_Spot, dict[tuple[str, str, str], int], set[tuple[str, str, str]]]],
     ] = field(default_factory=dict)
 
     def add_mount(self, key: tuple[str, str, str, str, str | None], spot: _Spot | str) -> None:
@@ -6222,13 +6222,46 @@ def _collect_express_error_handler(
     if body is None:
         return True
 
-    err_map: dict[tuple[str, str], int] = {}
-    err_conflicts: set[tuple[str, str]] = set()
+    err_map: dict[tuple[str, str, str], int] = {}
+    err_conflicts: set[tuple[str, str, str]] = set()
 
-    def _record(prop: str, tag: str, code: int) -> None:
+    def _instanceof_base(node: Node) -> str | None:
+        """Class id an enclosing ``if (err instanceof X)`` requires; "" if none, None if unsure."""
+        base = ""
+        child, cur = node, node.parent
+        while cur is not None and child != body:
+            if cur.type == "if_statement":
+                cond = _unwrap_ts_value(cur.child_by_field_name("condition"))
+                op_n = cond.child_by_field_name("operator") if cond is not None else None
+                if (
+                    cond is not None
+                    and cond.type == "binary_expression"
+                    and op_n is not None
+                    and _get_node_text(op_n, fn_src).strip() == "instanceof"
+                ):
+                    left = cond.child_by_field_name("left")
+                    right = cond.child_by_field_name("right")
+                    if (
+                        base
+                        or child != cur.child_by_field_name("consequence")
+                        or left is None
+                        or right is None
+                        or _get_node_text(left, fn_src).strip() != err_name
+                    ):
+                        return None
+                    tgt = names(_get_node_text(right, fn_src).strip(), fn_fp)
+                    if tgt is None or tgt.kind != "function" or not tgt.symbol:
+                        return None
+                    base = f"{tgt.file_path or fn_fp}::{tgt.symbol}"
+            child, cur = cur, cur.parent
+        return base
+
+    def _record(prop: str, tag: str, code: int, at: Node) -> None:
         if tag not in {"UNAUTHORIZED", "UNAUTHENTICATED", "FORBIDDEN"}:
             return
-        k = (prop, tag)
+        if (base := _instanceof_base(at)) is None:
+            return
+        k = (prop, tag, base)
         if k in err_conflicts:
             return
         if code not in (401, 403) or (k in err_map and err_map[k] != code):
@@ -6287,7 +6320,7 @@ def _collect_express_error_handler(
                     key_str = _get_node_text(k_n, obj_src).strip().strip("'\"`")
                     val_txt = _get_node_text(v_n, obj_src).strip()
                     if val_txt.isdigit():
-                        _record(err_prop, key_str, int(val_txt))
+                        _record(err_prop, key_str, int(val_txt), sub)
         elif sub.type == "if_statement":
             cond = _unwrap_ts_value(sub.child_by_field_name("condition"))
             if cond is not None and cond.type == "binary_expression":
@@ -6305,7 +6338,7 @@ def _collect_express_error_handler(
                         cons = sub.child_by_field_name("consequence")
                         if tag and cons is not None and not _calls_name(cons, next_name, fn_src):
                             for code in _res_status_codes(cons, res_name, fn_src):
-                                _record(err_prop, tag, code)
+                                _record(err_prop, tag, code, sub)
         elif sub.type == "switch_statement":
             val = _unwrap_ts_value(sub.child_by_field_name("value"))
             if (err_prop := _err_prop_of(val, err_name, fn_src)) is None:
@@ -6318,7 +6351,7 @@ def _collect_express_error_handler(
                 tag = _string_value(cval, fn_src) if cval is not None else None
                 if tag and not _calls_name(case, next_name, fn_src):
                     for code in _res_status_codes(case, res_name, fn_src):
-                        _record(err_prop, tag, code)
+                        _record(err_prop, tag, code, sub)
     if err_map or err_conflicts:
         layers.error_handlers.setdefault(key, []).append((spot, err_map, err_conflicts))
     return True
@@ -6346,8 +6379,8 @@ def _apply_express_login(
     unsure = unsure_prefix or layers.loose or top in layers.mounted or top not in layers.apps
     route = None if unsure else (f"{full}?" if trailing_slash else full)
     refs += ep.pop("_express_guards", [])
-    error_status_map: dict[tuple[str, str], int] = {}
-    error_conflicts: set[tuple[str, str]] = set()
+    error_status_map: dict[tuple[str, str, str], int] = {}
+    error_conflicts: set[tuple[str, str, str]] = set()
     for key, spot, _path in chain:
         for err_spot, err_map, err_conflicts_item in layers.error_handlers.get(key, ()):
             if (

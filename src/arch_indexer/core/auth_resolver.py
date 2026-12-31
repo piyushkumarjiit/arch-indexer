@@ -249,7 +249,7 @@ class _ResolveContext:
     asked: dict[tuple[str, Any], Val] = field(default_factory=dict)
     refusals: list[str] = field(default_factory=list)
     verified_auth: bool = False
-    error_status_map: dict[tuple[str, str], int] = field(default_factory=dict)
+    error_status_map: dict[tuple[str, str, str], int] = field(default_factory=dict)
 
 
 def _is_token(v: Val) -> bool:
@@ -551,8 +551,46 @@ def _literal_int_or_str(n: Node | None) -> int | str | None:
     return None
 
 
-def _is_login_error_class(body: Node, error_status_map: dict[tuple[str, str], int]) -> bool:
-    """True when a same-repo error class carries a literal 401/403 status or mapped auth tag."""
+def _class_ancestors(
+    target: ResolvedTarget, fallback_fp: str, resolve_name: NameResolver, files: list[str]
+) -> set[str]:
+    """Ids (``file::symbol``) of a same-repo class and the same-repo classes it extends."""
+    out: set[str] = set()
+    cur: ResolvedTarget | None = target
+    fp = fallback_fp
+    while cur is not None and cur.kind == "function" and cur.symbol:
+        fp = cur.file_path or fp
+        ident = f"{fp}::{cur.symbol}"
+        if ident in out:
+            break
+        out.add(ident)
+        files.append(fp)
+        body = _class_body_for_target(cur, fp)
+        decl = body.parent if body is not None else None
+        heritage = next((c for c in _kids(decl) if c.type == "class_heritage"), None) if decl else None
+        ext = next((c for c in _kids(heritage) if c.type == "extends_clause"), None) if heritage else None
+        base = _kids(ext)[0] if ext is not None and _kids(ext) else None
+        if base is None or not re.fullmatch(r"[\w$.]+", _txt(base)):
+            break
+        cur = resolve_name(_txt(base), fp)
+    return out
+
+
+def _is_login_error_class(
+    body: Node,
+    error_status_map: dict[tuple[str, str, str], int],
+    ancestors: set[str] | None = None,
+) -> bool:
+    """True when a same-repo error class carries a literal 401/403 status or mapped auth tag.
+
+    A mapping read under ``if (err instanceof X)`` counts only when the class extends ``X``.
+    """
+    bases = {""} | (ancestors or set())
+
+    def _mapped(prop: str, tag: str) -> bool:
+        codes = [c for (p, t, b), c in error_status_map.items() if p == prop and t == tag and b in bases]
+        return bool(codes) and all(c in (401, 403) for c in codes)
+
     status_props: dict[str, set[int]] = {}
     tag_props: dict[str, set[str]] = {}
     bad_props: set[str] = set()
@@ -578,7 +616,7 @@ def _is_login_error_class(body: Node, error_status_map: dict[tuple[str, str], in
                     bad_props.add(prop)
                     explicit_non_login_status = True
             elif isinstance(lit, str):
-                if lit in _LOGIN_ERROR_TAGS and error_status_map.get((prop, lit)) in (401, 403):
+                if lit in _LOGIN_ERROR_TAGS and _mapped(prop, lit):
                     if top_level:
                         tag_props.setdefault(prop, set()).add(lit)
                 else:
@@ -589,7 +627,7 @@ def _is_login_error_class(body: Node, error_status_map: dict[tuple[str, str], in
             if (
                 isinstance(lit, str)
                 and lit in _LOGIN_ERROR_TAGS
-                and error_status_map.get((prop, lit)) in (401, 403)
+                and _mapped(prop, lit)
             ):
                 if top_level:
                     tag_props.setdefault(prop, set()).add(lit)
@@ -1179,7 +1217,13 @@ class TypeScriptReader:
                     if target.file_path:
                         self.ctx.files_read.append(target.file_path)
                     if (body := _class_body_for_target(target, self.fp)) is not None:
-                        return Val("err", _is_login_error_class(body, self.ctx.error_status_map))
+                        ancestors = _class_ancestors(
+                            target, self.fp, self.ctx.resolve_name, self.ctx.files_read
+                        )
+                        return Val(
+                            "err",
+                            _is_login_error_class(body, self.ctx.error_status_map, ancestors),
+                        )
                     return Val("err", False)
                 if target is None:
                     is_bound = getattr(self.ctx.resolve_name, "is_bound", None)
@@ -2682,7 +2726,7 @@ def resolve_guards(
     reader: TypeScriptReader | None = None,
     route: str | None = None,
     hono: HonoProject | None = None,
-    error_status_map: dict[tuple[str, str], int] | None = None,
+    error_status_map: dict[tuple[str, str, str], int] | None = None,
 ) -> AuthResolutionResult:
     """Combine an ordered list of guards into the route's login status."""
     files: list[str] = []

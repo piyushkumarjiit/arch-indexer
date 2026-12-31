@@ -580,3 +580,53 @@ def test_error_handler_property_mismatch_stays_not_determined(tmp_path: Path) ->
     )
     assert eps["GET /if-mismatch"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
     assert eps["GET /map-mismatch"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+
+
+def test_instanceof_branch_mapping_requires_error_class_to_extend_base(tmp_path: Path) -> None:
+    """A mapping inside ``if (err instanceof AppError)`` only applies to AppError subclasses.
+
+    Oracle: Express runs the error handler as written; an error that is not an
+    ``AppError`` skips the ErrorMap branch and gets the fallback 500, so a guard
+    throwing it does not refuse with a login status.
+    """
+    eps = _index_ts(
+        tmp_path,
+        {
+            "src/errors.ts": (
+                "export const ErrorMap = { UNAUTHORIZED: 401 } as const;\n"
+                "export class AppError extends Error {\n"
+                '  type = "UNKNOWN";\n'
+                "}\n"
+                "export class BaseAuthError extends AppError {}\n"
+            ),
+            "src/app.ts": (
+                'import express from "express";\n'
+                'import { ErrorMap, AppError, BaseAuthError } from "./errors";\n'
+                "class InsideErr extends BaseAuthError {\n"
+                '  type = "UNAUTHORIZED";\n'
+                "}\n"
+                "class OutsideErr extends Error {\n"
+                '  type = "UNAUTHORIZED";\n'
+                "}\n"
+                "const gIn = (req: any, res: any, next: any) => {\n"
+                "  if (!req.user) throw new InsideErr();\n"
+                "  next();\n"
+                "};\n"
+                "const gOut = (req: any, res: any, next: any) => {\n"
+                "  if (!req.user) throw new OutsideErr();\n"
+                "  next();\n"
+                "};\n"
+                "const app = express();\n"
+                'app.get("/inside", gIn, (req, res) => res.json({}));\n'
+                'app.get("/outside", gOut, (req, res) => res.json({}));\n'
+                "app.use((err: any, req: any, res: any, next: any) => {\n"
+                "  if (err instanceof AppError) {\n"
+                "    return res.status(ErrorMap[err.type]).send(err);\n"
+                "  }\n"
+                "  return res.status(500).send(err);\n"
+                "});\n"
+            ),
+        },
+    )
+    assert eps["GET /inside"]["auth_status"] == AUTH_STATUS_PROTECTED
+    assert eps["GET /outside"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
