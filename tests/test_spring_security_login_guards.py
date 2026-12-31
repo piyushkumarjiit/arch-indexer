@@ -875,7 +875,9 @@ def test_boot2_trailing_slash_mixed_and_pathvar_ant_matchers(tmp_path: Path) -> 
     assert got[("GET", "/other/foo")][0] == "protected"
 
 
-def test_filter_guard_rejects_unnegated_blank_disjunction_and_helper_set_auth(tmp_path: Path) -> None:
+def test_filter_guard_rejects_unnegated_blank_disjunction_and_helper_set_auth(
+    tmp_path: Path,
+) -> None:
     """Unsafe filter guards (unnegated isBlank, || disjunction, helper setAuthentication) void the chain."""
     _write_files(
         tmp_path,

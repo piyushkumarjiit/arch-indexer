@@ -871,9 +871,7 @@ def _parse_chain_method(
             "logout",
             "exceptionHandling",
         )
-        if any(
-            (p := _call_parts(c, ctx.source))[0] in fluent_builders and not p[1] for c in calls
-        ):
+        if any((p := _call_parts(c, ctx.source))[0] in fluent_builders and not p[1] for c in calls):
             if in_if:
                 chain.unreadable = True
                 return
