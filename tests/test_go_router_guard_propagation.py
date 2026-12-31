@@ -515,3 +515,110 @@ func main() {
         "ANY /std-metric",
     ):
         assert by_route[key]["login_status"] == AUTH_STATUS_NOT_DETERMINED, key
+
+
+def test_fiber_config_disabling_hooks_and_branch_reassignment(tmp_path: Path) -> None:
+    """Fiber New(Config{Next:...}) and branch/reassigned routers must not leak guards."""
+    by_route = _index_go(
+        tmp_path,
+        "fiber_cfg_branch",
+        {
+            "go.mod": "module example.com/fibercfg\n\ngo 1.22\n",
+            "main.go": """package main
+
+import (
+\t"github.com/gofiber/fiber/v2"
+\t"github.com/gofiber/fiber/v2/middleware/basicauth"
+\t"github.com/gofiber/fiber/v2/middleware/keyauth"
+)
+
+var authEnabled = true
+
+func RequireToken() fiber.Handler {
+\treturn func(c *fiber.Ctx) error {
+\t\tif c.Get("Authorization") == "" {
+\t\t\treturn c.SendStatus(fiber.StatusUnauthorized)
+\t\t}
+\t\treturn c.Next()
+\t}
+}
+
+func skipAll(c *fiber.Ctx) bool { return true }
+func allowAnon(c *fiber.Ctx, err error) error { return c.Next() }
+func h(c *fiber.Ctx) error { return nil }
+
+func main() {
+\tapp := fiber.New()
+\tbadKey := app.Group("/bad-key", keyauth.New(keyauth.Config{ErrorHandler: allowAnon}))
+\tbadKey.Get("/open1", h)
+
+\tbadBasic := app.Group("/bad-basic", basicauth.New(basicauth.Config{Next: skipAll}))
+\tbadBasic.Get("/open2", h)
+
+\tokCfg := basicauth.Config{Users: map[string]string{"a": "b"}}
+\t_ = okCfg
+\tokBasic := app.Group("/ok-basic", basicauth.New(basicauth.Config{
+\t\tUsers: map[string]string{"a": "b"},
+\t}))
+\tokBasic.Get("/closed", h)
+
+\tif authEnabled {
+\t\tapi := app.Group("/api", RequireToken())
+\t\tapi.Get("/admin", h)
+\t} else {
+\t\tapi := app.Group("/api")
+\t\tapi.Get("/public", h)
+\t}
+
+\tr := app.Group("/r", RequireToken())
+\tr = fiber.New()
+\tr.Get("/reassigned", h)
+}
+""",
+        },
+    )
+    assert by_route["GET /ok-basic/closed"]["login_status"] == AUTH_STATUS_PROTECTED
+    assert by_route["GET /api/admin"]["login_status"] == AUTH_STATUS_PROTECTED
+    for key in (
+        "GET /bad-key/open1",
+        "GET /bad-basic/open2",
+        "GET /api/public",
+        "GET /reassigned",
+    ):
+        assert by_route[key]["login_status"] == AUTH_STATUS_NOT_DETERMINED, key
+
+
+def test_net_http_helper_refusal_without_return_stays_open(tmp_path: Path) -> None:
+    """Calling a refusal helper inside an if without return in net/http must not mark protected."""
+    by_route = _index_go(
+        tmp_path,
+        "std_helper_no_ret",
+        {
+            "go.mod": "module example.com/stdnoret\n\ngo 1.22\n",
+            "main.go": """package main
+
+import "net/http"
+
+func write401(w http.ResponseWriter) {
+\thttp.Error(w, "unauthorized", http.StatusUnauthorized)
+}
+
+func MissingReturn(next http.Handler) http.Handler {
+\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+\t\tif r.Header.Get("Authorization") == "" {
+\t\t\twrite401(w)
+\t\t}
+\t\tnext.ServeHTTP(w, r)
+\t})
+}
+
+func h(w http.ResponseWriter, r *http.Request) {}
+
+func main() {
+\tmux := http.NewServeMux()
+\tmux.Handle("/open", MissingReturn(http.HandlerFunc(h)))
+}
+""",
+        },
+    )
+    assert by_route["ANY /open"]["login_status"] == AUTH_STATUS_NOT_DETERMINED

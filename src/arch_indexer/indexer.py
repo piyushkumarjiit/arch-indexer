@@ -1285,7 +1285,9 @@ def _verify_go_declarative_guards(
 
     from arch_indexer.plugins.go_plugin import (
         GoPlugin,
+        _arg_nodes,
         _is_proven_go_middleware,
+        _is_safe_go_with_config_call,
         _parse_go_mod_module,
     )
 
@@ -1376,10 +1378,17 @@ def _verify_go_declarative_guards(
                     return None
                 if op_txt in raw_imports:
                     fq = f"{raw_imports[op_txt]}.{fld_txt}"
-                    if fq in proven_fqs or _is_proven_go_middleware(
-                        f"{op_txt}.{fld_txt}", raw_imports
-                    ):
+                    if fq in proven_fqs:
                         return fq
+                    if _is_proven_go_middleware(f"{op_txt}.{fld_txt}", raw_imports):
+                        call_args = (
+                            _arg_nodes(arg.child_by_field_name("arguments"))
+                            if arg.type == "call_expression"
+                            else []
+                        )
+                        if not call_args or _is_safe_go_with_config_call(arg, src):
+                            return fq
+                        return None
                 elif op_txt in local_types:
                     fq = f"{local_types[op_txt]}.{fld_txt}"
                     if fq in proven_fqs:
@@ -1431,7 +1440,18 @@ def _verify_go_declarative_guards(
                 for vname, rexpr in zip(lhs_names, rhs_exprs, strict=False):
                     _record_type_from_expr(vname, rexpr, local_types)
                     if rexpr.type == "call_expression":
-                        _handle_call(rexpr, router_mws, local_types, in_conditional, target=vname)
+                        if not _handle_call(
+                            rexpr, router_mws, local_types, in_conditional, target=vname
+                        ):
+                            router_mws.pop(vname, None)
+                    elif rexpr.type == "identifier" and rexpr.text:
+                        rtxt = rexpr.text.decode("utf-8", "replace")
+                        if rtxt in router_mws:
+                            router_mws[vname] = list(router_mws[rtxt])
+                        else:
+                            router_mws.pop(vname, None)
+                    else:
+                        router_mws.pop(vname, None)
                 return
             if stmt.type == "call_expression":
                 _handle_call(stmt, router_mws, local_types, in_conditional)
@@ -1446,10 +1466,10 @@ def _verify_go_declarative_guards(
             local_types: dict[str, str],
             in_conditional: bool,
             target: str | None = None,
-        ) -> None:
+        ) -> bool:
             base, steps = _unwrap_chain(call_node, src)
             if not steps:
-                return
+                return False
             recv = (
                 base.text.decode("utf-8", "replace")
                 if base.type == "identifier" and base.text
@@ -1489,13 +1509,10 @@ def _verify_go_declarative_guards(
                         if fq and fq not in route_mws:
                             route_mws.append(fq)
                     recorded.append((cnode.start_point[0] + 1, cnode.end_point[0] + 1, route_mws))
-            if (
-                target
-                and saw_group
-                and not saw_route
-                and (not in_conditional or target not in router_mws)
-            ):
+            if target and saw_group and not saw_route:
                 router_mws[target] = list(cur_mws)
+                return True
+            return False
 
         def _walk_block(
             node: Any,
@@ -1513,8 +1530,15 @@ def _verify_go_declarative_guards(
                     if body is not None:
                         _walk_block(body, fn_routers, fn_types, False)
                 elif ch.type == "block":
-                    _walk_block(ch, router_mws, local_types, in_conditional)
-                elif ch.type in cond_node_types:
+                    r_arg = dict(router_mws) if in_conditional else router_mws
+                    t_arg = dict(local_types) if in_conditional else local_types
+                    _walk_block(ch, r_arg, t_arg, in_conditional)
+                elif ch.type in (
+                    "expression_case",
+                    "type_case",
+                    "default_case",
+                    "communication_case",
+                ) or ch.type in cond_node_types:
                     _walk_block(ch, dict(router_mws), dict(local_types), True)
                 elif ch.type == "func_literal":
                     body = ch.child_by_field_name("body")

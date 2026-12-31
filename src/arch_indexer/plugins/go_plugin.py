@@ -678,6 +678,13 @@ def _proven_middleware_names(
         if not txt or not _is_proven_go_middleware(txt, raw_imports) or txt in proven:
             continue
         _, func_name = txt.split(".", 1)
+        call_args = (
+            _arg_nodes(node.child_by_field_name("arguments"))
+            if node.type == "call_expression"
+            else []
+        )
+        if call_args and not _is_safe_go_with_config_call(node, source_bytes):
+            continue
         if func_name.endswith("WithConfig") and not _is_safe_go_with_config_call(
             node, source_bytes
         ):

@@ -1098,7 +1098,15 @@ def _analyze_guard_body(
                                     local_refused,
                                 )
                                 if refusal_count > ref_before:
-                                    local_refused = True
+                                    if (
+                                        fw == "net_http"
+                                        and depth == 0
+                                        and in_conditional
+                                        and not has_ret_after
+                                    ):
+                                        refusal_count = ref_before
+                                    else:
+                                        local_refused = True
                 elif sub.type == "return_statement":
                     for rv in _returned(sub):
                         if if_depth < 2 and _is_refusal_expr(
