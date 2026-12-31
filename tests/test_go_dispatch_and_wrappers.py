@@ -361,6 +361,56 @@ func setup(r chi.Router) {
     assert unk_ep["auth_status"] == AUTH_STATUS_NOT_DETERMINED
 
 
+def test_dispatch_table_parameter_shadowing(tmp_path: Path) -> None:
+    """Function, method, and closure parameters shadow same-named package dispatch tables."""
+    eps, _ = _index_go(
+        tmp_path,
+        "param_shadow",
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": """package main
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+type routeDef struct {
+\tMethod  string
+\tPath    string
+\tHandler http.HandlerFunc
+}
+
+func pkgHandler(w http.ResponseWriter, r *http.Request) {}
+func realHandler(w http.ResponseWriter, r *http.Request) {}
+
+var routes = []routeDef{
+\t{Method: "GET", Path: "/pkg-only", Handler: pkgHandler},
+}
+
+func registerList(r chi.Router, routes []routeDef) {
+\tfor _, rt := range routes {
+\t\tr.MethodFunc(rt.Method, rt.Path, rt.Handler)
+\t}
+\tr.Get("/real", realHandler)
+}
+
+func registerClosure(r chi.Router) {
+\tfn := func(routes []routeDef) {
+\t\tfor _, rt := range routes {
+\t\t\tr.MethodFunc(rt.Method, rt.Path, rt.Handler)
+\t\t}
+\t}
+\tfn(nil)
+}
+""",
+        },
+    )
+    by_route = {(ep["method"], ep["route_or_trigger"]): ep for ep in eps}
+    assert ("GET", "/real") in by_route
+    assert ("GET", "/pkg-only") not in by_route
+
+
 def test_helper_callsite_handler_middleware_preserved(tmp_path: Path) -> None:
     """Direct route-helper calls preserve call-site middleware and proven guards."""
     eps, _ = _index_go(

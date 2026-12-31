@@ -4902,6 +4902,10 @@ class GoPlugin(LanguagePlugin):
             cobra_cmd_runs: dict[str, str] | None = None,
             enclosing_fq: str | None = None,
             non_router_vars: set[str] | None = None,
+            dispatch_tables: dict[
+                str, tuple[str, list[tuple[Node | None, dict[str, Node] | Node]]]
+            ]
+            | None = None,
         ) -> None:
             if params_node is None:
                 return
@@ -4925,6 +4929,8 @@ class GoPlugin(LanguagePlugin):
                             local_types[pname] = resolved_type
                             if cobra_cmd_runs is not None:
                                 cobra_cmd_runs.pop(pname, None)
+                            if dispatch_tables is not None:
+                                dispatch_tables.pop(pname, None)
                             if r_fw is not None:
                                 routers[pname] = (
                                     r_fw,
@@ -5130,6 +5136,7 @@ class GoPlugin(LanguagePlugin):
                     cobra_cmd_runs,
                     enclosing_fq=enclosing_fq,
                     non_router_vars=non_router_vars,
+                    dispatch_tables=dispatch_tables,
                 )
                 ps = node.child_by_field_name("parameters")
                 for param in ps.named_children if ps else ():
@@ -5508,6 +5515,7 @@ class GoPlugin(LanguagePlugin):
                         sub_auth = {k: (list(m), list(p)) for k, (m, p) in router_auth.items()}
                         sub_types = dict(local_types)
                         sub_cobra = dict(cobra_cmd_runs)
+                        sub_dispatch = dict(dispatch_tables)
                         sub_params = fn_lit.child_by_field_name("parameters")
                         seed_param_types(
                             sub_params,
@@ -5515,6 +5523,7 @@ class GoPlugin(LanguagePlugin):
                             sub_routers,
                             cobra_cmd_runs=sub_cobra,
                             enclosing_fq=enclosing_fq,
+                            dispatch_tables=sub_dispatch,
                         )
                         if sub_params is not None:
                             for pdecl in sub_params.named_children:
@@ -5541,7 +5550,7 @@ class GoPlugin(LanguagePlugin):
                                 sub_auth,
                                 sub_cobra,
                                 set(non_router_vars),
-                                dispatch_tables,
+                                sub_dispatch,
                             )
                         return
 
@@ -5633,6 +5642,7 @@ class GoPlugin(LanguagePlugin):
                     fn_auth = {k: (list(m), list(p)) for k, (m, p) in router_auth.items()}
                     fn_cobra = dict(cobra_cmd_runs)
                     fn_non_routers = set(non_router_vars)
+                    fn_dispatch = dict(dispatch_tables)
                     seed_param_types(
                         child.child_by_field_name("receiver"),
                         fn_types,
@@ -5641,6 +5651,7 @@ class GoPlugin(LanguagePlugin):
                         fn_cobra,
                         enclosing_fq=child_fq,
                         non_router_vars=fn_non_routers,
+                        dispatch_tables=fn_dispatch,
                     )
                     seed_param_types(
                         child.child_by_field_name("parameters"),
@@ -5650,6 +5661,7 @@ class GoPlugin(LanguagePlugin):
                         fn_cobra,
                         enclosing_fq=child_fq,
                         non_router_vars=fn_non_routers,
+                        dispatch_tables=fn_dispatch,
                     )
                     body = child.child_by_field_name("body")
                     if body is not None:
@@ -5662,7 +5674,7 @@ class GoPlugin(LanguagePlugin):
                             fn_auth,
                             fn_cobra,
                             fn_non_routers,
-                            dispatch_tables,
+                            fn_dispatch,
                         )
                     fn_locals[0] = frozenset()
                 else:
