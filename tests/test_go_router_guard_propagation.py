@@ -1034,3 +1034,72 @@ func main() {
     )
     assert by_route["GET /public"]["login_status"] == AUTH_STATUS_NOT_DETERMINED
     assert by_route["GET /api/secret"]["login_status"] == AUTH_STATUS_PROTECTED
+
+
+def test_gin_guard_early_return_after_aborting_helper_stays_protected(tmp_path: Path) -> None:
+    """`if a.evaluateToken(c) { return }` is safe when the helper itself aborts the context.
+
+    Mirrors gotify's RequireApplicationToken (pinned SHA f9b1bc65, auth/authentication.go):
+    the helper either accepted the caller or already aborted, then the guard refuses.
+    A plain non-aborting early return (`if !enabled { return }`) must still stay open.
+    """
+    by_route = _index_go(
+        tmp_path,
+        "gin_helper_return",
+        {
+            "go.mod": "module example.com/ginhelper\n\ngo 1.22\n",
+            "main.go": """package main
+
+import (
+\t"errors"
+\t"github.com/gin-gonic/gin"
+)
+
+type Auth struct{ enabled bool }
+
+func (a *Auth) evaluateToken(ctx *gin.Context) bool {
+\ttok := ctx.GetHeader("X-Gotify-Key")
+\tif tok == "bad" {
+\t\tctx.AbortWithError(403, errors.New("forbidden"))
+\t\treturn true
+\t}
+\treturn tok == "good"
+}
+
+func (a *Auth) isEnabled(ctx *gin.Context) bool { return a.enabled }
+
+func (a *Auth) abort401(ctx *gin.Context) {
+\tctx.AbortWithError(401, errors.New("need token"))
+}
+
+func (a *Auth) RequireApplicationToken(ctx *gin.Context) {
+\tif a.evaluateToken(ctx) {
+\t\treturn
+\t}
+\ta.abort401(ctx)
+}
+
+func (a *Auth) SkipWhenDisabled(ctx *gin.Context) {
+\tif a.isEnabled(ctx) {
+\t\treturn
+\t}
+\tif ctx.GetHeader("Authorization") == "" {
+\t\ta.abort401(ctx)
+\t\treturn
+\t}
+\tctx.Next()
+}
+
+func h(c *gin.Context) {}
+
+func main() {
+\ta := &Auth{}
+\tg := gin.New()
+\tg.GET("/mcp", a.RequireApplicationToken, h)
+\tg.GET("/skip", a.SkipWhenDisabled, h)
+}
+""",
+        },
+    )
+    assert by_route["GET /mcp"]["login_status"] == AUTH_STATUS_PROTECTED
+    assert by_route["GET /skip"]["login_status"] == AUTH_STATUS_NOT_DETERMINED

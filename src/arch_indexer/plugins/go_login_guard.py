@@ -917,6 +917,26 @@ def _is_bad_refusal_cond(cond: Node | None, src: bytes) -> bool:
     return False
 
 
+def _is_aborting_helper_call(cond: Node | None, f: Fn, ctx_names: set[str], prog: Program) -> bool:
+    """True when ``cond`` calls a project helper that gets the gin context and aborts it."""
+    if cond is None or cond.type != "call_expression":
+        return False
+    g = prog.callee(cond.child_by_field_name("function"), f)
+    if g is None or g.body is None:
+        return False
+    params = {
+        g.params[i]
+        for i, a in enumerate(_args(cond))
+        if txt(a, f.src) in ctx_names and i < len(g.params) and g.params[i]
+    }
+    return any(
+        n.type == "call_expression"
+        and txt(n.child_by_field_name("function"), g.src).partition(".")[::2]
+        in {(p, a) for p in params for a in ABORTS}
+        for n in walk(g.body, skip_types=("func_literal",))
+    )
+
+
 def _analyze_guard_body(
     body: Node,
     f: Fn,
@@ -977,6 +997,18 @@ def _analyze_guard_body(
                 cond_node = st.child_by_field_name("condition")
                 cq = st.child_by_field_name("consequence")
                 alt = st.child_by_field_name("alternative")
+                if (
+                    fw == "gin"
+                    and depth == 0
+                    and not local_refused
+                    and alt is None
+                    and cq is not None
+                    and [s.type for s in _steps(cq)] == ["return_statement"]
+                    and not _returned(_steps(cq)[0])
+                    and _is_aborting_helper_call(cond_node, cur_fn, cur_ctx, prog)
+                ):
+                    # `if helper(c) { return }`: the helper itself accepted or aborted.
+                    continue
                 ref_count_before = refusal_count
                 if cq is not None:
                     scan_node(
