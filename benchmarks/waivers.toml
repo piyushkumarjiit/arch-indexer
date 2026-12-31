@@ -8,12 +8,6 @@ reason = "Go interceptor/middleware auth detection below 50% floor (157 required
 removed_by = "post-M2:go"
 
 [[waivers]]
-repo = "spring-realworld"
-category = "login"
-reason = "Spring Security filter chain auth detection below 50% floor (12 required routes)"
-removed_by = "post-M2:spring"
-
-[[waivers]]
 repo = "axum-realworld"
 category = "login"
 reason = "Axum extractor auth detection below 50% floor (12 required routes)"
