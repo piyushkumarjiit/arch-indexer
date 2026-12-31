@@ -870,7 +870,11 @@ class DrfViews(PythonReader):
                 for t in _targets(n):
                     while t is not None and t.type == "subscript":
                         t = _f(t, "value")
-                    if t is not None and t.type == "attribute" and tail.search(flat(_f(t, "object"))):
+                    if (
+                        t is not None
+                        and t.type == "attribute"
+                        and tail.search(flat(_f(t, "object")))
+                    ):
                         return True
         return False
 
@@ -1159,9 +1163,7 @@ class DrfViews(PythonReader):
             out.extend(items)
         return out if out else None
 
-    def _renderer_var(
-        self, fp: str, var: str, seen: frozenset[str] = frozenset()
-    ) -> Items | None:
+    def _renderer_var(self, fp: str, var: str, seen: frozenset[str] = frozenset()) -> Items | None:
         """Accept a module var holding literal renderers under ``if DEBUG:`` or ``if/else``."""
         if not var.isidentifier() or var in self.patched or var in self.attrs:
             return None
@@ -1431,9 +1433,7 @@ class DrfViews(PythonReader):
                         if not mc:
                             return False
                         ecls_c = self.cls_named(mc[1], fp)
-                        if not (
-                            self.sole(ecls_c) if ecls_c[0] == fp else self.fixed(mc[1], fp, 1)
-                        ):
+                        if not (self.sole(ecls_c) if ecls_c[0] == fp else self.fixed(mc[1], fp, 1)):
                             return False
                         sub = _kids(_f(cl, "consequence"))
                     else:
@@ -1538,7 +1538,13 @@ class DrfViews(PythonReader):
                 if _txt(lhs) == "status_code":
                     if not self._is_error_status_code(rhs, c[0], allow_5xx=True):
                         return False
-                elif not only_text(rhs) and rhs.type not in {"integer", "float", "true", "false", "none"}:
+                elif not only_text(rhs) and rhs.type not in {
+                    "integer",
+                    "float",
+                    "true",
+                    "false",
+                    "none",
+                }:
                     return False
         return True
 

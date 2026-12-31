@@ -459,9 +459,7 @@ class DrfReader(DrfViews):
             return True
         return False
 
-    def _helper_reads_auth(
-        self, cls: Cls, name: str, *, none_on_missing: bool = False
-    ) -> bool:
+    def _helper_reads_auth(self, cls: Cls, name: str, *, none_on_missing: bool = False) -> bool:
         """Whether ``cls.name(self, request)`` returns only auth header reads or ``None``."""
         hit = self.find(cls, name)
         if hit is None or hit[2] is None:
@@ -508,7 +506,9 @@ class DrfReader(DrfViews):
                         continue
             if n.type == "if_statement" and not _f(n, "alternative"):
                 then = [
-                    c for c in _kids(_f(n, "consequence")) if not only_text(c) and c.type != "comment"
+                    c
+                    for c in _kids(_f(n, "consequence"))
+                    if not only_text(c) and c.type != "comment"
                 ]
                 if (
                     len(then) == 1
@@ -533,22 +533,16 @@ class DrfReader(DrfViews):
                 or (not none_on_missing and self._is_read_var_expr(rkids[0], read_vars))
             ):
                 continue
-            if not self._is_auth_read(
-                rkids[0], fp, req, none_on_missing=none_on_missing
-            ):
+            if not self._is_auth_read(rkids[0], fp, req, none_on_missing=none_on_missing):
                 return False
         return True
 
-    def _safe_helper_cond(
-        self, cond: Node | None, read_vars: set[str], fp: str, req: str
-    ) -> bool:
+    def _safe_helper_cond(self, cond: Node | None, read_vars: set[str], fp: str, req: str) -> bool:
         while cond is not None and cond.type == "parenthesized_expression" and _kids(cond):
             cond = _kids(cond)[0]
         if cond is None:
             return False
-        if cond.type == "not_operator" and len(_kids(cond)) == 1:
-            cond = _kids(cond)[0]
-        elif (
+        if (cond.type == "not_operator" and len(_kids(cond)) == 1) or (
             cond.type == "comparison_operator"
             and len(_kids(cond)) == 2
             and _kids(cond)[1].type == "none"

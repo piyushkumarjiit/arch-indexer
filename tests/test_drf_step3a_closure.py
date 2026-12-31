@@ -591,14 +591,13 @@ def test_direct_base_auth_helper_rebind_and_is_none_on_empty_rejected(tmp_path: 
                 "proj/settings.py": SETTINGS,
                 "app/__init__.py": "",
                 "app/views.py": (
-                    "from rest_framework.authentication import BaseAuthentication, get_authorization_header\n"
+                    "from rest_framework.authentication import BaseAuthentication, "
+                    "get_authorization_header\n"
                     "from rest_framework.permissions import IsAuthenticated\n"
                     "from rest_framework.response import Response\n"
                     "from rest_framework.views import APIView\n"
                     "def side_effect(): return 0\n"
-                    "class BypassAuth(BaseAuthentication):\n"
-                    + body
-                    + "class ItemView(APIView):\n"
+                    "class BypassAuth(BaseAuthentication):\n" + body + "class ItemView(APIView):\n"
                     "    authentication_classes = [BypassAuth]\n"
                     "    permission_classes = [IsAuthenticated]\n"
                     "    def get(self, request): return Response('ok')\n"
@@ -703,7 +702,9 @@ def test_passthrough_handler_and_exc_mapper_bypasses_rejected(tmp_path: Path) ->
             tmp_path / name,
             {
                 **BASE,
-                "proj/settings.py": "REST_FRAMEWORK = {'EXCEPTION_HANDLER': 'app.exc.custom_handler'}\n",
+                "proj/settings.py": (
+                    "REST_FRAMEWORK = {'EXCEPTION_HANDLER': 'app.exc.custom_handler'}\n"
+                ),
                 "app/__init__.py": "",
                 "app/exc.py": exc_py,
                 "app/views.py": view_py,
@@ -721,7 +722,8 @@ def test_std_err_unsafe_subclass_and_and_rhs_rejected(tmp_path: Path) -> None:
         "    def get(self, request): return Response('ok')\n"
     )
     settings_py = (
-        "REST_FRAMEWORK = {'EXCEPTION_HANDLER': 'drf_standardized_errors.handler.exception_handler'}\n"
+        "REST_FRAMEWORK = "
+        "{'EXCEPTION_HANDLER': 'drf_standardized_errors.handler.exception_handler'}\n"
         "DRF_STANDARDIZED_ERRORS = {'EXCEPTION_HANDLER_CLASS': 'app.exc.CustomHandler'}\n"
     )
     bad_exc = {
@@ -797,11 +799,7 @@ def test_renderer_var_cycle_does_not_crash(tmp_path: Path) -> None:
         "    def get(self, request): return Response('ok')\n"
     )
     for name, settings_py in {
-        "mutual": (
-            "A = B\n"
-            "B = A\n"
-            "REST_FRAMEWORK = {'DEFAULT_RENDERER_CLASSES': A}\n"
-        ),
+        "mutual": ("A = B\nB = A\nREST_FRAMEWORK = {'DEFAULT_RENDERER_CLASSES': A}\n"),
         "self_cond": (
             "DEBUG = False\n"
             "RENDERERS = ['rest_framework.renderers.JSONRenderer']\n"
@@ -834,7 +832,8 @@ def test_outside_patched_exc_class_and_shadowed_builtin_base_rejected(tmp_path: 
         "    def get(self, request): return Response('ok')\n"
     )
     std_err = (
-        "REST_FRAMEWORK = {'EXCEPTION_HANDLER': 'drf_standardized_errors.handler.exception_handler'}\n"
+        "REST_FRAMEWORK = "
+        "{'EXCEPTION_HANDLER': 'drf_standardized_errors.handler.exception_handler'}\n"
         "DRF_STANDARDIZED_ERRORS = {'EXCEPTION_HANDLER_CLASS': 'app.exc.CustomHandler'}\n"
     )
     own_handler = "REST_FRAMEWORK = {'EXCEPTION_HANDLER': 'app.exc.custom_handler'}\n"
@@ -865,9 +864,17 @@ def test_outside_patched_exc_class_and_shadowed_builtin_base_rejected(tmp_path: 
     )
     cases = {
         "convert_clean": (std_err, convert.format(patch=""), "protected"),
-        "convert_patched": (std_err, convert.format(patch="MyExc.status_code = 200\n"), "not_determined"),
+        "convert_patched": (
+            std_err,
+            convert.format(patch="MyExc.status_code = 200\n"),
+            "not_determined",
+        ),
         "mapper_clean": (own_handler, mapper.format(patch=""), "protected"),
-        "mapper_shadowed": (own_handler, mapper.format(patch="Exception = NotAuthenticated\n"), "not_determined"),
+        "mapper_shadowed": (
+            own_handler,
+            mapper.format(patch="Exception = NotAuthenticated\n"),
+            "not_determined",
+        ),
         "mapper_library_base": (
             own_handler,
             mapper.format(patch="from unknown_pkg import Base as Exception\n"),
