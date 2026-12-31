@@ -1802,10 +1802,6 @@ def _resolve_base_controller_guards(
             acc_tainted = True
             break
         guards._names._file_imports(base_fp)
-        if guards._names._bound[base_fp][base_sym]:
-            has_unreadable = True
-            acc_tainted = True
-            break
         found = [
             (n, decs)
             for n, decs in _collect_nestjs_classes(base_root)
@@ -1817,6 +1813,12 @@ def _resolve_base_controller_guards(
             acc_tainted = True
             break
         base_node, base_decs = found[0]
+        # The class's own declaration counts as one binding; any other binding shadows it.
+        own = 1 if base_node.type == "class_declaration" else 0
+        if guards._names._bound[base_fp][base_sym] > own:
+            has_unreadable = True
+            acc_tainted = True
+            break
         base_pg = _collect_nestjs_passport_guards(base_root, base_src)
         base_consts = _collect_module_const_strings(base_root, base_src)
         b_proven, b_unproven, b_unknown, b_meta, b_tainted = _inspect_nestjs_decorators(
@@ -5453,9 +5455,13 @@ class _NestGuards:
             for n, decs in _collect_nestjs_classes(root)
             if named[:1] == [n.child_by_field_name("name")]
         ]
-        if len(named) != 1 or not found or self._names._bound[fp][cls]:
+        if len(named) != 1 or not found:
             return False, (), ()
         node, decs = found[0]
+        # The class's own declaration counts as one binding; any other binding shadows it.
+        own = 1 if node.type == "class_declaration" else 0
+        if self._names._bound[fp][cls] > own:
+            return False, (), ()
         exported = node.parent is not None and node.parent.type == "export_statement"
         body = node.child_by_field_name("body")
         members = [c for c in body.named_children if c.type != "comment"] if body else []
