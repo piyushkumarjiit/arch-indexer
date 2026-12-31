@@ -31,8 +31,12 @@ _COND_SENSITIVE = _FILTER_ADDS | {
     "authorizeHttpRequests",
     "authorizeRequests",
     "securityMatcher",
+    "securityMatchers",
     "antMatcher",
+    "requestMatcher",
     "requestMatchers",
+    "mvcMatcher",
+    "regexMatcher",
     "anonymous",
     "exceptionHandling",
 }
@@ -101,6 +105,13 @@ class UnitSecurityModel:
     ignoring_unreadable: bool = False
     chains: list[SecurityChain] = field(default_factory=list)
     ambiguous_order: bool = False
+
+
+_COMMENT_TYPES = frozenset(("line_comment", "block_comment"))
+
+
+def _named_children(node: Node) -> list[Node]:
+    return [c for c in node.named_children if c.type not in _COMMENT_TYPES]
 
 
 def _text(node: Node, src: bytes) -> str:
@@ -210,7 +221,7 @@ def _collect_unit_metadata(
                         val_n = decl.child_by_field_name("value")
                         if vn is None or val_n is None or val_n.type != "array_initializer":
                             continue
-                        vals = [_resolve_str(e, ctx) for e in val_n.named_children]
+                        vals = [_resolve_str(e, ctx) for e in _named_children(val_n)]
                         if all(v is not None for v in vals):
                             arrays[f"{scope}.{_text(vn, src).strip()}"] = tuple(
                                 v for v in vals if v is not None
@@ -289,7 +300,7 @@ def _resolve_str_list(args: list[Node], ctx: _ConstCtx) -> list[str] | None:
         elif arg.type == "array_creation_expression":
             init = next((c for c in arg.named_children if c.type == "array_initializer"), None)
             if init is not None:
-                elems = [_resolve_str(e, ctx) for e in init.named_children]
+                elems = [_resolve_str(e, ctx) for e in _named_children(init)]
                 if all(e is not None for e in elems):
                     arr_val = tuple(e for e in elems if e is not None)
         if arr_val is None:
@@ -319,10 +330,11 @@ def _extract_order_cond(owner: Node, src: bytes) -> tuple[int | None, bool, bool
         if simple == "Profile" or simple.startswith("Conditional"):
             cond = True
         elif simple == "Order":
-            if args is None or not args.named_children:
+            order_args = _named_children(args) if args is not None else []
+            if not order_args:
                 bad_order = True
             else:
-                vn = args.named_children[0]
+                vn = order_args[0]
                 if vn.type == "element_value_pair":
                     vn = vn.child_by_field_name("value") or vn
                 try:
@@ -360,7 +372,7 @@ def _unwrap_chain(node: Node) -> list[Node]:
 
 def _call_parts(call: Node, src: bytes) -> tuple[str, list[Node]]:
     nn, an = call.child_by_field_name("name"), call.child_by_field_name("arguments")
-    return (_text(nn, src).strip() if nn else ""), (list(an.named_children) if an else [])
+    return (_text(nn, src).strip() if nn else ""), (_named_children(an) if an else [])
 
 
 def _parse_http_method(node: Node, src: bytes) -> str | None:
@@ -401,14 +413,14 @@ def _parse_matcher(
         if "AntPathRequestMatcher" not in _text(args[0], ctx.source):
             return _UNREADABLE_MATCHER
         sub_n = args[0].child_by_field_name("arguments")
-        sub = list(sub_n.named_children) if sub_n else []
+        sub = _named_children(sub_n) if sub_n else []
         p = _resolve_str(sub[0], ctx) if len(sub) in (1, 2) else None
         if p is None:
             return _UNREADABLE_MATCHER
         hm = _parse_http_method(sub[1], ctx.source) if len(sub) == 2 else None
         if len(sub) == 2 and hm is None:
             return _UNREADABLE_MATCHER
-        return ("literal", (p,), (hm,) if hm else None, not any(c in p for c in "*?{}"))
+        return ("literal", (p,), (hm,) if hm else None, True)
 
     hm = _parse_http_method(args[0], ctx.source)
     methods = (hm,) if hm is not None else None
@@ -418,9 +430,7 @@ def _parse_matcher(
     resolved = _resolve_str_list(pat_args, ctx)
     if not resolved:
         return _UNREADABLE_MATCHER
-    exact = name in ("antMatchers", "requestMatchers") and all(
-        not any(c in p for c in "*?{}") for p in resolved
-    )
+    exact = name in ("antMatchers", "requestMatchers")
     return ("literal", tuple(resolved), methods, exact)
 
 
@@ -491,10 +501,11 @@ def _parse_authorize_block(arg: Node | None, ctx: _ConstCtx, rules_out: list[Sec
     if body.type == "method_invocation":
         return _collect_rules(_unwrap_chain(body), ctx, rules_out)
     if body.type == "block":
-        for stmt in body.named_children:
-            if stmt.type != "expression_statement" or not stmt.named_children:
+        for stmt in _named_children(body):
+            stmt_children = _named_children(stmt)
+            if stmt.type != "expression_statement" or not stmt_children:
                 return False
-            expr = stmt.named_children[0]
+            expr = stmt_children[0]
             if expr.type != "method_invocation" or not _collect_rules(
                 _unwrap_chain(expr), ctx, rules_out
             ):
@@ -514,9 +525,11 @@ def _walk_calls(root: Node, src: bytes) -> list[tuple[str, list[Node]]]:
     return calls
 
 
-def _extract_permit_urls(block: Node, ctx: _ConstCtx) -> tuple[list[str], bool]:
+def _extract_permit_urls_from_calls(
+    calls: list[tuple[str, list[Node]]], ctx: _ConstCtx
+) -> tuple[list[str], bool]:
     has_permit, urls, bad = False, [], False
-    for name, args in _walk_calls(block, ctx.source):
+    for name, args in calls:
         if name == "permitAll" and not args:
             has_permit = True
         elif name in _PERMIT_URL_METHODS:
@@ -528,6 +541,24 @@ def _extract_permit_urls(block: Node, ctx: _ConstCtx) -> tuple[list[str], bool]:
     return (urls, bad) if has_permit else ([], False)
 
 
+def _extract_permit_urls(block: Node, ctx: _ConstCtx) -> tuple[list[str], bool]:
+    return _extract_permit_urls_from_calls(_walk_calls(block, ctx.source), ctx)
+
+
+def _has_unsafe_entry_point(
+    calls: list[tuple[str, list[Node]]],
+    src: bytes,
+    var_types: dict[str, str],
+    unit_classes: dict[str, tuple[str, bytes, Node, str]],
+) -> bool:
+    return any(
+        cn in ("authenticationEntryPoint", "defaultAuthenticationEntryPointFor")
+        and cargs
+        and not _is_safe_entry_point(cargs[0], src, var_types, unit_classes)
+        for cn, cargs in calls
+    )
+
+
 def _expr_reads_header_or_cookie(node: Node, src: bytes, helpers: set[str]) -> bool:
     return any(
         name in _HEADER_COOKIE_READS or name in helpers for name, _ in _walk_calls(node, src)
@@ -536,7 +567,9 @@ def _expr_reads_header_or_cookie(node: Node, src: bytes, helpers: set[str]) -> b
 
 def _is_non_null_header_cond(cond: Node, src: bytes, tainted: set[str], helpers: set[str]) -> bool:
     txt = _text(cond, src)
-    if not any(
+    if "||" in txt:
+        return False
+    has_guard_op = any(
         op in txt
         for op in (
             "!= null",
@@ -544,13 +577,10 @@ def _is_non_null_header_cond(cond: Node, src: bytes, tainted: set[str], helpers:
             "StringUtils.hasText",
             "StringUtils.hasLength",
             ".isPresent()",
-            "isEmpty()",
-            "isBlank()",
             "Objects.nonNull",
         )
-    ):
-        return False
-    if "||" in txt and "!= null" in txt:
+    ) or bool(re.search(r"(?<!!)![ \t]*[A-Za-z0-9_.()\[\]]+\.(?:isEmpty|isBlank)\(\)", txt))
+    if not has_guard_op:
         return False
     return (
         any(re.search(rf"\b{re.escape(v)}\b", txt) for v in tainted)
@@ -606,7 +636,7 @@ def _is_safe_filter_class(
             )
         if node.type == "method_invocation":
             name, args = _call_parts(node, src)
-            if name == "setAuthentication":
+            if name in ("setAuthentication", "setContext"):
                 saw_set_auth = True
                 if not guarded:
                     return False
@@ -618,6 +648,11 @@ def _is_safe_filter_class(
 
     if not _walk(m_body, False):
         return False
+    for ch in body.named_children:
+        if ch is not target and any(
+            cn in ("setAuthentication", "setContext") for cn, _ in _walk_calls(ch, src)
+        ):
+            return False
     if not saw_set_auth:
         cls_txt = _text(cls_node, src)
         return "SecurityContextHolder" not in cls_txt and "SecurityContext" not in cls_txt
@@ -727,6 +762,14 @@ def _parse_chain_method(
                 chain.scope_unreadable = True
             else:
                 chain.scope_patterns = tuple(res)
+        elif name in (
+            "securityMatchers",
+            "requestMatcher",
+            "requestMatchers",
+            "mvcMatcher",
+            "regexMatcher",
+        ):
+            chain.scope_unreadable = True
         elif name in ("authorizeHttpRequests", "authorizeRequests"):
             if not args or not _parse_authorize_block(args[0], ctx, chain.rules):
                 chain.unreadable = True
@@ -740,13 +783,10 @@ def _parse_chain_method(
             if not fn or not _is_safe_filter_class(fn, unit_classes):
                 chain.unreadable = True
         elif name == "exceptionHandling" and args:
-            for cn, cargs in _walk_calls(args[0], ctx.source):
-                if (
-                    cn in ("authenticationEntryPoint", "defaultAuthenticationEntryPointFor")
-                    and cargs
-                    and not _is_safe_entry_point(cargs[0], ctx.source, var_types, unit_classes)
-                ):
-                    chain.unreadable = True
+            if _has_unsafe_entry_point(
+                _walk_calls(args[0], ctx.source), ctx.source, var_types, unit_classes
+            ):
+                chain.unreadable = True
         elif name in ("formLogin", "oauth2Login", "logout") and args:
             urls, bad = _extract_permit_urls(args[0], ctx)
             if bad:
@@ -754,26 +794,60 @@ def _parse_chain_method(
             else:
                 chain.open_paths.extend(urls)
 
+    def _flush_sub(sub_name: str, sub_calls: list[Node]) -> None:
+        if sub_name == "authorizeRequests":
+            if sub_calls and not _collect_rules(sub_calls, ctx, chain.rules):
+                chain.unreadable = True
+        elif sub_name in ("formLogin", "oauth2Login", "logout"):
+            urls, bad = _extract_permit_urls_from_calls(
+                [_call_parts(sc, ctx.source) for sc in sub_calls], ctx
+            )
+            if bad:
+                chain.unreadable = True
+            else:
+                chain.open_paths.extend(urls)
+        elif sub_name == "exceptionHandling" and _has_unsafe_entry_point(
+            [_call_parts(sc, ctx.source) for sc in sub_calls],
+            ctx.source,
+            var_types,
+            unit_classes,
+        ):
+            chain.unreadable = True
+
     def _walk_expr(expr: Node, in_if: bool) -> None:
         calls = _unwrap_chain(expr)
-        if any(_call_parts(c, ctx.source) == ("authorizeRequests", []) for c in calls):
+        fluent_builders = (
+            "authorizeRequests",
+            "formLogin",
+            "oauth2Login",
+            "logout",
+            "exceptionHandling",
+        )
+        if any(
+            (p := _call_parts(c, ctx.source))[0] in fluent_builders and not p[1] for c in calls
+        ):
             if in_if:
                 chain.unreadable = True
                 return
-            auth_calls: list[Node] = []
-            in_auth = False
+            active_sub: str | None = None
+            sub_calls: list[Node] = []
             for c in calls:
                 cn, cargs = _call_parts(c, ctx.source)
-                if cn == "authorizeRequests" and not cargs:
-                    in_auth = True
-                elif in_auth and cn == "and":
-                    in_auth = False
-                elif in_auth:
-                    auth_calls.append(c)
+                if cn in fluent_builders and not cargs:
+                    if active_sub is not None:
+                        _flush_sub(active_sub, sub_calls)
+                    active_sub = cn
+                    sub_calls = []
+                elif active_sub is not None and cn == "and" and not cargs:
+                    _flush_sub(active_sub, sub_calls)
+                    active_sub = None
+                    sub_calls = []
+                elif active_sub is not None:
+                    sub_calls.append(c)
                 else:
                     _process_call(c, in_if)
-            if auth_calls and not _collect_rules(auth_calls, ctx, chain.rules):
-                chain.unreadable = True
+            if active_sub is not None:
+                _flush_sub(active_sub, sub_calls)
             return
         for c in calls:
             _process_call(c, in_if)
@@ -786,12 +860,10 @@ def _parse_chain_method(
         elif node.type == "block":
             for ch in node.named_children:
                 _walk_stmt(ch, in_if)
-        elif (
-            node.type in ("return_statement", "expression_statement")
-            and node.named_children
-            and node.named_children[0].type == "method_invocation"
-        ):
-            _walk_expr(node.named_children[0], in_if)
+        elif node.type in ("return_statement", "expression_statement"):
+            stmt_children = _named_children(node)
+            if stmt_children and stmt_children[0].type == "method_invocation":
+                _walk_expr(stmt_children[0], in_if)
 
     for stmt in body.named_children:
         _walk_stmt(stmt, False)
@@ -807,12 +879,14 @@ def _extract_ignoring(
         model.ignoring_unreadable = True
         return
     for name, args in _walk_calls(method_node, ctx.source):
-        if name in ("requestMatchers", "antMatchers", "mvcMatchers"):
+        if name in ("requestMatchers", "antMatchers", "mvcMatchers", "anyRequest"):
             m = _parse_matcher(name, args, ctx)
-            if m is None or m[0] != "literal":
+            if m is None or m[0] not in ("literal", "any_request"):
                 model.ignoring_unreadable = True
             else:
                 model.ignoring_paths.extend(m[1])
+        elif name in ("regexMatchers", "regexMatcher", "requestMatcher"):
+            model.ignoring_unreadable = True
 
 
 def collect_unit_spring_security(
@@ -951,4 +1025,6 @@ def evaluate_route_with_chains(
         if status == AUTH_STATUS_PUBLIC:
             return AUTH_STATUS_PUBLIC, None, None
         return AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_UNRESOLVED_GUARD, None
+    if not model.chains:
+        return AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_FRAMEWORK_NOT_READ, None
     return AUTH_STATUS_PUBLIC, None, None

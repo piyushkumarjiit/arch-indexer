@@ -653,3 +653,412 @@ def test_filters_and_entry_points_and_constants_and_literal_access(tmp_path: Pat
         encoding="utf-8",
     )
     assert _index_and_fetch(tmp_path)[("GET", "/api/v1/items")][0] == "not_determined"
+
+
+def test_incremental_edit_controller_preserves_chain_verdict(tmp_path: Path) -> None:
+    """Editing a controller or constant file preserves SecurityFilterChain verdicts on incremental re-index."""
+    _write_files(
+        tmp_path,
+        {
+            "pom.xml": _pom_boot("3.3.5"),
+            "src/main/java/app/Routes.java": """
+                package app;
+                public class Routes {
+                    public static final String PUB = "/public/**";
+                }
+            """,
+            "src/main/java/app/SecurityConfig.java": """
+                package app;
+                import org.springframework.context.annotation.*;
+                import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+                import org.springframework.security.web.SecurityFilterChain;
+                @Configuration
+                public class SecurityConfig {
+                    @Bean
+                    SecurityFilterChain chain(HttpSecurity http) throws Exception {
+                        return http.authorizeHttpRequests(auth -> auth
+                            .requestMatchers(Routes.PUB).permitAll()
+                            .anyRequest().authenticated()
+                        ).build();
+                    }
+                }
+            """,
+            "src/main/java/app/Ctrl.java": """
+                package app;
+                import org.springframework.web.bind.annotation.*;
+                @RestController
+                public class Ctrl {
+                    @GetMapping("/public/ping") public void ping() {}
+                    @GetMapping("/private/a") public void a() {}
+                }
+            """,
+        },
+    )
+    assert _index_and_fetch(tmp_path, force_full=True)[("GET", "/private/a")][0] == "protected"
+
+    # Edit only the controller (add a new route); incremental must match cold.
+    (tmp_path / "src/main/java/app/Ctrl.java").write_text(
+        """
+        package app;
+        import org.springframework.web.bind.annotation.*;
+        @RestController
+        public class Ctrl {
+            @GetMapping("/public/ping") public void ping() {}
+            @GetMapping("/private/a") public void a() {}
+            @GetMapping("/private/b") public void b() {}
+        }
+        """,
+        encoding="utf-8",
+    )
+    inc = _index_and_fetch(tmp_path, force_full=False)
+    cold = _index_and_fetch(tmp_path, force_full=True)
+    assert inc == cold
+    assert inc[("GET", "/public/ping")][0] == "public"
+    assert inc[("GET", "/private/b")][0] == "protected"
+
+    # Edit only the constant file; incremental must widen and match cold.
+    (tmp_path / "src/main/java/app/Routes.java").write_text(
+        """
+        package app;
+        public class Routes {
+            public static final String PUB = "/other/**";
+        }
+        """,
+        encoding="utf-8",
+    )
+    inc2 = _index_and_fetch(tmp_path, force_full=False)
+    cold2 = _index_and_fetch(tmp_path, force_full=True)
+    assert inc2 == cold2
+    assert inc2[("GET", "/public/ping")][0] == "protected"
+
+
+def test_unrecognized_scope_matcher_marks_not_determined(tmp_path: Path) -> None:
+    """http.securityMatchers(...) marks scope unreadable so unrelated routes are not false-protected."""
+    _write_files(
+        tmp_path,
+        {
+            "pom.xml": _pom_boot("3.3.5"),
+            "src/main/java/app/SecurityConfig.java": """
+                package app;
+                import org.springframework.context.annotation.*;
+                import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+                import org.springframework.security.web.SecurityFilterChain;
+                @Configuration
+                public class SecurityConfig {
+                    @Bean
+                    SecurityFilterChain chain(HttpSecurity http) throws Exception {
+                        return http.securityMatchers(m -> m.requestMatchers("/admin/**"))
+                            .authorizeHttpRequests(a -> a.anyRequest().authenticated())
+                            .build();
+                    }
+                }
+            """,
+            "src/main/java/app/Ctrl.java": """
+                package app;
+                import org.springframework.web.bind.annotation.*;
+                @RestController
+                public class Ctrl {
+                    @GetMapping("/public/health") public void h() {}
+                }
+            """,
+        },
+    )
+    assert _index_and_fetch(tmp_path)[("GET", "/public/health")][0] == "not_determined"
+
+
+def test_fluent_noarg_builders_form_login_and_exception_handling(tmp_path: Path) -> None:
+    """Boot 2 fluent no-arg formLogin() and exceptionHandling() up to .and() are honored."""
+    _write_files(
+        tmp_path,
+        {
+            "pom.xml": _pom_boot("2.7.18"),
+            "src/main/java/app/SecurityConfig.java": """
+                package app;
+                import org.springframework.context.annotation.*;
+                import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+                import org.springframework.security.config.annotation.web.configuration.WebSecurityConfigurerAdapter;
+                @Configuration
+                public class SecurityConfig extends WebSecurityConfigurerAdapter {
+                    protected void configure(HttpSecurity http) throws Exception {
+                        http.formLogin().loginPage("/login").permitAll()
+                            .and()
+                            .authorizeRequests().anyRequest().authenticated();
+                    }
+                }
+            """,
+            "src/main/java/app/Ctrl.java": """
+                package app;
+                import org.springframework.web.bind.annotation.*;
+                @RestController
+                public class Ctrl {
+                    @GetMapping("/login") public void login() {}
+                    @GetMapping("/items") public void items() {}
+                }
+            """,
+        },
+    )
+    got = _index_and_fetch(tmp_path)
+    assert got[("GET", "/login")][0] == "public"
+    assert got[("GET", "/items")][0] == "protected"
+
+    # Fluent exceptionHandling() with a 200 entry point voids the chain.
+    (tmp_path / "src/main/java/app/Custom200Ep.java").write_text(
+        """
+        package app;
+        import javax.servlet.http.*;
+        import org.springframework.security.core.AuthenticationException;
+        import org.springframework.security.web.AuthenticationEntryPoint;
+        public class Custom200Ep implements AuthenticationEntryPoint {
+            public void commence(HttpServletRequest req, HttpServletResponse res, AuthenticationException ex) {
+                res.setStatus(HttpServletResponse.SC_OK);
+            }
+        }
+        """,
+        encoding="utf-8",
+    )
+    (tmp_path / "src/main/java/app/SecurityConfig.java").write_text(
+        """
+        package app;
+        import org.springframework.context.annotation.*;
+        import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+        import org.springframework.security.config.annotation.web.configuration.WebSecurityConfigurerAdapter;
+        @Configuration
+        public class SecurityConfig extends WebSecurityConfigurerAdapter {
+            protected void configure(HttpSecurity http) throws Exception {
+                http.exceptionHandling().authenticationEntryPoint(new Custom200Ep())
+                    .and()
+                    .authorizeRequests().anyRequest().authenticated();
+            }
+        }
+        """,
+        encoding="utf-8",
+    )
+    assert _index_and_fetch(tmp_path)[("GET", "/items")][0] == "not_determined"
+
+
+def test_boot2_trailing_slash_mixed_and_pathvar_ant_matchers(tmp_path: Path) -> None:
+    """Boot 2 antMatchers mixing exact+wildcard or using {id} still enforce trailing-slash soundness."""
+    _write_files(
+        tmp_path,
+        {
+            "pom.xml": _pom_boot("2.7.18"),
+            "src/main/java/app/SecurityConfig.java": """
+                package app;
+                import org.springframework.context.annotation.*;
+                import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+                import org.springframework.security.config.annotation.web.configuration.WebSecurityConfigurerAdapter;
+                @Configuration
+                public class SecurityConfig extends WebSecurityConfigurerAdapter {
+                    protected void configure(HttpSecurity http) throws Exception {
+                        http.authorizeRequests()
+                            .antMatchers("/admin/secret", "/other/**").authenticated()
+                            .antMatchers("/articles/{id}").authenticated()
+                            .anyRequest().permitAll();
+                    }
+                }
+            """,
+            "src/main/java/app/Ctrl.java": """
+                package app;
+                import org.springframework.web.bind.annotation.*;
+                @RestController
+                public class Ctrl {
+                    @GetMapping("/admin/secret") public void sec() {}
+                    @GetMapping("/articles/{id}") public void art() {}
+                    @GetMapping("/other/foo") public void oth() {}
+                }
+            """,
+        },
+    )
+    got = _index_and_fetch(tmp_path)
+    assert got[("GET", "/admin/secret")][0] == "not_determined"
+    assert got[("GET", "/articles/{id}")][0] == "not_determined"
+    assert got[("GET", "/other/foo")][0] == "protected"
+
+
+def test_filter_guard_rejects_unnegated_blank_disjunction_and_helper_set_auth(tmp_path: Path) -> None:
+    """Unsafe filter guards (unnegated isBlank, || disjunction, helper setAuthentication) void the chain."""
+    _write_files(
+        tmp_path,
+        {
+            "pom.xml": _pom_boot("3.3.5"),
+            "src/main/java/app/SecurityConfig.java": """
+                package app;
+                import org.springframework.context.annotation.*;
+                import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+                import org.springframework.security.web.SecurityFilterChain;
+                import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+                @Configuration
+                public class SecurityConfig {
+                    @Bean
+                    SecurityFilterChain chain(HttpSecurity http) throws Exception {
+                        return http.addFilterBefore(new BadFilter(), UsernamePasswordAuthenticationFilter.class)
+                            .authorizeHttpRequests(a -> a.anyRequest().authenticated())
+                            .build();
+                    }
+                }
+            """,
+            "src/main/java/app/Ctrl.java": """
+                package app;
+                import org.springframework.web.bind.annotation.*;
+                @RestController
+                public class Ctrl {
+                    @GetMapping("/items") public void items() {}
+                }
+            """,
+        },
+    )
+    filter_path = tmp_path / "src/main/java/app/BadFilter.java"
+    for body in (
+        """
+        String tok = req.getHeader("Authorization");
+        if (tok.isBlank()) {
+            SecurityContextHolder.getContext().setAuthentication(null);
+        }
+        """,
+        """
+        String tok = req.getHeader("Authorization");
+        boolean devMode = true;
+        if (devMode || StringUtils.hasText(tok)) {
+            SecurityContextHolder.getContext().setAuthentication(null);
+        }
+        """,
+        """
+        String tok = req.getHeader("Authorization");
+        if (tok != null) {
+            SecurityContextHolder.getContext().setAuthentication(null);
+        }
+        """,
+    ):
+        extra = (
+            "void helper() { SecurityContextHolder.getContext().setAuthentication(null); }"
+            if "tok != null" in body
+            else ""
+        )
+        filter_path.write_text(
+            f"""
+            package app;
+            import jakarta.servlet.*;
+            import jakarta.servlet.http.*;
+            import org.springframework.security.core.context.SecurityContextHolder;
+            import org.springframework.util.StringUtils;
+            import org.springframework.web.filter.OncePerRequestFilter;
+            public class BadFilter extends OncePerRequestFilter {{
+                protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain fc) {{
+                    {body}
+                }}
+                {extra}
+            }}
+            """,
+            encoding="utf-8",
+        )
+        assert _index_and_fetch(tmp_path)[("GET", "/items")][0] == "not_determined"
+
+
+def test_websecurity_ignoring_any_request_regex_and_no_chains(tmp_path: Path) -> None:
+    """WebSecurityCustomizer with no chains leaves non-ignored routes not_determined; regexMatchers voids, anyRequest opens."""
+    _write_files(
+        tmp_path,
+        {
+            "pom.xml": _pom_boot("3.3.5"),
+            "src/main/java/app/SecurityConfig.java": """
+                package app;
+                import org.springframework.context.annotation.*;
+                import org.springframework.security.config.annotation.web.configuration.WebSecurityCustomizer;
+                @Configuration
+                public class SecurityConfig {
+                    @Bean
+                    WebSecurityCustomizer ignoring() {
+                        return web -> web.ignoring().requestMatchers("/health");
+                    }
+                }
+            """,
+            "src/main/java/app/Ctrl.java": """
+                package app;
+                import org.springframework.web.bind.annotation.*;
+                @RestController
+                public class Ctrl {
+                    @GetMapping("/health") public void h() {}
+                    @GetMapping("/private") public void p() {}
+                }
+            """,
+        },
+    )
+    got = _index_and_fetch(tmp_path)
+    assert got[("GET", "/health")][0] == "public"
+    assert got[("GET", "/private")][0] == "not_determined"
+
+    # regexMatchers in ignoring() makes ignoring unreadable.
+    (tmp_path / "src/main/java/app/SecurityConfig.java").write_text(
+        """
+        package app;
+        import org.springframework.context.annotation.*;
+        import org.springframework.security.config.annotation.web.configuration.WebSecurityCustomizer;
+        @Configuration
+        public class SecurityConfig {
+            @Bean
+            WebSecurityCustomizer ignoring() {
+                return web -> web.ignoring().regexMatchers("/health.*");
+            }
+        }
+        """,
+        encoding="utf-8",
+    )
+    assert _index_and_fetch(tmp_path)[("GET", "/health")][0] == "not_determined"
+
+    # anyRequest() in ignoring() marks all routes public.
+    (tmp_path / "src/main/java/app/SecurityConfig.java").write_text(
+        """
+        package app;
+        import org.springframework.context.annotation.*;
+        import org.springframework.security.config.annotation.web.configuration.WebSecurityCustomizer;
+        @Configuration
+        public class SecurityConfig {
+            @Bean
+            WebSecurityCustomizer ignoring() {
+                return web -> web.ignoring().anyRequest();
+            }
+        }
+        """,
+        encoding="utf-8",
+    )
+    assert _index_and_fetch(tmp_path)[("GET", "/private")][0] == "public"
+
+
+def test_ast_comments_do_not_break_chain_parsing(tmp_path: Path) -> None:
+    """Line and block comments inside authorizeHttpRequests blocks and calls do not break parsing."""
+    _write_files(
+        tmp_path,
+        {
+            "pom.xml": _pom_boot("3.3.5"),
+            "src/main/java/app/SecurityConfig.java": """
+                package app;
+                import org.springframework.context.annotation.*;
+                import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+                import org.springframework.security.web.SecurityFilterChain;
+                @Configuration
+                public class SecurityConfig {
+                    @Bean
+                    SecurityFilterChain chain(HttpSecurity http) throws Exception {
+                        return /* chain */ http.authorizeHttpRequests(auth -> {
+                            // allow public endpoint
+                            auth.requestMatchers(/* inline */ "/open").permitAll();
+                            /* protect the rest */
+                            auth.anyRequest().authenticated();
+                        }).build();
+                    }
+                }
+            """,
+            "src/main/java/app/Ctrl.java": """
+                package app;
+                import org.springframework.web.bind.annotation.*;
+                @RestController
+                public class Ctrl {
+                    @GetMapping("/open") public void open() {}
+                    @GetMapping("/priv") public void priv() {}
+                }
+            """,
+        },
+    )
+    got = _index_and_fetch(tmp_path)
+    assert got[("GET", "/open")][0] == "public"
+    assert got[("GET", "/priv")][0] == "protected"

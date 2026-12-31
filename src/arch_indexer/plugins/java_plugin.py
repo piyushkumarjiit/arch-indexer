@@ -2995,6 +2995,7 @@ class JavaPlugin(LanguagePlugin):
             "anonymous(",
             "SecurityFilterChain",
             "WebSecurityConfigurerAdapter",
+            "WebSecurityCustomizer",
             "HttpSecurity",
             "@SpringBootApplication",
             "@Configuration",
@@ -3010,7 +3011,24 @@ class JavaPlugin(LanguagePlugin):
             "RolesAllowed",
             "DenyAll",
             "PermitAll",
+            "RequestMapping",
+            "GetMapping",
+            "PostMapping",
+            "PutMapping",
+            "DeleteMapping",
+            "PatchMapping",
+            "RestController",
+            "Controller",
+            "@Path",
         )
+
+        def _is_sec_or_const(rel: str, text: str) -> bool:
+            if any(tok in text for tok in sec_tokens):
+                return True
+            if any(tok in Path(rel).name.lower() for tok in ("security", "config", "application")):
+                return True
+            return bool(re.search(r"\bstatic\s+final\s+(?:java\.lang\.)?String\b", text))
+
         needs_config_files = False
         for rel in changed_rels:
             p = path_by_rel.get(rel)
@@ -3020,9 +3038,7 @@ class JavaPlugin(LanguagePlugin):
                 text = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 return sorted(path_by_rel)
-            if any(tok in text for tok in sec_tokens) or any(
-                tok in Path(rel).name.lower() for tok in ("security", "config", "application")
-            ):
+            if _is_sec_or_const(rel, text):
                 return sorted(path_by_rel)
             if any(tok in text for tok in auth_tokens):
                 needs_config_files = True
@@ -3038,7 +3054,7 @@ class JavaPlugin(LanguagePlugin):
                 text = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            if any(tok in text for tok in sec_tokens[:3]):
+            if _is_sec_or_const(rel, text):
                 selected.add(rel)
         return sorted(selected)
 
