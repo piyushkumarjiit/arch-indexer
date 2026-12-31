@@ -659,6 +659,10 @@ def _scan_manifests(repo_root: Path) -> tuple[list[_ManifestHit], dict[str, set[
 
 
 _LOW_ROUTE_COVERAGE_MIN_FILES = 4
+_UNRESOLVED_API_VERSION_RE = re.compile(
+    r"\{[A-Za-z_]\w*:apiVersion(?:[=?][^}]*)?\}|\bv\{version(?:[=?][^}]*)?\}",
+    re.IGNORECASE,
+)
 _LOW_ROUTE_CALL_MAX_EXTRACTED = 10
 _ROUTE_CALL_HINT_RE = re.compile(
     r"(?:^\s*@\s*\w+\.(?:get|post|put|patch|delete|head|options|route)\s*\("
@@ -736,6 +740,7 @@ def detect_framework_coverage(
     http_routes_by_unit: dict[str, int] = {}
     http_route_files_by_unit: dict[str, set[str]] = {}
     http_all_route_files_by_unit: dict[str, set[str]] = {}
+    unresolved_version_units: set[str] = set()
     for ep in entrypoint_rows:
         if str(ep.get("kind") or "").lower() != "http":
             continue
@@ -752,6 +757,10 @@ def detect_framework_coverage(
             http_all_route_files_by_unit.setdefault(uid, set()).add(ep_file)
             if not (resolved_via_symbol and orig_file):
                 http_route_files_by_unit.setdefault(uid, set()).add(ep_file)
+            if str(ep.get("confidence") or "") == "heuristic" and _UNRESOLVED_API_VERSION_RE.search(
+                str(ep.get("route_or_trigger") or "")
+            ):
+                unresolved_version_units.add(uid)
 
     manifest_hits, manifest_dirs = _scan_manifests(repo_root)
     if not manifest_hits:
@@ -815,7 +824,9 @@ def detect_framework_coverage(
         for hit in sorted(closest, key=lambda h: (h.framework, h.file, h.line)):
             if hit.framework in seen_fw:
                 continue
-            is_low_coverage = low_all if hit.framework in _IDL_FRAMEWORKS else low_direct
+            is_low_coverage = (low_all if hit.framework in _IDL_FRAMEWORKS else low_direct) or (
+                uid in unresolved_version_units
+            )
             if not hit.supported:
                 reason = "unsupported_framework"
             elif is_low_coverage:
