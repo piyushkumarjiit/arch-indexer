@@ -100,7 +100,7 @@ class SecurityChain:
 class UnitSecurityModel:
     """Unit-level Spring Security filter chains and WebSecurityCustomizer rules."""
 
-    is_boot3_plus: bool = False
+    boot3_plus: bool = False
     ignoring_paths: list[tuple[tuple[str, ...], tuple[str, ...] | None]] = field(
         default_factory=list
     )
@@ -977,7 +977,7 @@ def collect_unit_spring_security(
     unit_root: Path | None = None,
 ) -> UnitSecurityModel:
     """Collect Spring Security filter chains and WebSecurityCustomizer rules for a Java unit."""
-    model = UnitSecurityModel(is_boot3_plus=_detect_boot3_plus(unit_root, non_test_files))
+    model = UnitSecurityModel(boot3_plus=_detect_boot3_plus(unit_root, non_test_files))
     array_consts, unit_classes = _collect_unit_metadata(non_test_files, string_consts)
 
     for rel_path, src, root, pkg in non_test_files:
@@ -1118,10 +1118,10 @@ def evaluate_route_with_chains(
             continue
         if chain.scope_unreadable or chain.unreadable:
             return AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_UNRESOLVED_GUARD, None
-        status, ev = _eval_chain_route(chain, method, path, boot3=model.is_boot3_plus)
+        status, ev = _eval_chain_route(chain, method, path, boot3=model.boot3_plus)
         if status == AUTH_STATUS_PROTECTED:
             if (
-                not model.is_boot3_plus
+                not model.boot3_plus
                 and not path.endswith("/")
                 and not any(ant_match(p, path + "/") for p in chain.scope_patterns)
             ):
