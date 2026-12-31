@@ -206,3 +206,51 @@ def test_csharp_api_version_preserves_bare_version_route_param(tmp_path: Path) -
 
     assert ("GET", "/api/v1.0/Documents/{id}/revisions/{version}") in by_route
     assert ("GET", "/api/v1.0/Documents/{id}/revisions/1.0") not in by_route
+
+
+def test_csharp_api_version_class_neutral_is_exact(tmp_path: Path) -> None:
+    _write_web_csproj(tmp_path)
+    (tmp_path / "HealthController.cs").write_text(
+        "using Microsoft.AspNetCore.Mvc;\n"
+        "using Asp.Versioning;\n\n"
+        "namespace App.Controllers;\n\n"
+        '[Route("api/v{version:apiVersion}/[controller]")]\n'
+        "public abstract class BaseController : ControllerBase\n"
+        "{\n"
+        "}\n\n"
+        "[ApiController]\n"
+        "[ApiVersionNeutral]\n"
+        "public class HealthController : BaseController\n"
+        "{\n"
+        "    [HttpGet]\n"
+        "    public IActionResult Check() => Ok();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    plugin = CSharpPlugin()
+    units = plugin.detect(tmp_path)
+    assert len(units) == 1
+    result = plugin.index_unit_tier2(units[0])
+    by_route = {
+        (ep["method"], ep["route_or_trigger"]): ep
+        for ep in result.entrypoints
+        if ep["kind"] == "http"
+    }
+    assert ("GET", "/api/v{version:apiVersion}/Health") in by_route
+    assert by_route[("GET", "/api/v{version:apiVersion}/Health")].get("confidence") == "exact"
+
+    cache_dir = tmp_path / ".cache"
+    rc = run_index(tmp_path, offline=True, cache_dir=cache_dir)
+    assert rc in (0, 2)
+    db_path = next(cache_dir.rglob("*.db"))
+    store = IndexStore(db_path)
+    try:
+        graph = build_graph(store, tmp_path)
+    finally:
+        store.close()
+    diags = graph.get("coverage_diagnostics") or []
+    assert not any(
+        d.get("framework") == "aspnet-core" and d.get("reason") == "low_route_coverage"
+        for d in diags
+    ), f"Unexpected aspnet-core low_route_coverage diagnostic: {json.dumps(diags)}"

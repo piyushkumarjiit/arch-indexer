@@ -99,10 +99,6 @@ _API_VERSION_TOKEN_RE = re.compile(
     r"\{[A-Za-z_]\w*:apiVersion(?:[=?][^}]*)?\}|(?<=\bv)\{version(?:[=?][^}]*)?\}",
     re.IGNORECASE,
 )
-_UNRESOLVED_API_VERSION_RE = re.compile(
-    r"\{[A-Za-z_]\w*:apiVersion(?:[=?][^}]*)?\}|\bv\{version(?:[=?][^}]*)?\}",
-    re.IGNORECASE,
-)
 _NUMERIC_VERSION_RE = re.compile(r"^\d+(?:\.\d+)?$")
 _MULTI_SLASH_RE = re.compile(r"/{2,}")
 _MEDIATR_HANDLER_IFACES = frozenset(
@@ -3222,10 +3218,12 @@ def _extract_controller_entrypoints(
         class_routes = list(dict.fromkeys(prefixed)) or class_routes
 
     class_versions: list[str] = []
+    class_version_neutral = False
     for anc in ancestors:
         meta = class_meta.get(anc, {})
         if meta.get("api_version_neutral"):
             class_versions = []
+            class_version_neutral = True
             break
         if meta.get("api_versions"):
             class_versions = list(meta["api_versions"])
@@ -3344,9 +3342,9 @@ def _extract_controller_entrypoints(
                 else:
                     expanded_routes = [route]
                     if (
-                        not m_version_neutral
+                        not (class_version_neutral or m_version_neutral)
                         and not method_versions
-                        and _UNRESOLVED_API_VERSION_RE.search(route)
+                        and _API_VERSION_TOKEN_RE.search(route)
                     ):
                         unresolved_version = True
                 for final_route in expanded_routes:
