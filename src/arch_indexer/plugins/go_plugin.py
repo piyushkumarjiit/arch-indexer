@@ -1620,10 +1620,17 @@ def _parse_struct_literal(
     """Parse a struct ``composite_literal`` or ``literal_value`` into ``{field: expr}``."""
     if node is None:
         return None
+    target = node
+    if target.type == "unary_expression":
+        op = target.child_by_field_name("operator")
+        if op is not None and op.text == b"&":
+            target = target.child_by_field_name("operand")
+    if target is None:
+        return node
     val_node = (
-        node.child_by_field_name("body")
-        if node.type == "composite_literal"
-        else (node if node.type == "literal_value" else None)
+        target.child_by_field_name("body")
+        if target.type == "composite_literal"
+        else (target if target.type == "literal_value" else None)
     )
     if val_node is None or val_node.type != "literal_value":
         return node
@@ -1645,6 +1652,18 @@ def _parse_struct_literal(
     return fields if fields else node
 
 
+def _dispatch_elem_fields(
+    type_node: Node | None, src: bytes, struct_fields_by_type: dict[str, list[str]]
+) -> list[str]:
+    """Return ordered field names for a dispatch-table element or map-value type."""
+    base = type_node
+    while base is not None and base.type == "pointer_type" and base.named_children:
+        base = base.named_children[0]
+    if base is not None and base.type == "struct_type":
+        return _struct_field_names(base, src)
+    return struct_fields_by_type.get(_unwrap_type_name(type_node, src), [])
+
+
 def _parse_dispatch_table(
     node: Node | None, src: bytes, struct_fields_by_type: dict[str, list[str]]
 ) -> tuple[str, list[tuple[Node | None, dict[str, Node] | Node]]] | None:
@@ -1656,11 +1675,8 @@ def _parse_dispatch_table(
     if tnode is None or body is None or body.type != "literal_value":
         return None
     if tnode.type == "map_type":
-        val_type = tnode.child_by_field_name("value")
-        elem_fields = (
-            _struct_field_names(val_type, src)
-            if val_type is not None and val_type.type == "struct_type"
-            else struct_fields_by_type.get(_unwrap_type_name(val_type, src), [])
+        elem_fields = _dispatch_elem_fields(
+            tnode.child_by_field_name("value"), src, struct_fields_by_type
         )
         entries: list[tuple[Node | None, dict[str, Node] | Node]] = []
         for elem in body.named_children:
@@ -1673,11 +1689,8 @@ def _parse_dispatch_table(
                 entries.append((k_node, v_item))
         return ("map", entries) if entries else None
     if tnode.type in ("slice_type", "array_type"):
-        elem_type = tnode.child_by_field_name("element")
-        elem_fields = (
-            _struct_field_names(elem_type, src)
-            if elem_type is not None and elem_type.type == "struct_type"
-            else struct_fields_by_type.get(_unwrap_type_name(elem_type, src), [])
+        elem_fields = _dispatch_elem_fields(
+            tnode.child_by_field_name("element"), src, struct_fields_by_type
         )
         entries = []
         for elem in body.named_children:
@@ -5003,10 +5016,16 @@ class GoPlugin(LanguagePlugin):
                     subs_list = [fixed]
                 if not subs_list:
                     continue
+                call_mw: list[str] = []
+                call_pmw: list[str] = []
                 if e.handler_param is not None and e.handler_param < len(args):
+                    h_arg = resolve_bound_node(args[e.handler_param]) or args[e.handler_param]
                     h_name, h_fq = resolve_handler(
-                        args[e.handler_param], enclosing_fq, local_types, recv_struct_fq
+                        h_arg, enclosing_fq, local_types, recv_struct_fq
                     )
+                    _, h_wrappers = _unwrap_net_http_handler(h_arg, source_bytes)
+                    call_mw = _middleware_names(h_wrappers, source_bytes, raw_imports_by_local)
+                    call_pmw = proven_names(h_wrappers, local_types, recv_struct_fq)
                 elif _is_indexed_callable(e.handler_enclosing_fq, True):
                     h_fq = e.handler_enclosing_fq
                     h_name = h_fq.rsplit(".", 1)[-1]
@@ -5044,10 +5063,10 @@ class GoPlugin(LanguagePlugin):
                                         ep_auth_syms.append(m)
                                     if is_p and m not in ep_proven_syms:
                                         ep_proven_syms.append(m)
-                            for m in (*ep_proven_syms, *e.auth_mw, *e.proven_mw):
+                            for m in (*ep_proven_syms, *e.auth_mw, *e.proven_mw, *call_mw, *call_pmw):
                                 if m not in ep_auth_syms:
                                     ep_auth_syms.append(m)
-                            for m in e.proven_mw:
+                            for m in (*e.proven_mw, *call_pmw):
                                 if m not in ep_proven_syms:
                                     ep_proven_syms.append(m)
                             ep_auth_status, ep_auth_reason = _go_auth_status_and_reason(
@@ -5267,7 +5286,7 @@ class GoPlugin(LanguagePlugin):
                             tbl = _parse_dispatch_table(rnode, source_bytes, struct_field_order)
                             if tbl is not None:
                                 dispatch_tables[vname] = tbl
-                            elif vname not in pkg_dispatch_tables:
+                            else:
                                 dispatch_tables.pop(vname, None)
 
             elif node.type == "for_statement":
@@ -5523,6 +5542,7 @@ class GoPlugin(LanguagePlugin):
                                 sub_auth,
                                 sub_cobra,
                                 set(non_router_vars),
+                                dispatch_tables,
                             )
                         return
 

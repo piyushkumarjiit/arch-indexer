@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from arch_indexer.core.auth_status import AUTH_STATUS_NOT_DETERMINED
+from arch_indexer.core.auth_status import AUTH_STATUS_NOT_DETERMINED, AUTH_STATUS_PROTECTED
 from arch_indexer.core.framework_detect import detect_framework_coverage
 from arch_indexer.plugins.go_plugin import GoPlugin
 
@@ -272,3 +272,162 @@ func main() {
     assert not any(
         d["reason"] in ("framework_detected_no_routes", "low_route_coverage") for d in diags
     )
+
+
+def test_helper_callsite_handler_middleware_preserved(tmp_path: Path) -> None:
+    """Direct route-helper calls preserve call-site middleware and proven guards."""
+    eps, _ = _index_go(
+        tmp_path,
+        "helper_callsite_mw",
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": """package main
+
+import "net/http"
+
+func requireAuth(next http.Handler) http.Handler {
+\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+\t\tif r.Header.Get("Authorization") == "" {
+\t\t\thttp.Error(w, "unauthorized", http.StatusUnauthorized)
+\t\t\treturn
+\t\t}
+\t\tnext.ServeHTTP(w, r)
+\t})
+}
+
+func adminHandler(w http.ResponseWriter, r *http.Request) {}
+func publicHandler(w http.ResponseWriter, r *http.Request) {}
+
+func registerRoute(path string, h http.Handler) {
+\thttp.Handle(path, h)
+}
+
+func main() {
+\tregisterRoute("/admin", requireAuth(http.HandlerFunc(adminHandler)))
+\tregisterRoute("/public", http.HandlerFunc(publicHandler))
+}
+""",
+        },
+    )
+    by_route = {(ep["method"], ep["route_or_trigger"]): ep for ep in eps}
+    assert ("ANY", "/admin") in by_route
+    admin_ep = by_route[("ANY", "/admin")]
+    assert "requireAuth" in admin_ep["auth_symbols_json"]
+    assert admin_ep["auth_status"] == AUTH_STATUS_PROTECTED
+    assert admin_ep["symbol_fqname"] == "main.adminHandler"
+    assert ("ANY", "/public") in by_route
+    assert "requireAuth" not in by_route[("ANY", "/public")]["auth_symbols_json"]
+
+
+def test_dispatch_table_in_chi_closure_and_local_var_shadowing(tmp_path: Path) -> None:
+    """Local dispatch tables survive r.Route closures, and local var shadows pkg table."""
+    eps, _ = _index_go(
+        tmp_path,
+        "chi_closure_shadow",
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": """package main
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+func listUsers(w http.ResponseWriter, r *http.Request) {}
+func createUser(w http.ResponseWriter, r *http.Request) {}
+func pkgHandler(w http.ResponseWriter, r *http.Request) {}
+
+var routes = map[string]http.HandlerFunc{
+\t"/pkg-only": pkgHandler,
+}
+
+func register(r chi.Router) {
+\tlocalRoutes := map[string]http.HandlerFunc{
+\t\t"/users": listUsers,
+\t}
+\tr.Route("/api", func(sub chi.Router) {
+\t\tfor p, h := range localRoutes {
+\t\t\tsub.Get(p, h)
+\t\t}
+\t\tsub.Post("/users", createUser)
+\t})
+}
+
+func shadowPkg(r chi.Router) {
+\tvar routes []string
+\tfor _, p := range routes {
+\t\tr.Get(p, pkgHandler)
+\t}
+}
+""",
+        },
+    )
+    by_route = {(ep["method"], ep["route_or_trigger"]): ep for ep in eps}
+    assert ("GET", "/api/users") in by_route
+    assert by_route[("GET", "/api/users")]["symbol_fqname"] == "main.listUsers"
+    assert ("POST", "/api/users") in by_route
+    assert ("GET", "/pkg-only") not in by_route
+
+
+def test_dispatch_pointer_to_struct_entries(tmp_path: Path) -> None:
+    """Pointer-to-struct dispatch entries (&routeDef{...} and []*struct{...}) are parsed."""
+    eps, callable_fqs = _index_go(
+        tmp_path,
+        "dispatch_ptr_structs",
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "main.go": """package main
+
+import (
+\t"net/http"
+\t"github.com/go-chi/chi/v5"
+)
+
+type routeDef struct {
+\tMethod  string
+\tPath    string
+\tHandler http.HandlerFunc
+}
+
+func getA(w http.ResponseWriter, r *http.Request) {}
+func postB(w http.ResponseWriter, r *http.Request) {}
+func getC(w http.ResponseWriter, r *http.Request) {}
+
+func register(r chi.Router) {
+\tslicePtrs := []*routeDef{
+\t\t&routeDef{Method: "GET", Path: "/a", Handler: getA},
+\t}
+\tfor _, rt := range slicePtrs {
+\t\tr.MethodFunc(rt.Method, rt.Path, rt.Handler)
+\t}
+
+\tmapPtrs := map[string]*routeDef{
+\t\t"/b": &routeDef{Method: "POST", Handler: postB},
+\t}
+\tfor p, rt := range mapPtrs {
+\t\tr.MethodFunc(rt.Method, p, rt.Handler)
+\t}
+
+\tinlinePtrs := []*struct {
+\t\tMethod  string
+\t\tPath    string
+\t\tHandler http.HandlerFunc
+\t}{
+\t\t&{"GET", "/c", getC},
+\t}
+\tfor _, rt := range inlinePtrs {
+\t\tr.MethodFunc(rt.Method, rt.Path, rt.Handler)
+\t}
+}
+""",
+        },
+    )
+    by_route = {(ep["method"], ep["route_or_trigger"]): ep for ep in eps}
+    assert ("GET", "/a") in by_route
+    assert by_route[("GET", "/a")]["symbol_fqname"] == "main.getA"
+    assert ("POST", "/b") in by_route
+    assert by_route[("POST", "/b")]["symbol_fqname"] == "main.postB"
+    assert ("GET", "/c") in by_route
+    assert by_route[("GET", "/c")]["symbol_fqname"] == "main.getC"
+    for ep in eps:
+        assert ep["symbol_fqname"] in callable_fqs
