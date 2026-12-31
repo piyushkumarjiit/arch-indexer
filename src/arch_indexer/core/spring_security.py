@@ -101,7 +101,9 @@ class UnitSecurityModel:
     """Unit-level Spring Security filter chains and WebSecurityCustomizer rules."""
 
     is_boot3_plus: bool = False
-    ignoring_paths: list[str] = field(default_factory=list)
+    ignoring_paths: list[tuple[tuple[str, ...], tuple[str, ...] | None]] = field(
+        default_factory=list
+    )
     ignoring_unreadable: bool = False
     chains: list[SecurityChain] = field(default_factory=list)
     ambiguous_order: bool = False
@@ -565,28 +567,74 @@ def _expr_reads_header_or_cookie(node: Node, src: bytes, helpers: set[str]) -> b
     )
 
 
-def _is_non_null_header_cond(cond: Node, src: bytes, tainted: set[str], helpers: set[str]) -> bool:
-    txt = _text(cond, src)
-    if "||" in txt:
-        return False
-    has_guard_op = any(
-        op in txt
-        for op in (
-            "!= null",
-            "null !=",
-            "StringUtils.hasText",
-            "StringUtils.hasLength",
-            ".isPresent()",
-            "Objects.nonNull",
-        )
-    ) or bool(re.search(r"(?<!!)![ \t]*[A-Za-z0-9_.()\[\]]+\.(?:isEmpty|isBlank)\(\)", txt))
-    if not has_guard_op:
-        return False
+def _unwrap_parens(node: Node) -> Node:
+    while node.type == "parenthesized_expression":
+        ch = _named_children(node)
+        if len(ch) != 1:
+            break
+        node = ch[0]
+    return node
+
+
+def _refs_header(node: Node, src: bytes, tainted: set[str], helpers: set[str]) -> bool:
+    txt = _text(node, src)
     return (
         any(re.search(rf"\b{re.escape(v)}\b", txt) for v in tainted)
         or any(f"{h}(" in txt for h in helpers)
         or any(f"{r}(" in txt for r in _HEADER_COOKIE_READS)
     )
+
+
+def _is_non_null_header_cond(cond: Node, src: bytes, tainted: set[str], helpers: set[str]) -> bool:
+    node = _unwrap_parens(cond)
+    if node.type == "binary_expression":
+        op = node.child_by_field_name("operator")
+        left = node.child_by_field_name("left")
+        right = node.child_by_field_name("right")
+        if op is None or left is None or right is None:
+            return False
+        op_txt = _text(op, src).strip()
+        if op_txt == "&&":
+            return _is_non_null_header_cond(
+                left, src, tainted, helpers
+            ) or _is_non_null_header_cond(right, src, tainted, helpers)
+        if op_txt == "!=":
+            if _text(right, src).strip() == "null":
+                return _refs_header(left, src, tainted, helpers)
+            if _text(left, src).strip() == "null":
+                return _refs_header(right, src, tainted, helpers)
+        return False
+    if node.type == "unary_expression":
+        op = node.child_by_field_name("operator")
+        operand = node.child_by_field_name("operand")
+        if op is None or operand is None or _text(op, src).strip() != "!":
+            return False
+        inner = _unwrap_parens(operand)
+        if inner.type != "method_invocation":
+            return False
+        mname, margs = _call_parts(inner, src)
+        obj = inner.child_by_field_name("object")
+        return (
+            mname in ("isEmpty", "isBlank")
+            and not margs
+            and obj is not None
+            and _refs_header(obj, src, tainted, helpers)
+        )
+    if node.type == "method_invocation":
+        mname, margs = _call_parts(node, src)
+        obj = node.child_by_field_name("object")
+        obj_txt = _text(obj, src).strip() if obj is not None else ""
+        if (
+            mname in ("hasText", "hasLength")
+            and obj_txt.endswith("StringUtils")
+            and len(margs) == 1
+        ):
+            return _refs_header(margs[0], src, tainted, helpers)
+        if mname == "nonNull" and obj_txt.endswith("Objects") and len(margs) == 1:
+            return _refs_header(margs[0], src, tainted, helpers)
+        if mname == "isPresent" and not margs and obj is not None:
+            return _refs_header(obj, src, tainted, helpers)
+    return False
 
 
 def _is_safe_filter_class(
@@ -884,7 +932,7 @@ def _extract_ignoring(
             if m is None or m[0] not in ("literal", "any_request"):
                 model.ignoring_unreadable = True
             else:
-                model.ignoring_paths.extend(m[1])
+                model.ignoring_paths.append((m[1], m[2]))
         elif name in ("regexMatchers", "regexMatcher", "requestMatcher"):
             model.ignoring_unreadable = True
 
@@ -967,15 +1015,20 @@ def _eval_single(chain: SecurityChain, method: str, path: str) -> tuple[str, boo
     return ("not_determined", False, None)
 
 
-def _eval_chain_route(
-    chain: SecurityChain, method: str, path: str, *, boot3: bool
-) -> tuple[str, str | None]:
+def _effective_methods(method: str) -> tuple[str, tuple[str, ...]]:
     mu = (method or "").strip().upper()
     methods = (
         _HTTP_METHODS
         if mu in ("", "ALL", "ANY", "*")
         else (("GET", "HEAD") if mu == "GET" else (mu,))
     )
+    return mu, methods
+
+
+def _eval_chain_route(
+    chain: SecurityChain, method: str, path: str, *, boot3: bool
+) -> tuple[str, str | None]:
+    mu, methods = _effective_methods(method)
     verdicts, evs = [], []
     for m in methods:
         v, exact_ant, ev = _eval_single(chain, m, path)
@@ -1005,8 +1058,20 @@ def evaluate_route_with_chains(
         return AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_FRAMEWORK_NOT_READ, None
     if model.ignoring_unreadable:
         return AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_UNRESOLVED_GUARD, None
-    if any(ant_match(p, path) for p in model.ignoring_paths):
-        return AUTH_STATUS_PUBLIC, None, None
+    if model.ignoring_paths:
+        mu, eff_methods = _effective_methods(method)
+        ignored = [
+            any(
+                (rule_methods is None or em in rule_methods)
+                and any(ant_match(p, path) for p in patterns)
+                for patterns, rule_methods in model.ignoring_paths
+            )
+            for em in eff_methods
+        ]
+        if all(ignored) or (mu == "GET" and ignored[0]):
+            return AUTH_STATUS_PUBLIC, None, None
+        if any(ignored):
+            return AUTH_STATUS_NOT_DETERMINED, AUTH_REASON_UNRESOLVED_GUARD, None
     if model.ambiguous_order:
         if any(
             ch.scope_unreadable or any(ant_match(p, path) for p in ch.scope_patterns)

@@ -1062,3 +1062,143 @@ def test_ast_comments_do_not_break_chain_parsing(tmp_path: Path) -> None:
     got = _index_and_fetch(tmp_path)
     assert got[("GET", "/open")][0] == "public"
     assert got[("GET", "/priv")][0] == "protected"
+
+
+def test_websecurity_ignoring_respects_http_methods(tmp_path: Path) -> None:
+    """Method-scoped web.ignoring() only ignores matching HTTP methods and handles GET+HEAD/ALL."""
+    _write_files(
+        tmp_path,
+        {
+            "pom.xml": _pom_boot("3.3.5"),
+            "src/main/java/app/SecurityConfig.java": """
+                package app;
+                import org.springframework.context.annotation.*;
+                import org.springframework.http.HttpMethod;
+                import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+                import org.springframework.security.config.annotation.web.configuration.WebSecurityCustomizer;
+                import org.springframework.security.web.SecurityFilterChain;
+                import org.springframework.security.web.util.matcher.AntPathRequestMatcher;
+                @Configuration
+                public class SecurityConfig {
+                    @Bean
+                    WebSecurityCustomizer ignoring() {
+                        return web -> web.ignoring()
+                            .requestMatchers(HttpMethod.OPTIONS, "/**")
+                            .requestMatchers(HttpMethod.HEAD, "/head-only")
+                            .requestMatchers(new AntPathRequestMatcher("/health", "GET"));
+                    }
+                    @Bean
+                    SecurityFilterChain chain(HttpSecurity http) throws Exception {
+                        return http.authorizeHttpRequests(a -> a.anyRequest().authenticated()).build();
+                    }
+                }
+            """,
+            "src/main/java/app/Ctrl.java": """
+                package app;
+                import org.springframework.web.bind.annotation.*;
+                @RestController
+                public class Ctrl {
+                    @RequestMapping(value = "/opts", method = RequestMethod.OPTIONS) public void opts() {}
+                    @PostMapping("/admin/users") public void create() {}
+                    @GetMapping("/admin/users") public void list() {}
+                    @RequestMapping("/any") public void any() {}
+                    @GetMapping("/head-only") public void headOnly() {}
+                    @GetMapping("/health") public void getHealth() {}
+                    @PostMapping("/health") public void postHealth() {}
+                }
+            """,
+        },
+    )
+    got = _index_and_fetch(tmp_path)
+    assert got[("OPTIONS", "/opts")][0] == "public"
+    assert got[("POST", "/admin/users")][0] == "protected"
+    assert got[("GET", "/admin/users")][0] == "protected"
+    assert got[("ALL", "/any")][0] == "not_determined"
+    assert got[("GET", "/head-only")][0] == "not_determined"
+    assert got[("GET", "/health")][0] == "public"
+    assert got[("POST", "/health")][0] == "protected"
+
+
+def test_filter_guard_rejects_negated_positive_ops(tmp_path: Path) -> None:
+    """Negated positive checks like !StringUtils.hasText(tok) void the chain while positive passes."""
+    _write_files(
+        tmp_path,
+        {
+            "pom.xml": _pom_boot("3.3.5"),
+            "src/main/java/app/SecurityConfig.java": """
+                package app;
+                import org.springframework.context.annotation.*;
+                import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+                import org.springframework.security.web.SecurityFilterChain;
+                import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+                @Configuration
+                public class SecurityConfig {
+                    @Bean
+                    SecurityFilterChain chain(HttpSecurity http) throws Exception {
+                        return http.addFilterBefore(new NegFilter(), UsernamePasswordAuthenticationFilter.class)
+                            .authorizeHttpRequests(a -> a.anyRequest().authenticated())
+                            .build();
+                    }
+                }
+            """,
+            "src/main/java/app/Ctrl.java": """
+                package app;
+                import org.springframework.web.bind.annotation.*;
+                @RestController
+                public class Ctrl {
+                    @GetMapping("/items") public void items() {}
+                }
+            """,
+        },
+    )
+    filter_path = tmp_path / "src/main/java/app/NegFilter.java"
+    for cond in (
+        "!StringUtils.hasText(tok)",
+        "!StringUtils.hasLength(tok)",
+        "!java.util.Optional.ofNullable(tok).isPresent()",
+        "!java.util.Objects.nonNull(tok)",
+        "!(tok != null)",
+        "!(tok != null && !tok.isBlank())",
+    ):
+        filter_path.write_text(
+            f"""
+            package app;
+            import jakarta.servlet.*;
+            import jakarta.servlet.http.*;
+            import org.springframework.security.core.context.SecurityContextHolder;
+            import org.springframework.util.StringUtils;
+            import org.springframework.web.filter.OncePerRequestFilter;
+            public class NegFilter extends OncePerRequestFilter {{
+                protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain fc) {{
+                    String tok = req.getHeader("Authorization");
+                    if ({cond}) {{
+                        SecurityContextHolder.getContext().setAuthentication(null);
+                    }}
+                }}
+            }}
+            """,
+            encoding="utf-8",
+        )
+        assert _index_and_fetch(tmp_path)[("GET", "/items")][0] == "not_determined"
+
+    # Positive check still proves the filter safe.
+    filter_path.write_text(
+        """
+        package app;
+        import jakarta.servlet.*;
+        import jakarta.servlet.http.*;
+        import org.springframework.security.core.context.SecurityContextHolder;
+        import org.springframework.util.StringUtils;
+        import org.springframework.web.filter.OncePerRequestFilter;
+        public class NegFilter extends OncePerRequestFilter {
+            protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain fc) {
+                String tok = req.getHeader("Authorization");
+                if (StringUtils.hasText(tok)) {
+                    SecurityContextHolder.getContext().setAuthentication(null);
+                }
+            }
+        }
+        """,
+        encoding="utf-8",
+    )
+    assert _index_and_fetch(tmp_path)[("GET", "/items")][0] == "protected"
