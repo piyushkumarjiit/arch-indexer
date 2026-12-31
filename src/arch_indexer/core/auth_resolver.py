@@ -567,8 +567,14 @@ def _class_ancestors(
         files.append(fp)
         body = _class_body_for_target(cur, fp)
         decl = body.parent if body is not None else None
-        heritage = next((c for c in _kids(decl) if c.type == "class_heritage"), None) if decl else None
-        ext = next((c for c in _kids(heritage) if c.type == "extends_clause"), None) if heritage else None
+        heritage = (
+            next((c for c in _kids(decl) if c.type == "class_heritage"), None) if decl else None
+        )
+        ext = (
+            next((c for c in _kids(heritage) if c.type == "extends_clause"), None)
+            if heritage
+            else None
+        )
         base = _kids(ext)[0] if ext is not None and _kids(ext) else None
         if base is None or not re.fullmatch(r"[\w$.]+", _txt(base)):
             break
@@ -588,7 +594,9 @@ def _is_login_error_class(
     bases = {""} | (ancestors or set())
 
     def _mapped(prop: str, tag: str) -> bool:
-        codes = [c for (p, t, b), c in error_status_map.items() if p == prop and t == tag and b in bases]
+        codes = [
+            c for (p, t, b), c in error_status_map.items() if p == prop and t == tag and b in bases
+        ]
         return bool(codes) and all(c in (401, 403) for c in codes)
 
     status_props: dict[str, set[int]] = {}
@@ -624,11 +632,7 @@ def _is_login_error_class(
             elif val_node is not None:
                 bad_props.add(prop)
         elif prop in {"type", "name"}:
-            if (
-                isinstance(lit, str)
-                and lit in _LOGIN_ERROR_TAGS
-                and _mapped(prop, lit)
-            ):
+            if isinstance(lit, str) and lit in _LOGIN_ERROR_TAGS and _mapped(prop, lit):
                 if top_level:
                     tag_props.setdefault(prop, set()).add(lit)
             elif val_node is not None:
