@@ -1,1 +1,3 @@
-- **Spring Security `SecurityFilterChain` and `WebSecurityCustomizer` login-guard reader**: `JavaPlugin` now evaluates Spring MVC routes against unit-level `SecurityFilterChain` beans and `WebSecurityConfigurerAdapter` configurations (`src/arch_indexer/core/spring_security.py`), proving `protected` / `public` / `not_determined` status with `file:line` evidence and removing the `spring-realworld` login waiver. Existing indexes need one `--force-full` run.
+type: changed
+
+Spring routes without a guard annotation are now checked against the project's `SecurityFilterChain`, `WebSecurityConfigurerAdapter` and `WebSecurityCustomizer` `ignoring()` rules, so they can read `protected` or `public` with the line that proves it instead of always `not_determined`. Rules the indexer cannot read with certainty still leave the route `not_determined`. Existing indexes need one `--force-full` run to pick up the new results.
