@@ -819,3 +819,69 @@ def test_renderer_var_cycle_does_not_crash(tmp_path: Path) -> None:
                 "app/views.py": view_py,
             },
         ) == {"GET": "not_determined"}
+
+
+def test_outside_patched_exc_class_and_shadowed_builtin_base_rejected(tmp_path: Path) -> None:
+    # Oracle: DRF answers a refusal with the raised exception's ``status_code``; a class whose
+    # attributes another statement rewrites, or whose ``Exception`` base is really a refusal
+    # class, can turn the 401 into a 200 or swallow it, so the route cannot be called protected.
+    view_py = (
+        "from rest_framework.permissions import IsAuthenticated\n"
+        "from rest_framework.response import Response\n"
+        "from rest_framework.views import APIView\n"
+        "class ItemView(APIView):\n"
+        "    permission_classes = [IsAuthenticated]\n"
+        "    def get(self, request): return Response('ok')\n"
+    )
+    std_err = (
+        "REST_FRAMEWORK = {'EXCEPTION_HANDLER': 'drf_standardized_errors.handler.exception_handler'}\n"
+        "DRF_STANDARDIZED_ERRORS = {'EXCEPTION_HANDLER_CLASS': 'app.exc.CustomHandler'}\n"
+    )
+    own_handler = "REST_FRAMEWORK = {'EXCEPTION_HANDLER': 'app.exc.custom_handler'}\n"
+    convert = (
+        "from drf_standardized_errors.handler import ExceptionHandler\n"
+        "from rest_framework.exceptions import APIException, NotAuthenticated\n"
+        "class MyExc(APIException):\n"
+        "    status_code = 403\n"
+        "{patch}"
+        "class CustomHandler(ExceptionHandler):\n"
+        "    def convert_known_exceptions(self, exc):\n"
+        "        if isinstance(exc, NotAuthenticated):\n"
+        "            return MyExc()\n"
+        "        return super().convert_known_exceptions(exc)\n"
+    )
+    mapper = (
+        "from rest_framework.exceptions import NotAuthenticated\n"
+        "from rest_framework.views import exception_handler as drf_handler\n"
+        "{patch}"
+        "class DomainErr(Exception): pass\n"
+        "def to_api(exc):\n"
+        "    if isinstance(exc, DomainErr):\n"
+        "        return None\n"
+        "    return exc\n"
+        "def custom_handler(exc, context):\n"
+        "    exc = to_api(exc)\n"
+        "    return drf_handler(exc, context)\n"
+    )
+    cases = {
+        "convert_clean": (std_err, convert.format(patch=""), "protected"),
+        "convert_patched": (std_err, convert.format(patch="MyExc.status_code = 200\n"), "not_determined"),
+        "mapper_clean": (own_handler, mapper.format(patch=""), "protected"),
+        "mapper_shadowed": (own_handler, mapper.format(patch="Exception = NotAuthenticated\n"), "not_determined"),
+        "mapper_library_base": (
+            own_handler,
+            mapper.format(patch="from unknown_pkg import Base as Exception\n"),
+            "not_determined",
+        ),
+    }
+    for name, (settings_py, exc_py, want) in cases.items():
+        assert _statuses(
+            tmp_path / name,
+            {
+                **BASE,
+                "proj/settings.py": settings_py,
+                "app/__init__.py": "",
+                "app/exc.py": exc_py,
+                "app/views.py": view_py,
+            },
+        ) == {"GET": want}, name

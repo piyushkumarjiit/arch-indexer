@@ -6,6 +6,7 @@ the view's source shows, before anything else can answer. When in doubt it says 
 
 from __future__ import annotations
 
+import builtins
 import re
 from collections.abc import Callable
 
@@ -856,6 +857,23 @@ class DrfViews(PythonReader):
             self.soles[cls] = kept and binds == 1
         return self.soles[cls]
 
+    def set_from_outside(self, cls: Cls) -> bool:
+        """Whether any module assigns or deletes an attribute of this class by its name.
+
+        ``Base.run = lambda self: None`` swaps a method that ``sole`` lets through.
+        """
+        tail = re.compile(rf"(?:^|\.){re.escape(cls[1])}$")
+        for fp, raw in self.texts.items():
+            if cls[1].encode() not in raw:
+                continue
+            for n in _walk(self.trees[fp]):
+                for t in _targets(n):
+                    while t is not None and t.type == "subscript":
+                        t = _f(t, "value")
+                    if t is not None and t.type == "attribute" and tail.search(flat(_f(t, "object"))):
+                        return True
+        return False
+
     # -- overrides -------------------------------------------------------------------------
 
     def is_usable(self, cls: Cls) -> bool:
@@ -1350,7 +1368,7 @@ class DrfViews(PythonReader):
         if library != ["drf_standardized_errors.handler.ExceptionHandler"]:
             return False
         for c in [c for c in order if c[0]]:
-            if not self.sole(c):
+            if not self.sole(c) or self.set_from_outside(c):
                 return False
             node, decs = self.definition(c)
             if node is None or decs:
@@ -1503,7 +1521,7 @@ class DrfViews(PythonReader):
         ):
             return False
         for c in [c for c in order if c[0]]:
-            if not self.sole(c):
+            if not self.sole(c) or self.set_from_outside(c):
                 return False
             node, decs = self.definition(c)
             if node is None or decs:
@@ -1709,27 +1727,46 @@ class DrfViews(PythonReader):
                 if not m:
                     return False
                 ecls = self.cls_named(m[1], cls[0])
-                if not (self.sole(ecls) if ecls[0] == cls[0] else self.fixed(m[1], cls[0], 1)):
+                # A library class, even one this index cannot read, may be a refusal's base.
+                if not ecls[0] or not self.sole(ecls) or self.set_from_outside(ecls):
+                    return False
+                if ecls[0] != cls[0] and not self.fixed(m[1], cls[0], 1):
                     return False
                 _, lib = ecls
                 if not lib or lib in forbidden or lib.startswith(DRF + "exceptions."):
                     return False
-                if ecls[0]:
-                    if not self.sole(ecls):
-                        return False
-                    order = self.mro(ecls)
-                    if order is None or any(
-                        c[1]
-                        in {
-                            "?",
-                            "django.core.exceptions.PermissionDenied",
-                            "type",
-                            "builtins.type",
-                        }
-                        or c[1].startswith(DRF + "exceptions.")
-                        for c in order
-                    ):
-                        return False
+                order = self.mro(ecls)
+                if order is None or not all(self._builtin_bases(c) for c in order if c[0]):
+                    return False
+                # Only builtins, checked above, may stand among its bases: a library class may
+                # itself be a refusal.
+                if any(not c[0] and c[1] not in {"?", "object"} for c in order):
+                    return False
+                if any(
+                    c[1]
+                    in {
+                        "django.core.exceptions.PermissionDenied",
+                        "type",
+                        "builtins.type",
+                    }
+                    or c[1].startswith(DRF + "exceptions.")
+                    for c in order
+                ):
+                    return False
+        return True
+
+    def _builtin_bases(self, cls: Cls) -> bool:
+        """Whether each base of ``cls`` the index cannot name is a builtin exception, unshadowed."""
+        node, _ = self.definition(cls)
+        for b in _kids(_f(node, "superclasses")) if node is not None else []:
+            if b.type == "comment" or self.cls_named(_txt(b), cls[0]) != ("", "?"):
+                continue
+            name = _txt(b)
+            known = isinstance(getattr(builtins, name, None), type) and name.isidentifier()
+            if not known or not issubclass(getattr(builtins, name), BaseException):
+                return False
+            if not self.fixed(name, cls[0], 0):
+                return False
         return True
 
     def _keeps(self, body: list[Node], fp: str, names: list[str], held: set[str]) -> bool:
