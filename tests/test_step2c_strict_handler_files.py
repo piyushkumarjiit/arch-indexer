@@ -325,3 +325,134 @@ def test_under_5_routes_diagnostic_quiet_for_small_app_and_fires_with_evidence(
     assert len(diags) == 1
     assert diags[0]["framework"] == "nextjs"
     assert diags[0]["route_count"] == 2
+
+
+def test_nextjs_wrapped_handlers_preserve_auth_and_skip_non_callable_args(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "package.json").write_text('{"dependencies": {"next": "15.0.0"}}')
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "auth.ts").write_text(
+        "export function withAuth(fn: any) {\n"
+        "  return async (req: any, res?: any) => {\n"
+        "    if (!req.headers?.authorization) {\n"
+        "      return new Response('Unauthorized', { status: 401 });\n"
+        "    }\n"
+        "    return fn(req, res);\n"
+        "  };\n"
+        "}\n"
+        "export function withValidation(_opts: any, fn: any) {\n"
+        "  return fn;\n"
+        "}\n"
+    )
+    app_dir = tmp_path / "app" / "api" / "items"
+    app_dir.mkdir(parents=True)
+    (app_dir / "route.ts").write_text(
+        "import { withAuth, withValidation } from '../../../lib/auth';\n"
+        "\n"
+        "const opts = { strict: true };\n"
+        "\n"
+        "async function getHandler(_req: Request) {\n"
+        "  return new Response('ok');\n"
+        "}\n"
+        "\n"
+        "async function postHandler(_req: Request) {\n"
+        "  return new Response('created');\n"
+        "}\n"
+        "\n"
+        "export const GET = withAuth(getHandler);\n"
+        "export const POST = withValidation(opts, postHandler);\n"
+    )
+    pages_dir = tmp_path / "pages" / "api"
+    pages_dir.mkdir(parents=True)
+    (pages_dir / "users.ts").write_text(
+        "import { withAuth } from '../../lib/auth';\n"
+        "\n"
+        "async function usersHandler(_req: any, res: any) {\n"
+        "  res.status(200).json([]);\n"
+        "}\n"
+        "\n"
+        "export default withAuth(usersHandler);\n"
+    )
+    (pages_dir / "anon.ts").write_text(
+        "export default async function (req: any, res: any) {\n"
+        "  if (!req.headers?.authorization) {\n"
+        "    return res.status(401).json({ error: 'unauthorized' });\n"
+        "  }\n"
+        "  return res.status(200).json({ ok: true });\n"
+        "}\n"
+    )
+
+    routes = _index_ts(tmp_path)
+    by_key = {(r["route_or_trigger"], r["method"]): r for r in routes}
+
+    assert by_key[("/api/items", "GET")]["symbol_fqname"] == "app.api.items.route.getHandler"
+    assert by_key[("/api/items", "GET")]["auth_status"] == "protected"
+    assert by_key[("/api/items", "POST")]["symbol_fqname"] == "app.api.items.route.postHandler"
+    assert by_key[("/api/users", "ANY")]["symbol_fqname"] == "pages.api.users.usersHandler"
+    assert by_key[("/api/users", "ANY")]["auth_status"] == "protected"
+    assert by_key[("/api/anon", "ANY")]["auth_status"] == "protected"
+
+
+def test_under_5_routes_ignores_non_route_get_calls(tmp_path: Path) -> None:
+    (tmp_path / "package.json").write_text(
+        json.dumps({"name": "small", "dependencies": {"next": "15.0.0"}}),
+        encoding="utf-8",
+    )
+    (tmp_path / "app" / "api" / "a").mkdir(parents=True)
+    (tmp_path / "app" / "api" / "b").mkdir(parents=True)
+    (tmp_path / "app" / "api" / "a" / "route.ts").write_text(
+        "export async function GET(req: Request) {\n"
+        "  const auth = req.headers.get('authorization');\n"
+        "  return new Response(auth || 'a');\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "app" / "api" / "b" / "route.ts").write_text(
+        "export async function GET() { return new Response('b'); }\n",
+        encoding="utf-8",
+    )
+
+    store = _seed_store(
+        tmp_path,
+        files=[
+            {
+                "path": "app/api/a/route.ts",
+                "language": "typescript",
+                "unit_id": "ts:small",
+                "ecosystem": "npm",
+            },
+            {
+                "path": "app/api/b/route.ts",
+                "language": "typescript",
+                "unit_id": "ts:small",
+                "ecosystem": "npm",
+            },
+        ],
+        entrypoints=[
+            {
+                "kind": "http",
+                "name": "GET",
+                "method": "GET",
+                "route_or_trigger": "/api/a",
+                "file_path": "app/api/a/route.ts",
+                "line": 1,
+                "symbol_fqname": "app.api.a.route.GET",
+            },
+            {
+                "kind": "http",
+                "name": "GET",
+                "method": "GET",
+                "route_or_trigger": "/api/b",
+                "file_path": "app/api/b/route.ts",
+                "line": 1,
+                "symbol_fqname": "app.api.b.route.GET",
+            },
+        ],
+    )
+    try:
+        graph = build_graph(store, tmp_path, evaluate_rules=False)
+    finally:
+        store.close()
+
+    assert graph["coverage_diagnostics"] == []

@@ -159,8 +159,20 @@ _NEXT_MIDDLEWARE_RE = re.compile(r"^(?:src/)?middleware\.(?:[tj]sx?|mjs|cjs)$")
 _NEXT_EXCLUDED_SEGMENTS = frozenset({"_app", "_document", "_error", "_middleware"})
 
 
+_CALLABLE_VALUE_TYPES = frozenset(
+    {
+        "arrow_function",
+        "function",
+        "function_expression",
+        "generator_function",
+        "call_expression",
+        "identifier",
+    }
+)
+
+
 def _collect_local_callable_lines(root_node: Node, source_bytes: bytes) -> dict[str, int]:
-    """Map top-level function and variable names in a module to their 1-based line."""
+    """Map top-level callable function and variable names in a module to their 1-based line."""
     lines: dict[str, int] = {}
     for child in root_node.children:
         nodes = [child]
@@ -183,7 +195,13 @@ def _collect_local_callable_lines(root_node: Node, source_bytes: bytes) -> dict[
                     if decl.type != "variable_declarator":
                         continue
                     name_node = decl.child_by_field_name("name")
-                    if name_node is not None and name_node.type == "identifier":
+                    val_node = _unwrap_ts_value(decl.child_by_field_name("value"))
+                    if (
+                        name_node is not None
+                        and name_node.type == "identifier"
+                        and val_node is not None
+                        and val_node.type in _CALLABLE_VALUE_TYPES
+                    ):
                         lines.setdefault(
                             _get_node_text(name_node, source_bytes), decl.start_point[0] + 1
                         )
@@ -194,29 +212,30 @@ def _unwrap_wrapped_handler(
     expr_node: Node | None,
     local_lines: dict[str, int],
     source_bytes: bytes,
+    _depth: int = 0,
 ) -> tuple[str, int] | None:
     """Unwrap wrapper calls like ``withAxiom(getHandler, ...)`` to a local handler symbol."""
-    curr = _unwrap_ts_value(expr_node)
-    if curr is None or curr.type not in ("call_expression", "identifier"):
+    if _depth >= 8:
         return None
-    for _ in range(8):
-        if curr is None:
-            return None
-        if curr.type == "identifier":
-            name = _get_node_text(curr, source_bytes)
-            if name in local_lines:
-                return name, local_lines[name]
-            return None
-        if curr.type != "call_expression":
-            return None
-        args_node = curr.child_by_field_name("arguments")
-        if args_node is None:
-            return None
-        first_arg = next(
-            (c for c in args_node.named_children if c.type != "comment"),
-            None,
-        )
-        curr = _unwrap_ts_value(first_arg)
+    curr = _unwrap_ts_value(expr_node)
+    if curr is None:
+        return None
+    if curr.type == "identifier":
+        name = _get_node_text(curr, source_bytes)
+        if name in local_lines:
+            return name, local_lines[name]
+        return None
+    if curr.type != "call_expression":
+        return None
+    args_node = curr.child_by_field_name("arguments")
+    if args_node is None:
+        return None
+    for arg in args_node.named_children:
+        if arg.type == "comment":
+            continue
+        resolved = _unwrap_wrapped_handler(arg, local_lines, source_bytes, _depth + 1)
+        if resolved is not None:
+            return resolved
     return None
 
 
@@ -544,7 +563,7 @@ def _nextjs_app_api_routes(
                 "line": line,
                 "symbol_fqname": fqname,
                 "auth_symbols_json": "[]",
-                "_next_handler": handler_name,
+                "_next_handler": "default",
             }
         ]
 
@@ -558,7 +577,9 @@ def _nextjs_app_api_routes(
     out: list[dict[str, Any]] = []
     seen_methods: set[str] = set()
 
-    def _emit(method: str, local_name: str, line: int) -> None:
+    def _emit(
+        method: str, local_name: str, line: int, auth_handler: str | None = None
+    ) -> None:
         if method not in _HTTP_VERBS or method in seen_methods:
             return
         seen_methods.add(method)
@@ -572,7 +593,7 @@ def _nextjs_app_api_routes(
                 "line": line,
                 "symbol_fqname": f"{module_name}.{local_name}",
                 "auth_symbols_json": "[]",
-                "_next_handler": local_name,
+                "_next_handler": auth_handler or local_name,
             }
         )
 
@@ -604,7 +625,7 @@ def _nextjs_app_api_routes(
                             decl.child_by_field_name("value"), local_lines, source_bytes
                         )
                         if unwrapped is not None and name in _HTTP_VERBS:
-                            _emit(name, unwrapped[0], unwrapped[1])
+                            _emit(name, unwrapped[0], unwrapped[1], auth_handler=name)
                         else:
                             _emit(name, name, line)
                     elif name_node.type == "object_pattern":

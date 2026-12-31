@@ -681,7 +681,7 @@ _UNDER_5_ROUTE_HINT_RE = re.compile(
     r"|\.register\s*\("
     r"|export\s+(?:async\s+)?function\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b"
     r"|export\s+const\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b"
-    r"|\.(?:get|post|put|patch|delete|head|options|all)\s*\(\s*['\"`/]"
+    r"|\.(?:get|post|put|patch|delete|head|options|all)\s*\(\s*['\"`]/"
     r"|\bHandleFunc\s*\("
     r"|@(?:Get|Post|Put|Patch|Delete|Request)Mapping\b"
     r"|\[Http(?:Get|Post|Put|Patch|Delete)\b)",
@@ -716,7 +716,9 @@ def _has_under_5_route_evidence(repo_root: Path, unit_files: list[str], route_co
         if is_route_file or file_hints > 0:
             route_defining_files += 1
         hint_count += file_hints
-    return max(route_defining_files, hint_count) > route_count
+        if max(route_defining_files, hint_count) > route_count:
+            return True
+    return False
 
 
 def _strict_route_keyword_files(unit_files: list[str]) -> list[str]:
