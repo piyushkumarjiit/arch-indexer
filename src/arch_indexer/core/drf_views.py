@@ -823,6 +823,11 @@ class DrfViews(PythonReader):
                 reads = up.type in {"call", "attribute", "except_clause", "raise_statement", "type"}
                 reads = reads or up.type == "decorator"
                 reads = reads or (up.type == "keyword_argument" and _f(up, "name") == n)
+                reads = reads or (
+                    up.type == "comparison_operator"
+                    and [c.type for c in up.children if not c.is_named] in (["in"], ["not in"])
+                    and [c for c in up.children if c.is_named and c.type != "comment"][1:] == [n]
+                )
                 if whose and whose.type == "call":
                     asks = _txt(_f(whose, "function"))
                     reads = asks == "isinstance" or (

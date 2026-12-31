@@ -121,6 +121,41 @@ def test_safe_methods_protects_writes_and_keeps_reads_not_determined(tmp_path: P
     }
 
 
+def test_direct_import_safe_methods_protects_writes(tmp_path: Path) -> None:
+    files = {
+        **BASE,
+        "proj/settings.py": SETTINGS,
+        "app/__init__.py": "",
+        "app/views.py": (
+            "from rest_framework.permissions import SAFE_METHODS, BasePermission\n"
+            "from rest_framework.response import Response\n"
+            "from rest_framework.views import APIView\n"
+            "\n"
+            "class AuthOrReadOnly(BasePermission):\n"
+            "    def has_permission(self, request, view):\n"
+            "        return (\n"
+            "            (request.user and request.user.is_authenticated)\n"
+            "            or request.method in SAFE_METHODS\n"
+            "        )\n"
+            "\n"
+            "class ItemView(APIView):\n"
+            "    permission_classes = [AuthOrReadOnly]\n"
+            "    def get(self, request): return Response('ok')\n"
+            "    def head(self, request): return Response('ok')\n"
+            "    def post(self, request): return Response('ok')\n"
+            "    def patch(self, request): return Response('ok')\n"
+            "    def delete(self, request): return Response('ok')\n"
+        ),
+    }
+    assert _statuses(tmp_path, files) == {
+        "GET": "not_determined",
+        "HEAD": "not_determined",
+        "POST": "protected",
+        "PATCH": "protected",
+        "DELETE": "protected",
+    }
+
+
 def test_safe_methods_or_guest_token_on_write_stays_not_determined(tmp_path: Path) -> None:
     files = {
         **BASE,
