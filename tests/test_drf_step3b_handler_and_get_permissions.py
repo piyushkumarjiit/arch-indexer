@@ -550,6 +550,52 @@ class PlaceViewSet(ViewSet):
     assert _statuses(tmp_path)[("/api/places/", "POST")] == "not_determined"
 
 
+@pytest.mark.parametrize(
+    ("as_view_args", "post_status"),
+    [
+        pytest.param("", "protected", id="class-attr-honoured"),
+        pytest.param("PUBLIC_METHODS=('GET', 'POST')", "not_determined", id="as-view-override"),
+    ],
+)
+def test_item7_get_permissions_method_set_overridden_via_as_view(
+    tmp_path: Path, as_view_args: str, post_status: str
+) -> None:
+    # DRF's ``as_view(**initkwargs)`` sets each keyword on the view instance, so
+    # ``PUBLIC_METHODS`` passed there replaces the class tuple the reader read. The
+    # no-kwarg case proves the route is otherwise readable, so the override case
+    # fails if the reader ignores ``as_view()`` keyword overrides.
+    settings = "REST_FRAMEWORK = {'DEFAULT_AUTHENTICATION_CLASSES': []}\n"
+    views = """
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+class ItemView(APIView):
+    PUBLIC_METHODS = ("GET",)
+
+    def get_permissions(self):
+        if self.request.method in self.PUBLIC_METHODS:
+            return [AllowAny()]
+        return [IsAuthenticated()]
+
+    def get(self, request):
+        return Response("ok")
+
+    def post(self, request):
+        return Response("ok")
+"""
+    urls = (
+        "from django.urls import path\n"
+        "from proj.views import ItemView\n"
+        f"urlpatterns = [path('api/items/', ItemView.as_view({as_view_args}))]\n"
+    )
+    root = _make_app(tmp_path, settings, views)
+    (root / "proj" / "urls.py").write_text(urls)
+    got = _statuses(root)
+    assert got[("/api/items/", "GET")] == "not_determined"
+    assert got[("/api/items/", "POST")] == post_status
+
+
 def test_item7_get_permissions_if_else_and_unrelated_mutator(tmp_path: Path) -> None:
     settings = "REST_FRAMEWORK = {'DEFAULT_AUTHENTICATION_CLASSES': []}\n"
     views = """
