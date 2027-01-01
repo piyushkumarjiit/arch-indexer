@@ -460,3 +460,35 @@ def test_entrypoints_compact_determinism_and_warm_latency(tmp_path: Path) -> Non
 
     assert first == second
     assert elapsed_ms < 50.0
+
+
+@pytest.mark.parametrize(
+    ("columns", "expected"),
+    [
+        ("confidence TEXT, rule_id TEXT", {1: ("high", "r1"), 2: (None, "r2")}),
+        ("confidence TEXT", {1: ("high", None), 2: (None, None)}),
+        ("rule_id TEXT", {1: (None, "r1"), 2: (None, "r2")}),
+        ("other TEXT", {}),
+    ],
+)
+def test_fetch_entrypoint_meta_partial_columns(
+    columns: str, expected: dict[int, tuple[str | None, str | None]]
+) -> None:
+    import sqlite3
+
+    from arch_indexer.mcp import query_handlers
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(f"CREATE TABLE entrypoints (id INTEGER PRIMARY KEY, {columns})")
+    names = [c.split()[0] for c in columns.split(", ")]
+    values = {"confidence": ("high", None), "rule_id": ("r1", "r2"), "other": ("x", "y")}
+    for idx, ep_id in enumerate((1, 2, 3)):
+        row = [ep_id] + [values[n][idx] if idx < 2 else None for n in names]
+        conn.execute(
+            f"INSERT INTO entrypoints (id, {', '.join(names)}) VALUES "
+            f"({', '.join('?' for _ in row)})",
+            row,
+        )
+    assert query_handlers._fetch_entrypoint_meta(conn, [1, 2, 99]) == expected
+    assert query_handlers._fetch_entrypoint_meta(conn, []) == {}

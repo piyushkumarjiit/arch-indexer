@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
@@ -208,6 +209,19 @@ def _parse_kind_arg(raw: Any, arg_name: str = "kind") -> list[str] | None:
     raise McpToolError(f"argument '{arg_name}' must be a string or list of strings")
 
 
+_ENTRYPOINT_META_SQL_BOTH = (
+    "SELECT id, confidence, rule_id FROM entrypoints WHERE id IN (SELECT value FROM json_each(?))"
+)
+_ENTRYPOINT_META_SQL_CONF = (
+    "SELECT id, confidence, NULL AS rule_id FROM entrypoints"
+    " WHERE id IN (SELECT value FROM json_each(?))"
+)
+_ENTRYPOINT_META_SQL_RULE = (
+    "SELECT id, NULL AS confidence, rule_id FROM entrypoints"
+    " WHERE id IN (SELECT value FROM json_each(?))"
+)
+
+
 def _fetch_entrypoint_meta(
     conn: sqlite3.Connection, ids: list[Any]
 ) -> dict[Any, tuple[str | None, str | None]]:
@@ -219,16 +233,16 @@ def _fetch_entrypoint_meta(
     has_rule = _has_column(conn, "entrypoints", "rule_id")
     if not has_conf and not has_rule:
         return {}
-    conf_col = "confidence" if has_conf else "NULL AS confidence"
-    rule_col = "rule_id" if has_rule else "NULL AS rule_id"
+    if has_conf and has_rule:
+        sql = _ENTRYPOINT_META_SQL_BOTH
+    elif has_conf:
+        sql = _ENTRYPOINT_META_SQL_CONF
+    else:
+        sql = _ENTRYPOINT_META_SQL_RULE
     out: dict[Any, tuple[str | None, str | None]] = {}
     for start in range(0, len(ids), _SQLITE_IN_BATCH):
         chunk = ids[start : start + _SQLITE_IN_BATCH]
-        ph = ", ".join("?" for _ in chunk)
-        rows = conn.execute(
-            f"SELECT id, {conf_col}, {rule_col} FROM entrypoints WHERE id IN ({ph})",
-            chunk,
-        ).fetchall()
+        rows = conn.execute(sql, (json.dumps(chunk),)).fetchall()
         for row in rows:
             out[row["id"]] = (row["confidence"], row["rule_id"])
     return out
