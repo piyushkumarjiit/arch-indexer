@@ -23,8 +23,17 @@ from arch_indexer.blast_radius import (
 from arch_indexer.blast_radius import (
     _collect_graph_impact as _collect_graph_impact,
 )
+from arch_indexer.core.auth_status import (
+    load_allow_anonymous_routes,
+    resolve_route_auth_status,
+)
 from arch_indexer.core.graph_io import load_graph
-from arch_indexer.core.proof import annotate_def_proof, annotate_edge_proofs
+from arch_indexer.core.proof import (
+    annotate_def_proof,
+    annotate_edge_proofs,
+    decorator_guard_lines,
+    login_proof,
+)
 from arch_indexer.core.source_scope import in_scope
 from arch_indexer.core.store import IndexStore
 from arch_indexer.mcp.audit_handlers import (
@@ -63,6 +72,7 @@ from arch_indexer.query import (
     build_distinct_ref_fqnames_by_leaf,
     query_def,
     resolve_symbol,
+    staleness_warning,
 )
 from arch_indexer.runtime.collector import runtime_db_path
 
@@ -130,7 +140,10 @@ def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
 _TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "def",
-        "description": "Look up symbol definitions with file:line and symbol_role.",
+        "description": (
+            "Look up indexed symbol definitions with file:line, symbol_role, and proof labels. "
+            "Static definitions only; dynamic/unindexed symbols return found=false."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {"symbol": {"type": "string"}},
@@ -139,7 +152,10 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "refs",
-        "description": "Find callers/references with optional ref_role filtering.",
+        "description": (
+            "Find indexed callers/references (including via_dispatch supertype edges) with "
+            "file:line, ref_role, and proof labels. Static index edges only."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -155,7 +171,11 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "reach",
-        "description": "Fast BFS reachability over persisted call_edges.",
+        "description": (
+            "Trace call-graph reachability to/from entrypoints (with HTTP method, file:line, "
+            "login_status, login_proof) and edge proofs. Static call_edges only; dynamic edges "
+            "may be omitted."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -174,7 +194,10 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "blast_radius",
-        "description": "Compute impacted entrypoints, modules, and boundaries.",
+        "description": (
+            "Compute impacted entrypoints, modules, and boundaries over static call_edges and "
+            "graph.json. Unindexed dynamic call paths are not covered."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -196,6 +219,78 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
     ARCH_MAP_SCHEMA,
     API_INVENTORY_SCHEMA,
 ]
+
+
+def _load_reach_entrypoints(
+    conn: sqlite3.Connection, fqnames: Sequence[str]
+) -> dict[str, list[dict[str, Any]]]:
+    """Load entrypoints for reached ``fqnames`` enriched with method, auth status, and proof."""
+    if not fqnames or not _has_table(conn, "entrypoints"):
+        return {}
+    ep_cols = {r["name"] for r in conn.execute("SELECT name FROM pragma_table_info('entrypoints')")}
+    auth_syms_col = (
+        "auth_symbols_json" if "auth_symbols_json" in ep_cols else "NULL AS auth_symbols_json"
+    )
+    status_col = "auth_status" if "auth_status" in ep_cols else "NULL AS auth_status"
+    reason_col = (
+        "auth_status_reason" if "auth_status_reason" in ep_cols else "NULL AS auth_status_reason"
+    )
+    evidence_col = "auth_evidence" if "auth_evidence" in ep_cols else "NULL AS auth_evidence"
+    ep_rows = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT id, kind, method, route_or_trigger, file_path, line, symbol_fqname, "
+            f"{auth_syms_col}, {status_col}, {reason_col}, {evidence_col} "
+            "FROM entrypoints "
+            "WHERE symbol_fqname IN (SELECT value FROM json_each(?)) "
+            "ORDER BY route_or_trigger, method, file_path, line, id",
+            (json.dumps(list(fqnames)),),
+        )
+    ]
+    if not ep_rows:
+        return {}
+
+    needs_allow_anon = any(not r.get("auth_status") for r in ep_rows)
+    allow_anon_routes = load_allow_anonymous_routes(conn) if needs_allow_anon else set()
+    http_rows = [r for r in ep_rows if str(r.get("kind") or "").strip().lower() == "http"]
+    guard_lines = decorator_guard_lines(conn, http_rows) if http_rows else {}
+    file_langs: dict[str, str] = {}
+    if http_rows and _has_table(conn, "files"):
+        fps = sorted({str(r["file_path"]) for r in http_rows if r.get("file_path")})
+        if fps:
+            file_langs = {
+                str(r["path"]): str(r["language"])
+                for r in conn.execute(
+                    "SELECT path, language FROM files "
+                    "WHERE language IS NOT NULL AND path IN (SELECT value FROM json_each(?))",
+                    (json.dumps(fps),),
+                )
+            }
+
+    ep_by_fq: dict[str, list[dict[str, Any]]] = {}
+    for row in ep_rows:
+        ep_kind = str(row.get("kind") or "").strip().lower()
+        method = str(row.get("method") or "").strip().upper()
+        file_path = str(row.get("file_path") or "")
+        line = int(row.get("line") or 0)
+        login_status = resolve_route_auth_status(row, allow_anonymous_routes=allow_anon_routes)
+        entry: dict[str, Any] = {
+            "kind": row["kind"],
+            "method": method,
+            "route_or_trigger": row["route_or_trigger"],
+            "file_line": f"{file_path}:{line}",
+            "login_status": login_status,
+        }
+        if ep_kind == "http":
+            lang = file_langs.get(file_path, "")
+            guard_at = guard_lines.get(row.get("id"), "")
+            entry["login_proof"] = login_proof(
+                {**row, "login_status": login_status},
+                lang,
+                guard_at=guard_at,
+            )
+        ep_by_fq.setdefault(str(row["symbol_fqname"]), []).append(entry)
+    return ep_by_fq
 
 
 class ReadOnlyMcpHandlers:
@@ -529,9 +624,10 @@ class ReadOnlyMcpHandlers:
         limit = _opt_int(arguments, "limit", 100, 1, 1000)
 
         store, resolved_root = self.open_store()
+        stale_warn = staleness_warning(store.conn, resolved_root)
         res = resolve_symbol(store.conn, target, repo_root=resolved_root)
         if not res.fqnames:
-            return {
+            empty_payload: dict[str, Any] = {
                 "target": target,
                 "found": False,
                 "direction": direction,
@@ -539,19 +635,15 @@ class ReadOnlyMcpHandlers:
                 "nodes": [],
                 "edges": [],
             }
+            if stale_warn is not None:
+                empty_payload["staleness_warning"] = stale_warn
+            return empty_payload
 
         depths, edges = _bfs_call_edges(
             store.conn, res.fqnames, direction, max_depth, include_tests, limit
         )
         roles = _fetch_symbol_roles(store.conn, list(depths))
-        ep_by_fq: dict[str, list[dict[str, Any]]] = {}
-        for r in store.conn.execute(
-            "SELECT symbol_fqname, kind, route_or_trigger "
-            "FROM entrypoints WHERE symbol_fqname IS NOT NULL"
-        ):
-            ep_by_fq.setdefault(r["symbol_fqname"], []).append(
-                {"kind": r["kind"], "route_or_trigger": r["route_or_trigger"]}
-            )
+        ep_by_fq = _load_reach_entrypoints(store.conn, sorted(depths))
 
         nodes = [
             {
@@ -571,6 +663,8 @@ class ReadOnlyMcpHandlers:
             "nodes": nodes,
             "edges": edges,
         }
+        if stale_warn is not None:
+            payload["staleness_warning"] = stale_warn
         annotate_edge_proofs(
             store.conn,
             edges,
