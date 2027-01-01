@@ -892,3 +892,56 @@ def test_outside_patched_exc_class_and_shadowed_builtin_base_rejected(tmp_path: 
                 "app/views.py": view_py,
             },
         ) == {"GET": want}, name
+
+
+def test_drf_exc_subclass_string_attrs_accepted(tmp_path: Path) -> None:
+    # Oracle: DRF's documented APIException subclass pattern sets plain string class
+    # attributes ``default_detail`` and ``default_code``; these do not alter refusal
+    # status codes, whereas an interpolated f-string can invoke arbitrary code.
+    view_py = (
+        "from rest_framework.permissions import IsAuthenticated\n"
+        "from rest_framework.response import Response\n"
+        "from rest_framework.views import APIView\n"
+        "class ItemView(APIView):\n"
+        "    permission_classes = [IsAuthenticated]\n"
+        "    def get(self, request): return Response('ok')\n"
+    )
+    settings_py = (
+        "REST_FRAMEWORK = "
+        "{'EXCEPTION_HANDLER': 'drf_standardized_errors.handler.exception_handler'}\n"
+        "DRF_STANDARDIZED_ERRORS = {'EXCEPTION_HANDLER_CLASS': 'app.exc.CustomHandler'}\n"
+    )
+    exc_template = (
+        "from drf_standardized_errors.handler import ExceptionHandler\n"
+        "from rest_framework.exceptions import APIException, NotAuthenticated\n"
+        "def helper(): return 'x'\n"
+        "class MyExc(APIException):\n"
+        "    status_code = 403\n"
+        "{attrs}"
+        "class CustomHandler(ExceptionHandler):\n"
+        "    def convert_known_exceptions(self, exc):\n"
+        "        if isinstance(exc, NotAuthenticated):\n"
+        "            return MyExc()\n"
+        "        return super().convert_known_exceptions(exc)\n"
+    )
+    cases = {
+        "plain_strings": (
+            '    default_detail = "Authentication required."\n    default_code = "auth_required"\n',
+            "protected",
+        ),
+        "interpolated_fstring": (
+            '    default_detail = f"Denied: {helper()}"\n',
+            "not_determined",
+        ),
+    }
+    for name, (attrs, want) in cases.items():
+        assert _statuses(
+            tmp_path / name,
+            {
+                **BASE,
+                "proj/settings.py": settings_py,
+                "app/__init__.py": "",
+                "app/exc.py": exc_template.format(attrs=attrs),
+                "app/views.py": view_py,
+            },
+        ) == {"GET": want}, name

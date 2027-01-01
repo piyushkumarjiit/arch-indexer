@@ -1538,7 +1538,9 @@ class DrfViews(PythonReader):
                 if _txt(lhs) == "status_code":
                     if not self._is_error_status_code(rhs, c[0], allow_5xx=True):
                         return False
-                elif not only_text(rhs) and rhs.type not in {
+                elif not (
+                    rhs.type == "string" and all(k.type != "interpolation" for k in _kids(rhs))
+                ) and rhs.type not in {
                     "integer",
                     "float",
                     "true",
