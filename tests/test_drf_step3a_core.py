@@ -1143,10 +1143,26 @@ def inspect_pr(deployment, payload):
 @pytest.mark.parametrize(
     "rebind",
     [
-        "import proj\nclass FakeStatus:\n    HTTP_401_UNAUTHORIZED = 200\nproj.handlers.status = FakeStatus()\n",
-        "import proj as p\nclass FakeStatus:\n    HTTP_401_UNAUTHORIZED = 200\np.handlers.status = FakeStatus()\n",
-        "from proj import handlers\nclass FakeStatus:\n    HTTP_401_UNAUTHORIZED = 200\nhandlers.__dict__['status'] = FakeStatus()\n",
-        "from proj import handlers\nclass FakeStatus:\n    HTTP_401_UNAUTHORIZED = 200\nvars(handlers)['status'] = FakeStatus()\n",
+        (
+            "import proj\n"
+            "class FakeStatus:\n    HTTP_401_UNAUTHORIZED = 200\n"
+            "proj.handlers.status = FakeStatus()\n"
+        ),
+        (
+            "import proj as p\n"
+            "class FakeStatus:\n    HTTP_401_UNAUTHORIZED = 200\n"
+            "p.handlers.status = FakeStatus()\n"
+        ),
+        (
+            "from proj import handlers\n"
+            "class FakeStatus:\n    HTTP_401_UNAUTHORIZED = 200\n"
+            "handlers.__dict__['status'] = FakeStatus()\n"
+        ),
+        (
+            "from proj import handlers\n"
+            "class FakeStatus:\n    HTTP_401_UNAUTHORIZED = 200\n"
+            "vars(handlers)['status'] = FakeStatus()\n"
+        ),
     ],
 )
 def test_is_4xx_rejects_parent_import_and_dict_rebound_status(tmp_path: Path, rebind: str) -> None:
@@ -1190,14 +1206,22 @@ class CustomExceptionHandler(ExceptionHandler):
     )
 
 
-
 @pytest.mark.parametrize(
     "rebind",
     [
         "from proj.handlers import CustomExceptionHandler as H\nH.run = lambda self: None\n",
-        "from proj.handlers import CustomExceptionHandler as H\nsetattr(H, 'run', lambda self: None)\n",
-        "from proj.handlers import CustomExceptionHandler as H\nH.__dict__['run'] = lambda self: None\n",
-        "from proj.handlers import CustomExceptionHandler as H\nvars(H)['run'] = lambda self: None\n",
+        (
+            "from proj.handlers import CustomExceptionHandler as H\n"
+            "setattr(H, 'run', lambda self: None)\n"
+        ),
+        (
+            "from proj.handlers import CustomExceptionHandler as H\n"
+            "H.__dict__['run'] = lambda self: None\n"
+        ),
+        (
+            "from proj.handlers import CustomExceptionHandler as H\n"
+            "vars(H)['run'] = lambda self: None\n"
+        ),
     ],
 )
 def test_safe_standardized_errors_rejects_aliased_class_mutation(
@@ -1310,16 +1334,21 @@ class ItemView(APIView):
         return Response({{}})
 """
     assert (
-        _statuses(_make_app(tmp_path, settings, views))[("/api/items/", "GET")]
-        == "not_determined"
+        _statuses(_make_app(tmp_path, settings, views))[("/api/items/", "GET")] == "not_determined"
     )
 
 
 @pytest.mark.parametrize(
     "prod_settings",
     [
-        'from proj.settings import *\nDRF_STANDARDIZED_ERRORS = {"EXCEPTION_FORMATTER_CLASS": "proj.fmt.CustomFormatter"}\n',
-        'from proj.settings import *\nDRF_STANDARDIZED_ERRORS = {"EXCEPTION_HANDLER_CLASS": "proj.handlers.BadHandler"}\n',
+        (
+            "from proj.settings import *\n"
+            'DRF_STANDARDIZED_ERRORS = {"EXCEPTION_FORMATTER_CLASS": "proj.fmt.CustomFormatter"}\n'
+        ),
+        (
+            "from proj.settings import *\n"
+            'DRF_STANDARDIZED_ERRORS = {"EXCEPTION_HANDLER_CLASS": "proj.handlers.BadHandler"}\n'
+        ),
     ],
 )
 def test_std_errors_split_settings_rejects_formatter_and_bad_handler(
@@ -1362,9 +1391,18 @@ class BadHandler(ExceptionHandler):
 @pytest.mark.parametrize(
     "prod_settings",
     [
-        'from proj.settings import DEFAULT_RENDERER_CLASSES\nDEFAULT_RENDERER_CLASSES.append("proj.renderers.CustomRenderer")\n',
-        'from proj.settings import DEFAULT_RENDERER_CLASSES as R\nR.append("proj.renderers.CustomRenderer")\n',
-        'from proj.settings import DEFAULT_RENDERER_CLASSES\nDEFAULT_RENDERER_CLASSES += ["proj.renderers.CustomRenderer"]\n',
+        (
+            "from proj.settings import DEFAULT_RENDERER_CLASSES\n"
+            'DEFAULT_RENDERER_CLASSES.append("proj.renderers.CustomRenderer")\n'
+        ),
+        (
+            "from proj.settings import DEFAULT_RENDERER_CLASSES as R\n"
+            'R.append("proj.renderers.CustomRenderer")\n'
+        ),
+        (
+            "from proj.settings import DEFAULT_RENDERER_CLASSES\n"
+            'DEFAULT_RENDERER_CLASSES += ["proj.renderers.CustomRenderer"]\n'
+        ),
     ],
 )
 def test_renderer_var_rejects_cross_module_mutation(tmp_path: Path, prod_settings: str) -> None:
