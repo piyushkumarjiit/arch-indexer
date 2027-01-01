@@ -163,7 +163,7 @@ def _opt_str(args: Mapping[str, Any], key: str) -> str | None:
     return stripped or None
 
 
-def _parse_kind_arg(raw: Any) -> list[str] | None:
+def _parse_kind_arg(raw: Any, arg_name: str = "kind") -> list[str] | None:
     from arch_indexer.mcp.handlers import McpToolError
 
     if raw is None:
@@ -171,14 +171,14 @@ def _parse_kind_arg(raw: Any) -> list[str] | None:
     if isinstance(raw, str):
         parts = [part.strip() for part in raw.split(",") if part.strip()]
         if not parts:
-            raise McpToolError("argument 'kind' must not be empty")
+            raise McpToolError(f"argument '{arg_name}' must not be empty")
         return parts
     if isinstance(raw, Sequence) and not isinstance(raw, (bytes, bytearray)):
         parts = [str(item).strip() for item in raw if isinstance(item, str) and item.strip()]
         if len(parts) != len(raw) or not parts:
-            raise McpToolError("argument 'kind' must be a non-empty string or list of strings")
+            raise McpToolError(f"argument '{arg_name}' must be a non-empty string or list of strings")
         return parts
-    raise McpToolError("argument 'kind' must be a string or list of strings")
+    raise McpToolError(f"argument '{arg_name}' must be a string or list of strings")
 
 
 def _fetch_entrypoint_meta(
@@ -204,7 +204,7 @@ def _fetch_entrypoint_meta(
 
 def _parse_format_and_paging(
     arguments: Mapping[str, Any], default_format: str
-) -> tuple[str, int, int, int, int | None]:
+) -> tuple[str, int, int, int]:
     from arch_indexer.mcp.handlers import McpToolError, _opt_int
 
     fmt = arguments.get("format", default_format)
@@ -216,17 +216,15 @@ def _parse_format_and_paging(
     offset = _opt_int(arguments, "offset", 0, 0, 100000)
     raw_limit = arguments.get("limit")
     if raw_limit is None:
-        return fmt, max_tokens, offset, (2000 if fmt == "compact" else DEFAULT_QUERY_LIMIT), None
+        return fmt, max_tokens, offset, (2000 if fmt == "compact" else DEFAULT_QUERY_LIMIT)
     limit = _opt_int(arguments, "limit", DEFAULT_QUERY_LIMIT, 1, 2000)
-    return fmt, max_tokens, offset, limit, limit
+    return fmt, max_tokens, offset, limit
 
 
 def _parse_auth_status_arg(raw: Any) -> set[str] | None:
     from arch_indexer.mcp.handlers import McpToolError
 
-    if raw is None:
-        return None
-    parts = _parse_kind_arg(raw)
+    parts = _parse_kind_arg(raw, arg_name="auth_status")
     if parts is None:
         return None
     normalized = {p.lower() for p in parts}
@@ -428,7 +426,7 @@ def handle_api_inventory(
     path_prefix = _opt_str(arguments, "path_prefix")
     auth_status = _parse_auth_status_arg(arguments.get("auth_status"))
     max_depth = _opt_int(arguments, "max_depth", 6, 0, 12)
-    fmt, max_tokens, offset, limit, compact_limit = _parse_format_and_paging(
+    fmt, max_tokens, offset, limit = _parse_format_and_paging(
         arguments, handlers.default_format
     )
     include_tests = _opt_bool(arguments, "include_tests", False)
@@ -463,7 +461,7 @@ def handle_api_inventory(
             summary=payload["summary"],
             total=payload["total"],
             offset=offset,
-            limit=compact_limit,
+            limit=limit,
             max_tokens=max_tokens,
             include_tests=include_tests,
             stale_warn=stale_warn,

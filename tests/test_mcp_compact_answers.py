@@ -390,8 +390,71 @@ def test_filters_limits_and_validation_errors(tmp_path: Path) -> None:
             handlers.dispatch("api_inventory", {"format": "xml"})
         with pytest.raises(McpToolError, match="auth_status"):
             handlers.dispatch("api_inventory", {"auth_status": "bogus"})
+        for bad_auth in ("", [], 123):
+            with pytest.raises(McpToolError, match="auth_status") as exc_info:
+                handlers.dispatch("api_inventory", {"auth_status": bad_auth})
+            assert "kind" not in str(exc_info.value)
     finally:
         handlers.close()
+
+
+def test_compact_early_returns_respect_token_budget_with_long_warnings(tmp_path: Path) -> None:
+    repo, cache_dir = _seed_compact_repo(tmp_path, route_count=4, include_warnings=True)
+    with IndexStore(cache_dir / "repos" / get_repo_cache_id(repo) / "index.db") as store:
+        store.set_meta(
+            "unread_files_json",
+            json.dumps(
+                [
+                    {"file": f"very/long/nested/package/path/module_{i}.py", "reason": "syntax_errors"}
+                    for i in range(4)
+                ]
+            ),
+        )
+        store.conn.commit()
+    graph_path = repo / "docs" / "graph.json"
+    graph_data = json.loads(graph_path.read_text(encoding="utf-8"))
+    graph_data["coverage_diagnostics"] = [
+        {
+            "unit_id": f"python:very/long/nested/unit/path/service_{i}",
+            "reason": "low_route_coverage_across_multiple_controllers",
+            "framework": "django",
+        }
+        for i in range(4)
+    ]
+    graph_path.write_text(json.dumps(graph_data), encoding="utf-8")
+
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        past_end = handlers.dispatch(
+            "api_inventory", {"format": "compact", "max_tokens": 200, "offset": 99}
+        )
+        empty_match = handlers.dispatch(
+            "api_inventory",
+            {"format": "compact", "max_tokens": 200, "path_prefix": "/no-such-prefix/"},
+        )
+    finally:
+        handlers.close()
+
+    for res in (past_end, empty_match):
+        assert estimate_tokens(res["text"]) <= 200
+        assert "! coverage_warnings=4" in res["text"]
+        assert "! unread_files=4" in res["text"]
+        assert "(+1 more)" not in res["text"]
+
+
+def test_compact_omitted_limit_caps_at_2000_rows(tmp_path: Path) -> None:
+    repo, cache_dir = _seed_compact_repo(tmp_path, route_count=2005)
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        res = handlers.dispatch("api_inventory", {"format": "compact", "max_tokens": 16000})
+    finally:
+        handlers.close()
+
+    assert res["total"] == 2005
+    assert res["returned"] <= 2000
+    assert res["truncated"] is True
+    assert res["omitted"] == 2005 - res["returned"]
+    assert res["omitted"] >= 5
 
 
 def test_option_c_transport_defaults_and_stdio_multiline_framing(tmp_path: Path) -> None:

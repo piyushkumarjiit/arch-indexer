@@ -236,6 +236,19 @@ def _build_warning_lines(
     return lines
 
 
+def _join_with_budget(
+    head_lines: list[str],
+    warn_full: list[str],
+    warn_compact: list[str],
+    tail_lines: list[str],
+    budget_chars: int,
+) -> str:
+    text = "\n".join([*head_lines, *warn_full, *tail_lines])
+    if len(text) > budget_chars:
+        return "\n".join([*head_lines, *warn_compact, *tail_lines])
+    return text
+
+
 def _pack_lines_to_budget(
     line1_tmpl: str,
     line2: str,
@@ -251,13 +264,12 @@ def _pack_lines_to_budget(
     budget_chars = max_tokens * 4
     if total > 0 and offset >= total:
         return (
-            "\n".join(
-                [
-                    line1_tmpl.format(returned=0),
-                    line2,
-                    *warn_full,
-                    f"(offset={offset} >= total={total})",
-                ]
+            _join_with_budget(
+                [line1_tmpl.format(returned=0), line2],
+                warn_full,
+                warn_compact,
+                [f"(offset={offset} >= total={total})"],
+                budget_chars,
             ),
             0,
             0,
@@ -265,7 +277,13 @@ def _pack_lines_to_budget(
         )
     if total == 0 or not row_lines:
         return (
-            "\n".join([line1_tmpl.format(returned=0), line2, *warn_full]),
+            _join_with_budget(
+                [line1_tmpl.format(returned=0), line2],
+                warn_full,
+                warn_compact,
+                [],
+                budget_chars,
+            ),
             0,
             max(0, total - offset),
             False,
@@ -321,7 +339,7 @@ def _render_compact_payload(
     summary: Mapping[str, Any],
     total: int,
     offset: int,
-    limit: int | None,
+    limit: int,
     max_tokens: int,
     include_tests: bool,
     stale_warn: str | None,
@@ -330,9 +348,7 @@ def _render_compact_payload(
     scip_files, ts_files = _file_tier_counts(conn, include_tests=include_tests)
     cov_warnings = _load_coverage_warnings(graph)
     unread_files = _load_unread_files(conn, include_tests=include_tests)
-    window = list(
-        matched_items[offset : offset + limit] if limit is not None else matched_items[offset:]
-    )
+    window = list(matched_items[offset : offset + limit])
     default_rule = _dominant_login_rule(window)
     row_lines = [_format_row(item, default_rule, conflict_keys) for item in window]
     line2 = (
@@ -377,7 +393,7 @@ def render_compact_inventory(
     summary: Mapping[str, Any],
     total: int,
     offset: int,
-    limit: int | None,
+    limit: int,
     max_tokens: int,
     include_tests: bool,
     stale_warn: str | None,
