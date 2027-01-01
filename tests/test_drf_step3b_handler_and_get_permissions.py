@@ -553,7 +553,7 @@ class PlaceViewSet(ViewSet):
 def test_item7_get_permissions_if_else_and_unrelated_mutator(tmp_path: Path) -> None:
     settings = "REST_FRAMEWORK = {'DEFAULT_AUTHENTICATION_CLASSES': []}\n"
     views = """
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework import permissions
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -563,9 +563,9 @@ def sync_group(group, perm):
 class ItemView(APIView):
     def get_permissions(self):
         if self.request.method == "GET":
-            return [AllowAny()]
+            return [permissions.AllowAny()]
         else:
-            return [IsAuthenticated()]
+            return [permissions.IsAuthenticated()]
 
     def get(self, request):
         return Response("ok")
@@ -663,32 +663,3 @@ def test_item7_get_permissions_attr_mutation_rejected(tmp_path: Path, views_py: 
     }
     _write(tmp_path, files)
     assert _statuses(tmp_path)[("/api/places/", "POST")] == "not_determined"
-
-
-def test_item7_get_permissions_if_else_and_unrelated_mutator(tmp_path: Path) -> None:
-    settings = "REST_FRAMEWORK = {'DEFAULT_AUTHENTICATION_CLASSES': []}\n"
-    views = """
-from rest_framework.permissions import AllowAny, IsAuthenticated
-from rest_framework.response import Response
-from rest_framework.views import APIView
-
-def sync_group(group, perm):
-    group.permissions.add(perm)
-
-class ItemView(APIView):
-    def get_permissions(self):
-        if self.request.method == "GET":
-            return [AllowAny()]
-        else:
-            return [IsAuthenticated()]
-
-    def get(self, request):
-        return Response("ok")
-
-    def post(self, request):
-        return Response("ok")
-"""
-    root = _make_app(tmp_path, settings, views)
-    got = _statuses(root)
-    assert got[("/api/items/", "GET")] == "not_determined"
-    assert got[("/api/items/", "POST")] == "protected"
