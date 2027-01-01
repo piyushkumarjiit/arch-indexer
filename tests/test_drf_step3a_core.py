@@ -1138,3 +1138,54 @@ def inspect_pr(deployment, payload):
         )[("/api/items/", "GET")]
         == "protected"
     )
+
+
+@pytest.mark.parametrize(
+    "rebind",
+    [
+        "import proj\nclass FakeStatus:\n    HTTP_401_UNAUTHORIZED = 200\nproj.handlers.status = FakeStatus()\n",
+        "import proj as p\nclass FakeStatus:\n    HTTP_401_UNAUTHORIZED = 200\np.handlers.status = FakeStatus()\n",
+        "from proj import handlers\nclass FakeStatus:\n    HTTP_401_UNAUTHORIZED = 200\nhandlers.__dict__['status'] = FakeStatus()\n",
+        "from proj import handlers\nclass FakeStatus:\n    HTTP_401_UNAUTHORIZED = 200\nvars(handlers)['status'] = FakeStatus()\n",
+    ],
+)
+def test_is_4xx_rejects_parent_import_and_dict_rebound_status(tmp_path: Path, rebind: str) -> None:
+    settings = """
+REST_FRAMEWORK = {
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "EXCEPTION_HANDLER": "drf_standardized_errors.handler.exception_handler",
+}
+DRF_STANDARDIZED_ERRORS = {
+    "EXCEPTION_HANDLER_CLASS": "proj.handlers.CustomExceptionHandler",
+}
+"""
+    views = """
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class ItemView(APIView):
+    def get(self, request):
+        return Response({})
+"""
+    handlers = """
+from drf_standardized_errors.handler import ExceptionHandler
+from rest_framework import exceptions, status
+
+class CustomExceptionHandler(ExceptionHandler):
+    def convert_known_exceptions(self, exc: Exception) -> Exception:
+        if isinstance(exc, exceptions.AuthenticationFailed):
+            exc.status_code = status.HTTP_401_UNAUTHORIZED
+        return super().convert_known_exceptions(exc)
+"""
+    assert (
+        _statuses(
+            _make_app(
+                tmp_path,
+                settings,
+                views,
+                extra={"proj/handlers.py": handlers, "proj/rebind.py": rebind},
+            )
+        )[("/api/items/", "GET")]
+        == "not_determined"
+    )
+

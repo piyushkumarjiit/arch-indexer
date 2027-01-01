@@ -1503,6 +1503,8 @@ class DrfViews(PythonReader):
                         alias = _txt(_f(c, "alias")) if c.type == "aliased_import" else orig
                         if orig == fp or fp.endswith("." + orig):
                             aliases.add(alias)
+                        elif fp.startswith(orig + "."):
+                            aliases.add(f"{alias}.{fp.removeprefix(orig + '.')}")
                 elif n.type == "import_from_statement":
                     mod = flat(_f(n, "module_name"))
                     if mod.startswith(".") or (pkg and (mod == pkg or pkg.endswith("." + mod))):
@@ -1516,7 +1518,8 @@ class DrfViews(PythonReader):
                 if re.search(
                     rf"\b{ea}\s*\.\s*{eattr}\s*(?:[-+*|&^/@%]|//|\*\*|<<|>>)?=(?!=)"
                     rf"|\bdel\b[^\n]*\b{ea}\s*\.\s*{eattr}\b"
-                    rf"|\b(?:setattr|delattr)\s*\(\s*{ea}\b",
+                    rf"|\b(?:setattr|delattr)\s*\(\s*{ea}\b"
+                    rf"|\b{ea}\s*\.\s*__dict__\b|\bvars\s*\(\s*{ea}\s*\)",
                     text,
                 ):
                     return True
