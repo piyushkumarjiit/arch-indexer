@@ -296,10 +296,7 @@ def _is_drf_open(item: Mapping[str, Any]) -> bool:
 def _in_route_dirs(file_path: str, route_dirs: set[str], reason: str = "") -> bool:
     if reason == "unreadable_dir":
         dir_pfx = file_path.rstrip("/") + "/"
-        return any(
-            d != "" and (dir_pfx.startswith(d) or d.startswith(dir_pfx))
-            for d in route_dirs
-        )
+        return any(d != "" and (dir_pfx.startswith(d) or d.startswith(dir_pfx)) for d in route_dirs)
     if "/" not in file_path:
         return "" in route_dirs
     file_dir = file_path.rsplit("/", 1)[0] + "/"
