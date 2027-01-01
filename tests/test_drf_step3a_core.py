@@ -1,0 +1,487 @@
+"""Step 3a core DRF tests: Items 1, 2, 3, 4, and 6 (accept + attack cases)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tests.test_drf_login import _index, _write
+
+
+def _statuses(root: Path) -> dict[tuple[str, str], str]:
+    return {
+        k: v[0]
+        for k, v in _index(root, root.parent / f"{root.name}_cache").items()
+        if k[0].startswith("/api/")
+    }
+
+
+def _make_app(
+    tmp_path: Path, settings_py: str, views_py: str, extra: dict[str, str] | None = None
+) -> Path:
+    files = {
+        "proj/__init__.py": "",
+        "proj/settings.py": settings_py,
+        "proj/views.py": views_py,
+        "proj/urls.py": (
+            "from django.urls import path\n"
+            "from proj.views import ItemView\n"
+            "urlpatterns = [path('api/items/', ItemView.as_view())]\n"
+        ),
+    }
+    if extra:
+        files.update(extra)
+    _write(tmp_path, files)
+    return tmp_path
+
+
+# -- Item 1: AnonymousUser, typed params, SAFE_METHODS --------------------------------------------
+
+
+def test_item1_anonymous_user_and_typed_params_accepted(tmp_path: Path) -> None:
+    settings = "REST_FRAMEWORK = {'DEFAULT_AUTHENTICATION_CLASSES': []}\n"
+    views = """
+from django.contrib.auth.models import AnonymousUser
+from rest_framework.permissions import BasePermission
+from rest_framework.request import Request
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class IsSignedIn(BasePermission):
+    def has_permission(self, request: Request, view: APIView) -> bool:
+        if isinstance(request.user, AnonymousUser):
+            return False
+        return True
+
+class ItemView(APIView):
+    permission_classes = [IsSignedIn]
+    def get(self, request):
+        return Response({})
+"""
+    got = _statuses(_make_app(tmp_path, settings, views))
+    assert got[("/api/items/", "GET")] == "protected"
+
+
+def test_item1_safe_methods_read_uncertain_write_protected(tmp_path: Path) -> None:
+    settings = "REST_FRAMEWORK = {'DEFAULT_AUTHENTICATION_CLASSES': []}\n"
+    views = """
+from rest_framework.permissions import BasePermission, SAFE_METHODS
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class ReadOnlyOrAuth(BasePermission):
+    def has_permission(self, request, view):
+        if not request.user.is_authenticated and request.method not in SAFE_METHODS:
+            return False
+        return True
+
+class ItemView(APIView):
+    permission_classes = [ReadOnlyOrAuth]
+    def get(self, request):
+        return Response({})
+    def post(self, request):
+        return Response({})
+"""
+    got = _statuses(_make_app(tmp_path, settings, views))
+    assert got[("/api/items/", "GET")] == "not_determined"
+    assert got[("/api/items/", "POST")] == "protected"
+
+
+# -- Item 2: Bare class annotations ---------------------------------------------------------------
+
+
+def test_item2_bare_class_annotation_accepted_and_calls_rejected(tmp_path: Path) -> None:
+    settings = "REST_FRAMEWORK = {'DEFAULT_AUTHENTICATION_CLASSES': []}\n"
+    good_views = """
+from rest_framework.permissions import BasePermission
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class Helper:
+    pass
+
+class Perm(BasePermission):
+    helper: Helper
+    def has_permission(self, request, view):
+        return request.user.is_authenticated
+
+class ItemView(APIView):
+    permission_classes = [Perm]
+    def get(self, request):
+        return Response({})
+"""
+    assert (
+        _statuses(_make_app(tmp_path / "good", settings, good_views))[("/api/items/", "GET")]
+        == "protected"
+    )
+
+    for bad_ann in (
+        "helper: evil()",
+        "helper: list[int]",
+        "helper: Helper = 1",
+        "helper: UnknownCls",
+    ):
+        bad_views = good_views.replace("helper: Helper", bad_ann)
+        got = _statuses(_make_app(tmp_path / f"bad_{abs(hash(bad_ann))}", settings, bad_views))
+        assert got[("/api/items/", "GET")] == "not_determined"
+
+
+# -- Item 3: DEFAULT_RENDERER_CLASSES -------------------------------------------------------------
+
+
+def test_item3_renderer_classes_if_debug_and_if_else_accepted(tmp_path: Path) -> None:
+    settings_debug = """
+DEBUG = True
+DEFAULT_RENDERER_CLASSES = ['rest_framework.renderers.JSONRenderer']
+if DEBUG:
+    DEFAULT_RENDERER_CLASSES += ['rest_framework.renderers.BrowsableAPIRenderer']
+REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES': [],
+    'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.IsAuthenticated'],
+    'DEFAULT_RENDERER_CLASSES': DEFAULT_RENDERER_CLASSES,
+}
+"""
+    views = """
+from rest_framework.views import APIView
+from rest_framework.response import Response
+class ItemView(APIView):
+    def get(self, request):
+        return Response({})
+"""
+    assert (
+        _statuses(_make_app(tmp_path / "dbg", settings_debug, views))[("/api/items/", "GET")]
+        == "protected"
+    )
+
+    settings_ifelse = """
+DEBUG = False
+REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES': [],
+    'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.IsAuthenticated'],
+}
+if DEBUG:
+    REST_FRAMEWORK['DEFAULT_RENDERER_CLASSES'] = [
+        'rest_framework.renderers.JSONRenderer',
+        'rest_framework.renderers.BrowsableAPIRenderer',
+    ]
+else:
+    REST_FRAMEWORK['DEFAULT_RENDERER_CLASSES'] = ['rest_framework.renderers.JSONRenderer']
+"""
+    assert (
+        _statuses(_make_app(tmp_path / "ifelse", settings_ifelse, views))[("/api/items/", "GET")]
+        == "protected"
+    )
+
+
+def test_item3_renderer_cycle_and_second_settings_empty_perms_rejected(tmp_path: Path) -> None:
+    views = """
+from rest_framework.views import APIView
+from rest_framework.response import Response
+class ItemView(APIView):
+    def get(self, request):
+        return Response({})
+"""
+    cycle_settings = """
+A = B
+B = A
+REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES': [],
+    'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.IsAuthenticated'],
+    'DEFAULT_RENDERER_CLASSES': A,
+}
+"""
+    assert (
+        _statuses(_make_app(tmp_path / "cycle", cycle_settings, views))[("/api/items/", "GET")]
+        == "not_determined"
+    )
+
+    settings1 = """
+REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES': [],
+    'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.IsAuthenticated'],
+}
+"""
+    settings2 = """
+REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES': [],
+    'DEFAULT_PERMISSION_CLASSES': [],
+}
+"""
+    root = _make_app(tmp_path / "two", settings1, views, {"proj/settings_dev.py": settings2})
+    assert _statuses(root)[("/api/items/", "GET")] == "not_determined"
+
+
+# -- Item 4: drf_standardized_errors --------------------------------------------------------------
+
+
+def test_item4_standardized_errors_accepted_and_attacks_rejected(tmp_path: Path) -> None:
+    base_views = """
+from rest_framework.views import APIView
+from rest_framework.response import Response
+class ItemView(APIView):
+    def get(self, request):
+        return Response({})
+"""
+    good_handler = """
+from drf_standardized_errors.handler import ExceptionHandler
+from rest_framework.exceptions import NotAuthenticated, Throttled
+
+class CustomHandler(ExceptionHandler):
+    def convert_known_exceptions(self, exc):
+        if isinstance(exc, Throttled):
+            extra = ("wait")
+            return super().convert_known_exceptions(exc)
+        if isinstance(exc, NotAuthenticated) and exc.detail == exc.default_detail:
+            return NotAuthenticated("login required")
+        return super().convert_known_exceptions(exc)
+"""
+    settings = """
+REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES': [],
+    'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.IsAuthenticated'],
+    'EXCEPTION_HANDLER': 'drf_standardized_errors.handler.exception_handler',
+}
+DRF_STANDARDIZED_ERRORS = {
+    'EXCEPTION_HANDLER_CLASS': 'proj.handlers.CustomHandler',
+}
+"""
+    root = _make_app(tmp_path / "good", settings, base_views, {"proj/handlers.py": good_handler})
+    assert _statuses(root)[("/api/items/", "GET")] == "protected"
+
+    # Absent EXCEPTION_HANDLER_CLASS
+    settings_no_cls = """
+REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES': [],
+    'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.IsAuthenticated'],
+    'EXCEPTION_HANDLER': 'drf_standardized_errors.handler.exception_handler',
+}
+"""
+    assert (
+        _statuses(_make_app(tmp_path / "nocls", settings_no_cls, base_views))[
+            ("/api/items/", "GET")
+        ]
+        == "protected"
+    )
+
+    # Attack 1: and evil(exc)
+    bad_call = good_handler.replace("exc.detail == exc.default_detail", "evil(exc)")
+    assert (
+        _statuses(
+            _make_app(tmp_path / "bad_call", settings, base_views, {"proj/handlers.py": bad_call})
+        )[("/api/items/", "GET")]
+        == "not_determined"
+    )
+
+    # Attack 2: ErrorDetail
+    bad_ed = good_handler.replace(
+        "from rest_framework.exceptions import NotAuthenticated, Throttled",
+        "from rest_framework.exceptions import ErrorDetail, NotAuthenticated, Throttled",
+    ).replace('return NotAuthenticated("login required")', 'return ErrorDetail("bad")')
+    assert (
+        _statuses(
+            _make_app(tmp_path / "bad_ed", settings, base_views, {"proj/handlers.py": bad_ed})
+        )[("/api/items/", "GET")]
+        == "not_determined"
+    )
+
+    # Attack 3: status_code = 200
+    bad_200 = good_handler.replace(
+        'return NotAuthenticated("login required")',
+        "exc.status_code = 200\n            return exc",
+    )
+    assert (
+        _statuses(
+            _make_app(tmp_path / "bad_200", settings, base_views, {"proj/handlers.py": bad_200})
+        )[("/api/items/", "GET")]
+        == "not_determined"
+    )
+
+    # Attack 4: EXCEPTION_FORMATTER_CLASS
+    bad_fmt = settings.replace(
+        "'EXCEPTION_HANDLER_CLASS': 'proj.handlers.CustomHandler',",
+        "'EXCEPTION_HANDLER_CLASS': 'proj.handlers.CustomHandler',\n"
+        "    'EXCEPTION_FORMATTER_CLASS': 'proj.fmt.Fmt',",
+    )
+    assert (
+        _statuses(
+            _make_app(tmp_path / "bad_fmt", bad_fmt, base_views, {"proj/handlers.py": good_handler})
+        )[("/api/items/", "GET")]
+        == "not_determined"
+    )
+
+    # Attack 5: outside-patched handler
+    patched_extra = {
+        "proj/handlers.py": good_handler,
+        "proj/patch.py": (
+            "from proj.handlers import CustomHandler\nCustomHandler.run = lambda self: None\n"
+        ),
+    }
+    assert (
+        _statuses(_make_app(tmp_path / "bad_patch", settings, base_views, patched_extra))[
+            ("/api/items/", "GET")
+        ]
+        == "not_determined"
+    )
+
+
+# -- Item 6: Direct BaseAuthentication subclasses -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("auth_code", "expected"),
+    [
+        (
+            """
+class Auth(BaseAuthentication):
+    def _extract_key(self, request):
+        header = request.META.get("HTTP_AUTHORIZATION", "")
+        if not header.startswith("api-key "):
+            return None
+        return header
+    def authenticate(self, request):
+        key = self._extract_key(request)
+        if not key:
+            return None
+        return (object(), key)
+""",
+            "protected",
+        ),
+        (
+            """
+from rest_framework.authentication import get_authorization_header
+class Auth(BaseAuthentication):
+    def authenticate(self, request):
+        raw = get_authorization_header(request).split()
+        if not raw:
+            return None
+        return (object(), raw)
+""",
+            "protected",
+        ),
+        (
+            """
+class Auth(BaseAuthentication):
+    def authenticate(self, request):
+        if not request.META.get("HTTP_HOST"):
+            return None
+        return (object(), "ok")
+""",
+            "not_determined",
+        ),
+        (
+            """
+class Auth(BaseAuthentication):
+    def authenticate(self, request):
+        if not request.headers.get("User-Agent"):
+            return None
+        return (object(), "ok")
+""",
+            "not_determined",
+        ),
+        (
+            """
+class Auth(BaseAuthentication):
+    def authenticate(self, request):
+        if not request.headers.get("Accept"):
+            return None
+        return (object(), "ok")
+""",
+            "not_determined",
+        ),
+        (
+            """
+class Auth(BaseAuthentication):
+    def authenticate(self, request):
+        if not request.headers.get("X-CSRFToken"):
+            return None
+        return (object(), "ok")
+""",
+            "not_determined",
+        ),
+        (
+            """
+class Auth(BaseAuthentication):
+    def authenticate(self, request):
+        x = request.META.get("HTTP_AUTHORIZATION", "")
+        if x is None:
+            return None
+        return (object(), x)
+""",
+            "not_determined",
+        ),
+        (
+            """
+class Auth(BaseAuthentication):
+    def _extract_key(self, request):
+        header = request.META.get("HTTP_AUTHORIZATION", "")
+        if not header.startswith(""):
+            return None
+        return header
+    def authenticate(self, request):
+        key = self._extract_key(request)
+        if key is None:
+            return None
+        return (object(), key)
+""",
+            "not_determined",
+        ),
+        (
+            """
+class Auth(BaseAuthentication):
+    def authenticate(self, request):
+        if not request.META.get("HTTP_X_CSRFTOKEN"):
+            return None
+        return (object(), "ok")
+""",
+            "not_determined",
+        ),
+        (
+            """
+class Auth(BaseAuthentication):
+    def authenticate(self, request):
+        if not request.headers.get("X-XSRF-Token"):
+            return None
+        return (object(), "ok")
+""",
+            "not_determined",
+        ),
+        (
+            """
+class Auth(BaseAuthentication):
+    def authenticate(self, request):
+        if not request.META.get("AUTHORIZATION"):
+            return None
+        return (object(), "ok")
+""",
+            "not_determined",
+        ),
+        (
+            """
+class Auth(BaseAuthentication):
+    def authenticate(self, request: evil()):
+        return None
+""",
+            "not_determined",
+        ),
+    ],
+)
+def test_item6_base_authentication_cases(tmp_path: Path, auth_code: str, expected: str) -> None:
+    settings = """
+REST_FRAMEWORK = {
+    'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.IsAuthenticated'],
+}
+"""
+    views = f"""
+from rest_framework.authentication import BaseAuthentication
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+{auth_code}
+
+class ItemView(APIView):
+    authentication_classes = [Auth]
+    def get(self, request):
+        return Response({{}})
+"""
+    assert _statuses(_make_app(tmp_path, settings, views))[("/api/items/", "GET")] == expected
