@@ -720,9 +720,7 @@ def render_compact_reach(
     for depth, method, route, file_line, fq, ep in http_rows:
         auth = _format_auth_inline(ep, "")
         handler = _short_handler(fq)
-        block = [
-            f"{method or 'HTTP'} {route} | {auth} | {handler} @ {file_line} | hops={depth}"
-        ]
+        block = [f"{method or 'HTTP'} {route} | {auth} | {handler} @ {file_line} | hops={depth}"]
         chain = _shortest_call_chain(fq, seed_set, edges, direction)
         if chain:
             block.append(f"  chain: {' -> '.join(_short_handler(c) for c in chain)}")
