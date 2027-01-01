@@ -33,7 +33,11 @@ _MODULE_SECTIONS = ("summary", "files", "symbols", "entrypoints", "all")
 
 ENTRYPOINTS_SCHEMA: dict[str, Any] = {
     "name": "entrypoints",
-    "description": "List indexed entrypoints with optional module, kind, and substring filters.",
+    "description": (
+        "List pre-indexed entrypoints (HTTP routes, CLI, jobs) with method, "
+        "route_or_trigger, handler file:line, confidence, and rule_id. "
+        "Indexed rows only; use api_inventory for login_status and not_determined unknowns."
+    ),
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -91,8 +95,9 @@ COVERAGE_SCHEMA: dict[str, Any] = {
 ARCH_MAP_SCHEMA: dict[str, Any] = {
     "name": "arch_map",
     "description": (
-        "Return a deterministic, token-budgeted architecture map ranked by entrypoints, "
-        "boundaries, and call degree."
+        "Token-budgeted module map ranked by entrypoints, boundaries, and call degree, "
+        "with staleness, degraded-unit, and coverage warnings. "
+        "Indexed structure only; inspect flagged units or files for omitted details."
     ),
     "inputSchema": {
         "type": "object",
@@ -109,10 +114,10 @@ ARCH_MAP_SCHEMA: dict[str, Any] = {
 API_INVENTORY_SCHEMA: dict[str, Any] = {
     "name": "api_inventory",
     "description": (
-        "Return deterministic AppSec inventory of routes/entrypoints, auth guards, "
-        "reachable data stores, external sinks, and taint counts. "
-        "Rows with login_status=='not_determined' omit 'authenticated' and "
-        "'unprotected_mutating' (using 'review_login': true for mutating unknowns)."
+        "Pre-indexed HTTP routes/entrypoints with method, handler file:line, proven "
+        "login_status ('protected'|'optional'|'public') or 'not_determined(<reason>)' "
+        "unknowns, data stores/sinks, and taint counts. Compact single-call default over "
+        "stdio; never guesses auth—inspect not_determined or ! coverage_warnings files."
     ),
     "inputSchema": {
         "type": "object",
@@ -121,14 +126,18 @@ API_INVENTORY_SCHEMA: dict[str, Any] = {
             "unauthenticated_only": {
                 "type": "boolean",
                 "default": False,
-                "description": (
-                    "Include known unauthenticated routes and login_status=='not_determined' rows."
-                ),
+                "description": "Include public/optional routes and not_determined unknowns.",
             },
             "mutating_only": {"type": "boolean", "default": False},
             "datastore": {"type": "string"},
-            "path_prefix": {"type": "string"},
-            "auth_status": {"type": ["string", "array"]},
+            "path_prefix": {
+                "type": "string",
+                "description": "Route prefix filter (e.g. '/api/v1').",
+            },
+            "auth_status": {
+                "type": ["string", "array"],
+                "description": "Filter: protected, optional, public, not_determined.",
+            },
             "max_depth": {"type": "integer", "default": 6},
             "limit": {
                 "type": "integer",

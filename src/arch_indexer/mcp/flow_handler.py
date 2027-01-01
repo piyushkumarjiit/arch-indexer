@@ -21,7 +21,10 @@ _METHOD_ROUTE_RE = re.compile(r"^([A-Za-z]+)\s+(/\S*)$")
 
 FLOW_TRACE_SCHEMA: dict[str, Any] = {
     "name": "flow_trace",
-    "description": "Trace end-to-end FE -> entrypoint -> services -> data-store/external flow.",
+    "description": (
+        "Trace FE caller -> entrypoint -> services -> data-store/external flow for a route "
+        "or symbol. Static call_edges and graph.json only; unindexed dynamic edges are omitted."
+    ),
     "inputSchema": {
         "type": "object",
         "properties": {
