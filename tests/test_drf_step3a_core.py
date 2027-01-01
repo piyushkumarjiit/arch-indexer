@@ -485,3 +485,166 @@ class ItemView(APIView):
         return Response({{}})
 """
     assert _statuses(_make_app(tmp_path, settings, views))[("/api/items/", "GET")] == expected
+
+
+def test_review_regressions_if_elif_else_outside_mutation_and_fstring(tmp_path: Path) -> None:
+    # 1. ExceptionHandler with if / elif / else returning 200 in trailing else
+    settings_eh = """
+REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES': [],
+    'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.IsAuthenticated'],
+    'EXCEPTION_HANDLER': 'drf_standardized_errors.handler.exception_handler',
+}
+DRF_STANDARDIZED_ERRORS = {
+    'EXCEPTION_HANDLER_CLASS': 'proj.handlers.CustomHandler',
+}
+"""
+    views_eh = """
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class ItemView(APIView):
+    def get(self, request):
+        return Response({})
+"""
+    bad_eh = """
+from drf_standardized_errors.handler import ExceptionHandler
+from rest_framework.exceptions import Throttled, ValidationError
+
+class CustomHandler(ExceptionHandler):
+    def convert_known_exceptions(self, exc):
+        if isinstance(exc, Throttled):
+            pass
+        elif isinstance(exc, ValidationError):
+            pass
+        else:
+            exc.status_code = 200
+            return exc
+        return super().convert_known_exceptions(exc)
+"""
+    assert (
+        _statuses(
+            _make_app(tmp_path / "eh", settings_eh, views_eh, {"proj/handlers.py": bad_eh})
+        )[("/api/items/", "GET")]
+        == "not_determined"
+    )
+
+    # 2. BaseAuthentication if / elif / else trailing else
+    settings_auth = """
+REST_FRAMEWORK = {
+    'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.IsAuthenticated'],
+}
+"""
+    views_elif_else = """
+from rest_framework.authentication import BaseAuthentication
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class Auth(BaseAuthentication):
+    def authenticate(self, request):
+        header = request.META.get("HTTP_AUTHORIZATION", "")
+        if header.startswith("Bearer "):
+            return (object(), "bearer")
+        elif header.startswith("Token "):
+            return (object(), "token")
+        else:
+            return (object(), "guest")
+        return None
+
+class ItemView(APIView):
+    authentication_classes = [Auth]
+    def get(self, request):
+        return Response({})
+"""
+    assert (
+        _statuses(_make_app(tmp_path / "elif_else", settings_auth, views_elif_else))[
+            ("/api/items/", "GET")
+        ]
+        == "not_determined"
+    )
+
+    # 3. BaseAuthentication else-fallthrough in 1-level helper
+    views_else_fall = """
+from rest_framework.authentication import BaseAuthentication
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class Auth(BaseAuthentication):
+    def _extract_key(self, request):
+        header = request.META.get("HTTP_AUTHORIZATION", "")
+        if header:
+            key = header
+        else:
+            key = "backdoor"
+        return key
+    def authenticate(self, request):
+        key = self._extract_key(request)
+        if not key:
+            return None
+        return (object(), key)
+
+class ItemView(APIView):
+    authentication_classes = [Auth]
+    def get(self, request):
+        return Response({})
+"""
+    assert (
+        _statuses(_make_app(tmp_path / "else_fall", settings_auth, views_else_fall))[
+            ("/api/items/", "GET")
+        ]
+        == "not_determined"
+    )
+
+    # 4. BaseAuthentication mutated from outside module
+    views_outside = """
+from rest_framework.authentication import BaseAuthentication
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class Auth(BaseAuthentication):
+    keyword = "Bearer "
+    def authenticate(self, request):
+        header = request.META.get("HTTP_AUTHORIZATION", "")
+        if not header.startswith(self.keyword):
+            return None
+        return (object(), header)
+
+class ItemView(APIView):
+    authentication_classes = [Auth]
+    def get(self, request):
+        return Response({})
+"""
+    assert (
+        _statuses(
+            _make_app(
+                tmp_path / "outside",
+                settings_auth,
+                views_outside,
+                {"proj/patch.py": 'from proj.views import Auth\nAuth.keyword = ""\n'},
+            )
+        )[("/api/items/", "GET")]
+        == "not_determined"
+    )
+
+    # 5. f-string in SAFE_METHODS-like tuple does not crash literal_eval
+    settings_perm = "REST_FRAMEWORK = {'DEFAULT_AUTHENTICATION_CLASSES': []}\n"
+    views_fstr = """
+from rest_framework.permissions import BasePermission
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class FStrPerm(BasePermission):
+    def has_permission(self, request, view):
+        if not request.user.is_authenticated and request.method not in (f"GET", "HEAD", "OPTIONS"):
+            return False
+        return True
+
+class ItemView(APIView):
+    permission_classes = [FStrPerm]
+    def get(self, request):
+        return Response({})
+"""
+    assert (
+        _statuses(_make_app(tmp_path / "fstr", settings_perm, views_fstr))[("/api/items/", "GET")]
+        == "not_determined"
+    )

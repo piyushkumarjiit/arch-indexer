@@ -265,10 +265,8 @@ class DrfReader(DrfViews):
                 return None
             rhs = kids[1]
             if rhs.type in {"list", "tuple"} and all(_is_text(c) for c in _kids(rhs)):
-                vals = {
-                    ast.literal_eval((c.text or b"").decode("utf-8", "replace")) for c in _kids(rhs)
-                }
-                is_safe_set = vals == _SAFE_METHODS
+                lits = [_lit_val(c) for c in _kids(rhs)]
+                is_safe_set = all(ok for ok, _ in lits) and {v for _, v in lits} == _SAFE_METHODS
             elif rhs.type in {"identifier", "attribute"}:
                 rtxt = flat(rhs)
                 is_safe_set = self.cls_named(rtxt, self.fp) == (
@@ -330,6 +328,7 @@ class DrfReader(DrfViews):
             not library
             or not all(map(AUTHENTICATORS.match, library))
             or not all(map(self.sole, own))
+            or any(map(self.set_from_outside, own))
         ):
             return False
         direct_base = library == ["rest_framework.authentication.BaseAuthentication"]
@@ -446,27 +445,24 @@ class DrfReader(DrfViews):
                     kids[0], fp, env, self_name, cls_attrs, helpers, depth, steps
                 )
             if s.type == "if_statement":
-                cur: Node | None = s
-                while cur is not None:
+                for cur in (s, *s.children_by_field_name("alternative")):
                     if cur.type == "else_clause":
                         branch = _kids(_f(cur, "body"))
-                        return self._eval_block(
-                            branch, fp, env, self_name, params, cls_attrs, helpers, depth, steps
+                    else:
+                        cond = self._eval_expr(
+                            _f(cur, "condition"), fp, env, self_name, cls_attrs, helpers, depth, steps
                         )
-                    cond = self._eval_expr(
-                        _f(cur, "condition"), fp, env, self_name, cls_attrs, helpers, depth, steps
-                    )
-                    if cond is _UNK:
-                        return True, _UNK
-                    if cond:
+                        if cond is _UNK:
+                            return True, _UNK
+                        if not cond:
+                            continue
                         branch = _kids(_f(cur, "consequence"))
-                        done, val = self._eval_block(
-                            branch, fp, env, self_name, params, cls_attrs, helpers, depth, steps
-                        )
-                        if done:
-                            return True, val
-                        break
-                    cur = _f(cur, "alternative")
+                    done, val = self._eval_block(
+                        branch, fp, env, self_name, params, cls_attrs, helpers, depth, steps
+                    )
+                    if done:
+                        return True, val
+                    break
                 continue
             e = _kids(s)[0] if s.type == "expression_statement" and len(_kids(s)) == 1 else s
             if e.type == "assignment" and not _f(e, "type"):

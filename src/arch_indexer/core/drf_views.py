@@ -1379,8 +1379,7 @@ class DrfViews(PythonReader):
         if only_text(s) or s.type in {"comment", "pass_statement"}:
             return True
         if s.type == "if_statement":
-            cur: Node | None = s
-            while cur is not None:
+            for cur in (s, *s.children_by_field_name("alternative")):
                 if cur.type == "else_clause":
                     stmts = _kids(_f(cur, "body"))
                     branch_vars = set(tracked)
@@ -1397,7 +1396,6 @@ class DrfViews(PythonReader):
                         self._safe_cke_stmt(c, fp, exc_name, branch_vars) for c in _kids(conseq)
                     ):
                         return False
-                cur = _f(cur, "alternative")
             return True
         e = _kids(s)[0] if s.type == "expression_statement" and len(_kids(s)) == 1 else s
         if e.type == "return_statement" and len(_kids(e)) == 1:
