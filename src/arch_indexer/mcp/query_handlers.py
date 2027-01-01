@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
@@ -13,6 +14,7 @@ from arch_indexer.mcp.compact_format import (
     DEFAULT_COMPACT_TOKENS,
     MAX_COMPACT_TOKENS,
     MIN_COMPACT_TOKENS,
+    render_compact_entrypoints,
     render_compact_inventory,
 )
 from arch_indexer.query import (
@@ -30,6 +32,8 @@ if TYPE_CHECKING:
     from arch_indexer.mcp.handlers import ReadOnlyMcpHandlers
 
 _MODULE_SECTIONS = ("summary", "files", "symbols", "entrypoints", "all")
+_ENTRYPOINTS_UNBOUNDED_FETCH = 1_000_000
+_SQLITE_IN_BATCH = 500
 
 ENTRYPOINTS_SCHEMA: dict[str, Any] = {
     "name": "entrypoints",
@@ -45,7 +49,20 @@ ENTRYPOINTS_SCHEMA: dict[str, Any] = {
             "kind": {"type": ["string", "array"]},
             "grep": {"type": "string"},
             "include_tests": {"type": "boolean", "default": False},
-            "limit": {"type": "integer", "default": DEFAULT_QUERY_LIMIT},
+            "limit": {
+                "type": "integer",
+                "default": DEFAULT_QUERY_LIMIT,
+                "minimum": 1,
+                "maximum": 2000,
+            },
+            "offset": {"type": "integer", "default": 0, "minimum": 0, "maximum": 100000},
+            "format": {"type": "string", "enum": ["compact", "json"], "default": "json"},
+            "max_tokens": {
+                "type": "integer",
+                "default": DEFAULT_COMPACT_TOKENS,
+                "minimum": MIN_COMPACT_TOKENS,
+                "maximum": MAX_COMPACT_TOKENS,
+            },
         },
         "required": [],
     },
@@ -192,6 +209,19 @@ def _parse_kind_arg(raw: Any, arg_name: str = "kind") -> list[str] | None:
     raise McpToolError(f"argument '{arg_name}' must be a string or list of strings")
 
 
+_ENTRYPOINT_META_SQL_BOTH = (
+    "SELECT id, confidence, rule_id FROM entrypoints WHERE id IN (SELECT value FROM json_each(?))"
+)
+_ENTRYPOINT_META_SQL_CONF = (
+    "SELECT id, confidence, NULL AS rule_id FROM entrypoints"
+    " WHERE id IN (SELECT value FROM json_each(?))"
+)
+_ENTRYPOINT_META_SQL_RULE = (
+    "SELECT id, NULL AS confidence, rule_id FROM entrypoints"
+    " WHERE id IN (SELECT value FROM json_each(?))"
+)
+
+
 def _fetch_entrypoint_meta(
     conn: sqlite3.Connection, ids: list[Any]
 ) -> dict[Any, tuple[str | None, str | None]]:
@@ -203,14 +233,19 @@ def _fetch_entrypoint_meta(
     has_rule = _has_column(conn, "entrypoints", "rule_id")
     if not has_conf and not has_rule:
         return {}
-    conf_col = "confidence" if has_conf else "NULL AS confidence"
-    rule_col = "rule_id" if has_rule else "NULL AS rule_id"
-    ph = ", ".join("?" for _ in ids)
-    rows = conn.execute(
-        f"SELECT id, {conf_col}, {rule_col} FROM entrypoints WHERE id IN ({ph})",
-        ids,
-    ).fetchall()
-    return {row["id"]: (row["confidence"], row["rule_id"]) for row in rows}
+    if has_conf and has_rule:
+        sql = _ENTRYPOINT_META_SQL_BOTH
+    elif has_conf:
+        sql = _ENTRYPOINT_META_SQL_CONF
+    else:
+        sql = _ENTRYPOINT_META_SQL_RULE
+    out: dict[Any, tuple[str | None, str | None]] = {}
+    for start in range(0, len(ids), _SQLITE_IN_BATCH):
+        chunk = ids[start : start + _SQLITE_IN_BATCH]
+        rows = conn.execute(sql, (json.dumps(chunk),)).fetchall()
+        for row in rows:
+            out[row["id"]] = (row["confidence"], row["rule_id"])
+    return out
 
 
 def _parse_format_and_paging(
@@ -253,38 +288,57 @@ def handle_entrypoints(
     handlers: ReadOnlyMcpHandlers, arguments: Mapping[str, Any]
 ) -> dict[str, Any]:
     """Return filtered entrypoints enriched with confidence, rule_id, and file_line."""
-    from arch_indexer.mcp.handlers import _opt_bool, _opt_int
+    from arch_indexer.mcp.handlers import _opt_bool
 
     module = _opt_str(arguments, "module")
     kind = _parse_kind_arg(arguments.get("kind"))
     grep = _opt_str(arguments, "grep")
     include_tests = _opt_bool(arguments, "include_tests", False)
-    limit = _opt_int(arguments, "limit", DEFAULT_QUERY_LIMIT, 1, 500)
+    fmt, max_tokens, offset, limit = _parse_format_and_paging(arguments, handlers.default_format)
 
-    store, _ = handlers.open_store()
+    store, resolved_root = handlers.open_store()
+    stale_warn = staleness_warning(store.conn, resolved_root)
+    fetch_limit = _ENTRYPOINTS_UNBOUNDED_FETCH if fmt == "compact" else offset + limit
     rows, total = query_entrypoints(
         store.conn,
         module=module,
         include_tests=include_tests,
-        limit=limit,
+        limit=fetch_limit,
         kind=kind,
         grep=grep,
     )
-    meta = _fetch_entrypoint_meta(store.conn, [r["id"] for r in rows])
+    if fmt == "compact":
+        graph = handlers.load_graph()
+        return render_compact_entrypoints(
+            store.conn,
+            graph,
+            matched_items=rows,
+            total=total,
+            offset=offset,
+            limit=limit,
+            max_tokens=max_tokens,
+            include_tests=include_tests,
+            stale_warn=stale_warn,
+        )
+    paged = rows[offset : offset + limit] if offset else rows
+    meta = _fetch_entrypoint_meta(store.conn, [r["id"] for r in paged])
     enriched: list[dict[str, Any]] = []
-    for row in rows:
+    for row in paged:
         item = dict(row)
         confidence, rule_id = meta.get(row["id"], (None, None))
         item["confidence"] = confidence
         item["rule_id"] = rule_id
         item["file_line"] = f"{row['file_path']}:{row['line']}"
         enriched.append(item)
-    return {
+    out: dict[str, Any] = {
         "found": bool(enriched),
         "total": total,
         "returned": len(enriched),
         "entrypoints": enriched,
     }
+    if stale_warn is not None:
+        out["staleness_warning"] = stale_warn
+    return out
 
 
 def handle_file_symbols(

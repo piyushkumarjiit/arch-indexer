@@ -424,7 +424,7 @@ class ReadOnlyMcpHandlers:
     def tool_schemas(self) -> list[dict[str, Any]]:
         schemas: list[dict[str, Any]] = []
         for raw in _TOOL_SCHEMAS:
-            if raw["name"] == "api_inventory":
+            if raw["name"] in ("api_inventory", "entrypoints"):
                 schema = copy.deepcopy(raw)
                 schema["inputSchema"]["properties"]["format"]["default"] = self.default_format
                 schemas.append(schema)

@@ -426,3 +426,57 @@ def render_compact_inventory(
         stale_warn,
         "kind/path_prefix/auth_status",
     )
+
+
+def render_compact_entrypoints(
+    conn: sqlite3.Connection,
+    graph: Mapping[str, Any] | None,
+    *,
+    matched_items: Sequence[Mapping[str, Any]],
+    total: int,
+    offset: int,
+    limit: int,
+    max_tokens: int,
+    include_tests: bool,
+    stale_warn: str | None,
+) -> dict[str, Any]:
+    """Render compact ``entrypoints`` text and metadata from full matched items."""
+    http_items = [
+        item for item in matched_items if str(item.get("kind") or "").strip().lower() == "http"
+    ]
+    conflict_keys = detect_auth_conflicts(http_items)
+    sc = Counter(str(item.get("login_status") or AUTH_STATUS_NOT_DETERMINED) for item in http_items)
+    http_count = len(http_items)
+    other_count = total - http_count
+    ctok = f" conflicts={len(conflict_keys)}" if conflict_keys else ""
+    line1 = (
+        f"# entrypoints total={total} returned={{returned}} offset={offset} "
+        f"http={http_count} (protected={sc[AUTH_STATUS_PROTECTED]} "
+        f"public={sc[AUTH_STATUS_PUBLIC]} optional={sc[AUTH_STATUS_OPTIONAL]} "
+        f"not_determined={sc[AUTH_STATUS_NOT_DETERMINED]}) other={other_count}{ctok}"
+    )
+    summary = {
+        "total": total,
+        "http_count": http_count,
+        "other_count": other_count,
+        "protected_count": sc[AUTH_STATUS_PROTECTED],
+        "public_count": sc[AUTH_STATUS_PUBLIC],
+        "optional_count": sc[AUTH_STATUS_OPTIONAL],
+        "not_determined_count": sc[AUTH_STATUS_NOT_DETERMINED],
+        "conflicts_count": len(conflict_keys),
+    }
+    return _render_compact_payload(
+        conn,
+        graph,
+        matched_items,
+        conflict_keys,
+        line1,
+        summary,
+        total,
+        offset,
+        limit,
+        max_tokens,
+        include_tests,
+        stale_warn,
+        "module/kind/grep",
+    )
