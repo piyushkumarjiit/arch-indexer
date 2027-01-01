@@ -443,7 +443,18 @@ def test_compact_early_returns_respect_token_budget_with_long_warnings(tmp_path:
 
 
 def test_compact_omitted_limit_caps_at_2000_rows(tmp_path: Path) -> None:
-    repo, cache_dir = _seed_compact_repo(tmp_path, route_count=2005)
+    repo, cache_dir = _seed_compact_repo(tmp_path, route_count=0)
+    with IndexStore(cache_dir / "repos" / get_repo_cache_id(repo) / "index.db") as store:
+        store.conn.executemany(
+            "INSERT INTO entrypoints(kind, name, method, route_or_trigger, file_path, line, "
+            "symbol_fqname, auth_symbols_json, confidence, rule_id, auth_status, "
+            "auth_status_reason, auth_evidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                ("job", f"j{i}", "", f"j{i}", "a.py", 1, None, "[]", "high", None, None, None, None)
+                for i in range(2005)
+            ],
+        )
+        store.conn.commit()
     handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
     try:
         res = handlers.dispatch("api_inventory", {"format": "compact", "max_tokens": 16000})
@@ -451,10 +462,9 @@ def test_compact_omitted_limit_caps_at_2000_rows(tmp_path: Path) -> None:
         handlers.close()
 
     assert res["total"] == 2005
-    assert res["returned"] <= 2000
+    assert res["returned"] == 2000
+    assert res["omitted"] == 5
     assert res["truncated"] is True
-    assert res["omitted"] == 2005 - res["returned"]
-    assert res["omitted"] >= 5
 
 
 def test_option_c_transport_defaults_and_stdio_multiline_framing(tmp_path: Path) -> None:
