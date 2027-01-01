@@ -331,6 +331,46 @@ jobs:
           name: benchmark-nightly-csharp
           path: benchmarks/results/nightly-csharp.json
 
+      - name: Set up Node.js for SCIP indexers
+        if: success() || failure()
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Cache SCIP Node indexers
+        if: success() || failure()
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/arch-indexer/tools/node
+          key: ${{ runner.os }}-scip-node-${{ hashFiles('src/arch_indexer/toolchain.toml') }}
+
+      - name: Install SCIP Node indexers
+        if: success() || failure()
+        run: |
+          python - <<'PY'
+          import shutil, subprocess
+          from arch_indexer.core.config import get_cache_dir
+          from arch_indexer.core.toolchain import check_tool_status, get_node_tools_dir, load_toolchain_manifest
+
+          cache_dir = get_cache_dir()
+          tools_cfg = load_toolchain_manifest()["tools"]
+          targets = [
+              f"{tools_cfg[name]['package']}@{tools_cfg[name]['version']}"
+              for name in ("scip-python", "scip-typescript")
+              if not check_tool_status(name, cache_dir=cache_dir).installed
+          ]
+          if targets:
+              npm_cmd = shutil.which("npm")
+              if not npm_cmd:
+                  raise SystemExit("npm not found on PATH")
+              node_dir = get_node_tools_dir(cache_dir)
+              node_dir.mkdir(parents=True, exist_ok=True)
+              subprocess.run(
+                  [npm_cmd, "install", "--prefix", str(node_dir), *targets],
+                  check=True,
+              )
+          PY
+
       - name: Run SCIP conformance benchmark
         if: success() || failure()
         run: |
@@ -345,16 +385,16 @@ jobs:
           scip_cache = get_cache_dir()
           indexers = {
               name: check_tool_status(name, cache_dir=scip_cache).installed
-              for name in ("scip-python", "scip-typescript", "scip-dotnet")
+              for name in ("scip-python", "scip-typescript")
           }
+          indexers["scip-dotnet"] = "skipped"
           runnable = [k for k in ("scip-python", "scip-typescript") if indexers[k]]
           scratch = Path("/tmp/arch-indexer-bench")
           repos_dir = scratch / "repos"
           if not runnable:
               reason = (
                   "No offline-runnable SCIP indexers installed on runner "
-                  "(scip-python/scip-typescript absent; scip-dotnet requires online mode). "
-                  "Skipped without installing toolchains."
+                  "(scip-python/scip-typescript absent; scip-dotnet skipped)."
               )
               payload = {"status": "skipped", "reason": reason, "indexers": indexers, "repos": {}}
               print(reason)
@@ -415,6 +455,8 @@ jobs:
                   lines.append(f"- Reason: {payload['reason']}")
               with open(summary, "a", encoding="utf-8") as fh:
                   fh.write("\n".join(lines) + "\n")
+          if payload["status"] in ("error", "partial"):
+              sys.exit(1)
           PY
 
       - name: Upload nightly SCIP conformance JSON
