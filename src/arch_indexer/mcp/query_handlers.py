@@ -131,10 +131,9 @@ ARCH_MAP_SCHEMA: dict[str, Any] = {
 API_INVENTORY_SCHEMA: dict[str, Any] = {
     "name": "api_inventory",
     "description": (
-        "Pre-indexed HTTP routes/entrypoints with method, handler file:line, proven "
-        "login_status ('protected'|'optional'|'public') or 'not_determined(<reason>)' "
-        "unknowns, data stores/sinks, and taint counts. Compact single-call default over "
-        "stdio; never guesses auth—inspect not_determined or ! coverage_warnings files."
+        "Pre-indexed HTTP routes with method, file:line, login_status "
+        "('protected'|'optional'|'public'|'not_determined(<reason>)'), stores/sinks, taint. "
+        "Compact default; inspect not_determined files."
     ),
     "inputSchema": {
         "type": "object",
@@ -164,7 +163,15 @@ API_INVENTORY_SCHEMA: dict[str, Any] = {
             },
             "offset": {"type": "integer", "default": 0, "minimum": 0, "maximum": 100000},
             "include_tests": {"type": "boolean", "default": False},
-            "format": {"type": "string", "enum": ["compact", "json"], "default": "json"},
+            "format": {
+                "type": "string",
+                "enum": ["compact", "json"],
+                "default": "json",
+                "description": (
+                    "Default 'compact' fits inline (~4x smaller). "
+                    "Use 'json' only with narrow filters, never for full inventories."
+                ),
+            },
             "max_tokens": {
                 "type": "integer",
                 "default": DEFAULT_COMPACT_TOKENS,

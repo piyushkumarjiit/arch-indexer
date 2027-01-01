@@ -133,9 +133,40 @@ def _format_guard_symbols(raw: Any) -> str:
     return ",".join(syms) if len(syms) <= 2 else f"{syms[0]},{syms[1]},+{len(syms) - 2}"
 
 
-def _format_auth_inline(item: Mapping[str, Any], default_login_rule: str) -> str:
+def _strip_base_dir(path: str, base_dir: str) -> str:
+    return path[len(base_dir) :] if base_dir and path.startswith(base_dir) else path
+
+
+def _compute_base_dir(window: Sequence[Mapping[str, Any]]) -> str:
+    """Return the directory prefix maximizing net char savings (>= 200) across HTTP items."""
+    counts: Counter[str] = Counter()
+    for item in window:
+        if str(item.get("kind") or "").strip().lower() != "http":
+            continue
+        fp = str(item.get("file_path") or "").strip()
+        if "/" not in fp:
+            continue
+        parts = fp.split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            pfx = "/".join(parts[:i]) + "/"
+            if pfx != "/":
+                counts[pfx] += 1
+    best_prefix = ""
+    best_savings = 199
+    for pfx, matched_count in counts.items():
+        savings = matched_count * len(pfx) - (len(pfx) + 12)
+        if savings > best_savings or (savings == best_savings and pfx < best_prefix):
+            best_savings = savings
+            best_prefix = pfx
+    return best_prefix
+
+
+def _format_auth_inline(
+    item: Mapping[str, Any], default_login_rule: str, base_dir: str = ""
+) -> str:
     status = str(item.get("login_status") or AUTH_STATUS_NOT_DETERMINED)
     rule_head, where = _split_login_proof(item.get("login_proof"))
+    where = _strip_base_dir(where, base_dir)
     if status == AUTH_STATUS_PROTECTED:
         guards = _format_guard_symbols(item.get("auth_symbols"))
         parts = [p for p in (guards,) if p]
@@ -159,12 +190,18 @@ def _format_auth_inline(item: Mapping[str, Any], default_login_rule: str) -> str
     return f"auth=not_determined({reason})"
 
 
-def _format_row(item: Mapping[str, Any], default_rule: str, conflicts: set[tuple[str, str]]) -> str:
+def _format_row(
+    item: Mapping[str, Any],
+    default_rule: str,
+    conflicts: set[tuple[str, str]],
+    base_dir: str = "",
+) -> str:
     kind = str(item.get("kind") or "").strip().lower()
     method = str(item.get("method") or "").strip().upper()
     route = str(item.get("route_or_trigger") or "").strip()
     handler = _short_handler(item.get("symbol_fqname"))
-    loc = f"{handler} @ {item.get('file_path') or ''}:{int(item.get('line') or 0)}"
+    file_path = _strip_base_dir(str(item.get("file_path") or ""), base_dir)
+    loc = f"{handler} @ {file_path}:{int(item.get('line') or 0)}"
     extras: list[str] = []
     if kind == "http":
         if (method, _normalize_http_path(route)) in conflicts:
@@ -192,7 +229,7 @@ def _format_row(item: Mapping[str, Any], default_rule: str, conflicts: set[tuple
         extras.append(rp.strip())
     suffix = f" | {' '.join(extras)}" if extras else ""
     if kind == "http":
-        auth = _format_auth_inline(item, default_rule)
+        auth = _format_auth_inline(item, default_rule, base_dir=base_dir)
         return f"{method or 'HTTP'} {route} | {auth} | {loc}{suffix}"
     prefix = f"[{kind}] " if kind else ""
     head = f"{method} {route}".strip() if method and method != kind.upper() else route
@@ -249,6 +286,88 @@ def _join_with_budget(
     return text
 
 
+def _is_drf_open(item: Mapping[str, Any]) -> bool:
+    if str(item.get("auth_status_reason") or "").strip() == "drf_permission_open":
+        return True
+    head, _ = _split_login_proof(item.get("login_proof"))
+    return head == "unknown:drf_permission_open"
+
+
+def _in_route_dirs(file_path: str, route_dirs: set[str]) -> bool:
+    if "/" not in file_path:
+        return "" in route_dirs
+    file_dir = file_path.rsplit("/", 1)[0] + "/"
+    return any(d != "" and file_dir.startswith(d) for d in route_dirs)
+
+
+def _build_inventory_action_line(
+    http_items: Sequence[Mapping[str, Any]],
+    unread_files: Sequence[Mapping[str, str]],
+    base_dir: str,
+) -> str | None:
+    if not http_items:
+        return None
+    drf_open_files: set[str] = set()
+    other_nd_files: set[str] = set()
+    for item in http_items:
+        status = str(item.get("login_status") or AUTH_STATUS_NOT_DETERMINED)
+        if status != AUTH_STATUS_NOT_DETERMINED:
+            continue
+        fp = _strip_base_dir(str(item.get("file_path") or "").strip(), base_dir)
+        if not fp:
+            continue
+        if _is_drf_open(item):
+            drf_open_files.add(fp)
+        else:
+            other_nd_files.add(fp)
+
+    if drf_open_files or other_nd_files:
+        all_files = sorted(drf_open_files | other_nd_files)
+        total_files = len(all_files)
+        if drf_open_files and other_nd_files:
+            drf_sorted = sorted(drf_open_files)
+            other_sorted = sorted(other_nd_files)
+            other_cap = min(len(other_sorted), max(2, 5 - len(drf_sorted)))
+            drf_cap = min(len(drf_sorted), 5 - other_cap)
+            shown = other_cap + drf_cap
+            extra = f" (+{total_files - shown} more)" if total_files > shown else ""
+            detail = (
+                f"unresolved: {', '.join(other_sorted[:other_cap])}; "
+                f"drf_permission_open handlers: {', '.join(drf_sorted[:drf_cap])}"
+            )
+            return (
+                "# action: protected/public/optional rows are static-verified "
+                "(except rule:route_source:openapi); "
+                f"inspect {total_files} file(s) for not_determined ({detail}){extra}"
+            )
+        sample = ", ".join(all_files[:5])
+        extra = f" (+{total_files - 5} more)" if total_files > 5 else ""
+        qual = " (drf_permission_open handlers)" if drf_open_files else ""
+        return (
+            "# action: protected/public/optional rows are static-verified "
+            "(except rule:route_source:openapi); "
+            f"inspect {total_files} file(s) for not_determined{qual}: {sample}{extra}"
+        )
+
+    if not unread_files:
+        return f"# action: all {len(http_items)} HTTP routes have static-verified auth"
+    route_dirs = {
+        (fp.rsplit("/", 1)[0] + "/")
+        if "/" in (fp := str(item.get("file_path") or "").strip())
+        else ""
+        for item in http_items
+    }
+    if all(not _in_route_dirs(u["file"], route_dirs) for u in unread_files):
+        return (
+            f"# action: all {len(http_items)} HTTP routes have static-verified auth; "
+            "unread_files are outside route dirs"
+        )
+    return (
+        f"# action: all {len(http_items)} indexed HTTP routes have static-verified auth; "
+        "inspect unread_files in route dirs"
+    )
+
+
 def _pack_lines_to_budget(
     line1_tmpl: str,
     line2: str,
@@ -259,13 +378,15 @@ def _pack_lines_to_budget(
     offset: int,
     max_tokens: int,
     filter_hint: str,
+    action_line: str | None = None,
 ) -> tuple[str, int, int, bool]:
     """Pack rows strictly at row granularity so ``estimate_tokens(text) <= max_tokens``."""
     budget_chars = max_tokens * 4
+    extra_head = [action_line] if action_line else []
     if total > 0 and offset >= total:
         return (
             _join_with_budget(
-                [line1_tmpl.format(returned=0), line2],
+                [line1_tmpl.format(returned=0), line2, *extra_head],
                 warn_full,
                 warn_compact,
                 [f"(offset={offset} >= total={total})"],
@@ -278,7 +399,7 @@ def _pack_lines_to_budget(
     if total == 0 or not row_lines:
         return (
             _join_with_budget(
-                [line1_tmpl.format(returned=0), line2],
+                [line1_tmpl.format(returned=0), line2, *extra_head],
                 warn_full,
                 warn_compact,
                 [],
@@ -301,10 +422,10 @@ def _pack_lines_to_budget(
     max_footer_len = max(len(footer_sample), len(zero_footer))
 
     warnings = warn_full
-    header_chars = len("\n".join([probe_line1, line2, *warnings]))
+    header_chars = len("\n".join([probe_line1, line2, *extra_head, *warnings]))
     if header_chars + 1 + max_footer_len > budget_chars:
         warnings = warn_compact
-        header_chars = len("\n".join([probe_line1, line2, *warnings]))
+        header_chars = len("\n".join([probe_line1, line2, *extra_head, *warnings]))
 
     emitted: list[str] = []
     used_chars = header_chars
@@ -318,7 +439,7 @@ def _pack_lines_to_budget(
     returned = len(emitted)
     omitted = max(0, total - offset - returned)
     truncated = offset + returned < total
-    out = [line1_tmpl.format(returned=returned), line2, *warnings, *emitted]
+    out = [line1_tmpl.format(returned=returned), line2, *extra_head, *warnings, *emitted]
     if truncated:
         out.append(
             f"... truncated: showing {offset + 1}..{offset + returned} of {total} "
@@ -344,16 +465,28 @@ def _render_compact_payload(
     include_tests: bool,
     stale_warn: str | None,
     filter_hint: str,
+    *,
+    http_items: Sequence[Mapping[str, Any]] = (),
+    include_action: bool = False,
 ) -> dict[str, Any]:
     scip_files, ts_files = _file_tier_counts(conn, include_tests=include_tests)
     cov_warnings = _load_coverage_warnings(graph)
     unread_files = _load_unread_files(conn, include_tests=include_tests)
     window = list(matched_items[offset : offset + limit])
+    base_dir = _compute_base_dir(window)
     default_rule = _dominant_login_rule(window)
-    row_lines = [_format_row(item, default_rule, conflict_keys) for item in window]
+    row_lines = [
+        _format_row(item, default_rule, conflict_keys, base_dir=base_dir) for item in window
+    ]
+    base_tok = f"; base_dir={base_dir}" if base_dir else ""
     line2 = (
         f"# proof: default_login_rule={default_rule or 'none'}; "
-        f"tiers=scip:{scip_files},tree-sitter:{ts_files}"
+        f"tiers=scip:{scip_files},tree-sitter:{ts_files}{base_tok}"
+    )
+    action_line = (
+        _build_inventory_action_line(http_items, unread_files, base_dir)
+        if include_action and max_tokens > 500
+        else None
     )
     text, returned, omitted, truncated = _pack_lines_to_budget(
         line1_tmpl,
@@ -365,6 +498,7 @@ def _render_compact_payload(
         offset,
         max_tokens,
         filter_hint,
+        action_line=action_line,
     )
     return {
         "found": total > 0,
@@ -375,6 +509,7 @@ def _render_compact_payload(
         "offset": offset,
         "omitted": omitted,
         "estimated_tokens": estimate_tokens(text),
+        "estimated_tokens_dense": max(1, (len(text) + 1) // 2),
         "max_tokens": max_tokens,
         "truncated": truncated,
         "staleness_warning": stale_warn,
@@ -399,17 +534,20 @@ def render_compact_inventory(
     stale_warn: str | None,
 ) -> dict[str, Any]:
     """Render compact ``api_inventory`` text and metadata from full matched items."""
-    conflict_keys = detect_auth_conflicts(matched_items)
-    sc = Counter(
-        str(item.get("login_status") or AUTH_STATUS_NOT_DETERMINED) for item in matched_items
-    )
+    http_items = [
+        item for item in matched_items if str(item.get("kind") or "").strip().lower() == "http"
+    ]
+    conflict_keys = detect_auth_conflicts(http_items)
+    sc = Counter(str(item.get("login_status") or AUTH_STATUS_NOT_DETERMINED) for item in http_items)
+    other_count = total - len(http_items)
+    other_tok = f" other={other_count}" if other_count > 0 else ""
     ctok = f" conflicts={len(conflict_keys)}" if conflict_keys else ""
     line1 = (
         f"# api_inventory total={total} returned={{returned}} offset={offset} "
         f"protected={sc[AUTH_STATUS_PROTECTED]} public={sc[AUTH_STATUS_PUBLIC]} "
         f"optional={sc[AUTH_STATUS_OPTIONAL]} not_determined={sc[AUTH_STATUS_NOT_DETERMINED]} "
         f"unprotected_mutating={summary.get('unprotected_mutating_count', 0)} "
-        f"review_login={summary.get('review_login_count', 0)}{ctok}"
+        f"review_login={summary.get('review_login_count', 0)}{other_tok}{ctok}"
     )
     return _render_compact_payload(
         conn,
@@ -425,6 +563,8 @@ def render_compact_inventory(
         include_tests,
         stale_warn,
         "kind/path_prefix/auth_status",
+        http_items=http_items,
+        include_action=True,
     )
 
 
