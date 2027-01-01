@@ -144,11 +144,19 @@ class McpStdioServer:
             if not isinstance(arguments, Mapping):
                 raise McpToolError("tools/call 'arguments' must be an object")
             data = self.handlers.dispatch(tool_name.strip(), arguments)
+            if (
+                isinstance(data, Mapping)
+                and data.get("format") == "compact"
+                and isinstance(data.get("text"), str)
+            ):
+                text_out = data["text"]
+            else:
+                text_out = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
             return {
                 "content": [
                     {
                         "type": "text",
-                        "text": json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+                        "text": text_out,
                     }
                 ],
                 "isError": False,
@@ -184,6 +192,7 @@ def serve_stdio(
         Path(repo_path),
         cache_dir=resolved_cache,
         docs_dir=docs_dir,
+        default_format="compact",
     )
     server = McpStdioServer(handlers)
     try:

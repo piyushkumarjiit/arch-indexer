@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
@@ -201,11 +202,19 @@ class ReadOnlyMcpHandlers:
     """Stateless, read-only MCP query handlers over persisted index.db and graph.json."""
 
     def __init__(
-        self, repo_path: Path, cache_dir: Path | None = None, docs_dir: str = "docs"
+        self,
+        repo_path: Path,
+        cache_dir: Path | None = None,
+        docs_dir: str = "docs",
+        *,
+        default_format: str = "json",
     ) -> None:
+        if default_format not in ("json", "compact"):
+            raise ValueError("default_format must be 'json' or 'compact'")
         self.repo_path = Path(repo_path)
         self.cache_dir = Path(cache_dir) if cache_dir is not None else None
         self.docs_dir = docs_dir
+        self.default_format = default_format
         self._store: IndexStore | None = None
         self._store_key: tuple[Path, int, int] | None = None
         self._resolved_root: Path | None = None
@@ -318,7 +327,14 @@ class ReadOnlyMcpHandlers:
         return self._graph_index
 
     def tool_schemas(self) -> list[dict[str, Any]]:
-        schemas = [dict(s) for s in _TOOL_SCHEMAS]
+        schemas: list[dict[str, Any]] = []
+        for raw in _TOOL_SCHEMAS:
+            if raw["name"] == "api_inventory":
+                schema = copy.deepcopy(raw)
+                schema["inputSchema"]["properties"]["format"]["default"] = self.default_format
+                schemas.append(schema)
+            else:
+                schemas.append(dict(raw))
         if runtime_db_path(self.repo_path, self.cache_dir).is_file():
             schemas.extend(dict(s) for s in RUNTIME_TOOL_SCHEMAS)
         return schemas
