@@ -291,6 +291,8 @@ MIXED = Val("cmp", "sent")  # a login value together with something from the bod
 # undefined or empty. ``("lit", x)`` is a login value known to be ``x``. ``("held", n)`` is an
 # object or string that exists, with ``n`` items, although the login value inside it does not.
 FOUND = Val("id", "found")
+# A present but invalid login header used by Pass 2 to probe catch/fallthrough paths.
+FORGED = Val("id", ("held", None))
 UNDEF = Val("lit", ())
 
 
@@ -672,6 +674,43 @@ def _is_login_error_class(
     return any(p not in bad_props and vals for p, vals in tag_props.items())
 
 
+def _has_try_token_check(
+    decls: dict[tuple[str, str], Node | None], guard: GuardRef, ctx: _ResolveContext
+) -> bool:
+    """Return True if any node in ``decls`` or ``guard.call_text`` calls TOKEN_CHECKS in try."""
+
+    def _scan(node: Node | None, fp: str, in_try: bool) -> bool:
+        if node is None:
+            return False
+        if node.type == "try_statement":
+            body = _f(node, "body")
+            return any(_scan(ch, fp, True if ch == body else in_try) for ch in node.children)
+        if in_try and node.type == "call_expression":
+            fn_node = _f(node, "function")
+            if fn_node is not None and fn_node.type == "await_expression":
+                kids = _kids(fn_node)
+                fn_node = kids[0] if kids else None
+            name = _txt(fn_node)
+            if name and re.fullmatch(r"[\w$.]+", name):
+                t = ctx.resolve_name(name, fp)
+                if t and t.kind == "library" and t.symbol in TOKEN_CHECKS:
+                    args = _kids(_f(node, "arguments"))
+                    if t.symbol != "jsonwebtoken.verify" or not any(
+                        a.type in _FN for a in args[2:]
+                    ):
+                        return True
+        return any(_scan(ch, fp, in_try) for ch in node.children)
+
+    for (fp, _), node in decls.items():
+        if _scan(node, fp, False):
+            return True
+    if guard.call_text:
+        root = _get_ts_parser("a.ts").parse(guard.call_text.encode()).root_node
+        if _scan(root, guard.file_path, False):
+            return True
+    return False
+
+
 class TypeScriptReader:
     """Runs a guard once per mix of unknown answers: path outcomes, and is identity read."""
 
@@ -682,6 +721,10 @@ class TypeScriptReader:
     in_catch: int = 0
     tested_unread_tokens: set[str] = set()
     verified_tokens: set[str] = set()
+    forged_headers: bool = False
+    forged_header: str | None = None
+    hit_token_check: bool = False
+    id_headers: set[str] = set()
 
     def analyze_function(
         self, target: ResolvedTarget, guard: GuardRef, ctx: _ResolveContext, depth: int
@@ -694,6 +737,8 @@ class TypeScriptReader:
         self.reads_identity = False
         self.opaque: set[tuple[str, str]] = set()
         self.plan: list[bool] = []
+        self.id_headers: set[str] = set()
+        self.hit_token_check = False
         whole = ctx.framework.is_handler
         # A sign-in or cookie write found on one path counts on every later path.
         self.session_written = False
@@ -714,6 +759,7 @@ class TypeScriptReader:
             self.tested_unread_tokens: set[str] = set()
             self.verified_tokens: set[str] = set()
             self.cmp_prefixes: list[tuple[bool, ...]] = []
+            self.hit_token_check = False
             if (out := self.one_path(target, guard)) == "unresolved":
                 return ["unresolved"], self.reads_identity
             if out == "provisional_refused_auth":
@@ -743,9 +789,99 @@ class TypeScriptReader:
                 res = ["unresolved"] if mixed else sorted(outs)
                 if self.opaque and (not self.reads_identity or "continue" in outs):
                     res = ["unresolved"]
+                if (
+                    type(self) is TypeScriptReader
+                    and not self.forged_headers
+                    and not ctx.framework.verified_only
+                    and self.id_headers
+                    and "refused_auth" in res
+                    and "unresolved" not in res
+                    and "continue" not in res
+                    and not self._check_forged_header_token_checks(target, guard, ctx, depth)
+                ):
+                    return ["unresolved"], self.reads_identity
                 return res, self.reads_identity
             self.plan[-1] = False
         return ["unresolved"], self.reads_identity
+
+    def _run_forged_pass(
+        self,
+        target: ResolvedTarget,
+        guard: GuardRef,
+        ctx: _ResolveContext,
+        depth: int,
+        forged_header: str | None,
+    ) -> tuple[bool, bool, bool, TypeScriptReader]:
+        """Replay a guard with forged login header(s) to catch swallowed TOKEN_CHECKS errors."""
+        probe = TypeScriptReader()
+        probe.forged_headers = True
+        probe.forged_header = forged_header
+        probe.id_headers = set()
+        probe.hit_token_check = False
+        probe.ctx = _ResolveContext(
+            resolve_name=ctx.resolve_name,
+            framework=ctx.framework,
+            route=ctx.route,
+            files_read=ctx.files_read,
+            given=dict(ctx.given),
+            asked=ctx.asked,
+            error_status_map=ctx.error_status_map,
+        )
+        probe.fp = guard.file_path
+        probe.decls = {}
+        probe.results = {}
+        probe.made = {}
+        probe.reads_identity = False
+        probe.opaque = set()
+        probe.plan = []
+        probe.session_written = False
+        any_hit = False
+        saw_unresolved = False
+        for _ in range(MAX_PATHS):
+            probe.env = ChainMap(dict(probe.ctx.given))
+            probe.fn_scope = probe.env.maps[0]
+            probe.stack = [("", "")] * depth
+            probe.pos = probe.in_try = probe.in_catch = 0
+            probe.code = probe.sent = None
+            probe.sent_at = probe.refusal_at = probe.here = ""
+            probe.seen = set()
+            probe.tested_unread_tokens = set()
+            probe.verified_tokens = set()
+            probe.cmp_prefixes = []
+            probe.hit_token_check = False
+            out = probe.one_path(target, guard)
+            saw_unresolved |= out == "unresolved"
+            if probe.hit_token_check:
+                any_hit = True
+                if out in {"continue", "unresolved"}:
+                    return False, True, saw_unresolved, probe
+            while probe.plan and not probe.plan[-1]:
+                probe.plan.pop()
+            if not probe.plan:
+                return True, any_hit, saw_unresolved, probe
+            probe.plan[-1] = False
+        return not any_hit, any_hit, True, probe
+
+    def _check_forged_header_token_checks(
+        self, target: ResolvedTarget, guard: GuardRef, ctx: _ResolveContext, depth: int
+    ) -> bool:
+        """Return True if forged-header replay proves no TOKEN_CHECKS catch/fallthrough opens."""
+        ok, ever_hit, ever_unres, probe = self._run_forged_pass(target, guard, ctx, depth, None)
+        if not ok:
+            return False
+        decls = dict(probe.decls)
+        headers = self.id_headers | probe.id_headers
+        if len(headers) >= 2:
+            for hdr in sorted(headers):
+                ok_h, hit_h, unres_h, probe_h = self._run_forged_pass(
+                    target, guard, ctx, depth, hdr
+                )
+                decls.update(probe_h.decls)
+                ever_hit |= hit_h
+                ever_unres |= unres_h
+                if not ok_h:
+                    return False
+        return not (not ever_hit and ever_unres and _has_try_token_check(decls, guard, ctx))
 
     def choose(self) -> bool:
         if self.pos == len(self.plan):
@@ -1124,6 +1260,12 @@ class TypeScriptReader:
                 if self.ctx.framework.verified_only and v.kind == "req" and v.data == "headers":
                     return CMP
                 self.reads_identity = True
+                if v.kind == "req" and v.data == "headers":
+                    self.id_headers.add(path)
+                    if self.forged_headers and (
+                        self.forged_header is None or self.forged_header == path
+                    ):
+                        return FORGED
                 return ID
             if v.kind == "req" and _UNREAD_REQ.match(path):
                 named = v.data != "headers" and norm != "?" and not _NOT_LOGIN_HEADER.search(norm)
@@ -1132,6 +1274,8 @@ class TypeScriptReader:
                 return Val("unread", ("token", path)) if named else UNREAD
             return Val(v.kind, path)
         if v == CMP and key == "value" and self.ctx.framework.verified_only:
+            return CMP
+        if self.forged_headers and v == CMP and key.isdigit():
             return CMP
         code = {"UNAUTHORIZED": 401, "FORBIDDEN": 403}.get(key)
         return Val("lit", code) if code else SENT if v == SENT else UNKNOWN
@@ -1454,10 +1598,14 @@ class TypeScriptReader:
                 self.reads_identity = True
                 if tok_key := _token_key(args[0]):
                     self.verified_tokens.add(tok_key)
+                forged = self.forged_headers and not _is_token(args[0])
                 if target.symbol != "jsonwebtoken.verify":
+                    self.hit_token_check |= forged
                     return Val("promise", (False, Val("err", False)))
-                if any(a.kind != "obj" for a in args[2:]):
+                loose = forged and self.in_try > 0
+                if any(a.kind == "fn" if loose else a.kind != "obj" for a in args[2:]):
                     raise _Exit("unresolved", UNDEF)  # a callback gets the error: no throw
+                self.hit_token_check |= forged
                 raise _Exit("throw", Val("err", False))
             if (sym := target.symbol or "") in NEXT_EXITS:
                 login = NEXT_EXITS[sym]
@@ -1495,6 +1643,7 @@ class TypeScriptReader:
             self.code,
             self.sent,
             self.sent_at,
+            self.hit_token_check,
         )
         try:
             return self.invoke(callee, args)
@@ -1520,6 +1669,7 @@ class TypeScriptReader:
                 self.code,
                 self.sent,
                 self.sent_at,
+                self.hit_token_check,
             ) = saved
             del self.cmp_prefixes[cmp_len:]
             return UNKNOWN
@@ -1600,6 +1750,8 @@ class TypeScriptReader:
                 self.in_try > 0,
                 len(self.stack),
                 self.session_written,
+                self.forged_headers,
+                self.forged_header,
             )
         )
         if key not in self.results:
@@ -1608,12 +1760,13 @@ class TypeScriptReader:
             if self.ctx.framework.nest_guard:
                 raise _Exit("unresolved", UNDEF)
             return self.invoke(fn, args)
-        for i, (how, val, seen, tested_toks, ver_toks) in enumerate(found):
+        for i, (how, val, seen, tested_toks, ver_toks, hit_tok) in enumerate(found):
             last = i == len(found) - 1
             if last or (self._choose_kind("cmp") if "cmp" in seen else self.choose()):
                 self.seen |= seen
                 self.tested_unread_tokens |= tested_toks
                 self.verified_tokens |= ver_toks
+                self.hit_token_check |= hit_tok
                 if how == "return":
                     return val
                 raise _Exit(how, val)
@@ -1628,6 +1781,7 @@ class TypeScriptReader:
             self.cmp_prefixes,
             self.tested_unread_tokens,
             self.verified_tokens,
+            self.hit_token_check,
         )
         found: dict[str, list[Any]] = {}
         shared = self.env.maps[-1]
@@ -1637,32 +1791,35 @@ class TypeScriptReader:
             self.session_written,
         )
         self.plan = []
+        any_hit = False
         try:
             for _ in range(MAX_PATHS):
                 self.pos, self.seen, self.cmp_prefixes, self.here = 0, set(), [], ""
                 self.tested_unread_tokens, self.verified_tokens = set(), set()
+                self.hit_token_check = False
                 try:
                     how, val = "return", self.invoke(fn, args)
                 except _Exit as left:
                     how, val = left.args
+                any_hit |= self.hit_token_check
                 same = shared.keys() == before.keys()
                 if not same or any(shared[k] is not v for k, v in before.items()):
                     return None
                 if (self.code, self.sent, self.session_written) != (sent[0], sent[1], was_written):
                     return None
-                key = repr((how, val, "id" in self.seen, "cmp" in self.seen))
-                old = found.setdefault(key, [how, val, set(), set(), set()])
+                key = repr((how, val, "id" in self.seen, "cmp" in self.seen, self.hit_token_check))
+                old = found.setdefault(key, [how, val, set(), set(), set(), self.hit_token_check])
                 old[2].update(self.seen)
                 old[3].update(self.tested_unread_tokens)
                 old[4].update(self.verified_tokens)
-                if how == "unresolved":
+                if how == "unresolved" and not self.forged_headers:
                     return [tuple(old)]
                 while self.plan and not self.plan[-1]:
                     self.plan.pop()
                 if not self.plan:
                     return [tuple(v) for v in found.values()]
                 self.plan[-1] = False
-            return [("unresolved", UNDEF, set(), set(), set())]
+            return [("unresolved", UNDEF, set(), set(), set(), any_hit)]
         finally:
             shared.clear()
             shared.update(before)
@@ -1674,6 +1831,7 @@ class TypeScriptReader:
                 self.cmp_prefixes,
                 self.tested_unread_tokens,
                 self.verified_tokens,
+                self.hit_token_check,
             ) = outer
 
     def library(self, lib: str, args: list[Val]) -> Val:
@@ -1761,11 +1919,13 @@ class TypeScriptReader:
             self._set_sent(self.refuse(True))
             return UNDEF
         if fn.kind == "next":
-            if not self.test(args[0] if args else UNDEF):
+            arg0 = args[0] if args else UNDEF
+            skip = self.forged_headers and arg0.kind == "lit" and arg0.data == "route"
+            if skip or not self.test(arg0):
                 if self.in_catch > 0:
                     raise _Exit("unresolved", UNDEF)
                 raise _Exit("handler", UNDEF)
-            self._set_sent(self.refuse(args[0].kind == "err" and args[0].data))
+            self._set_sent(self.refuse(arg0.kind == "err" and arg0.data))
             return UNDEF
         if fn.kind == "fn":
             is_async = any(c.type == "async" for c in fn.data[0].children)
@@ -1956,6 +2116,8 @@ class TypeScriptReader:
         if self.ctx.framework.nest_guard:
             return CMP  # a lookup we did not read may find a guest
         got = self.built_in(name, prop, args, obj)
+        if self.forged_headers and got == FOUND and any(map(_held, vals)):
+            got = CMP
         # A lookup that is also given an id from the request may find something for a stranger.
         if self.ctx.framework.is_handler and _blend(vals) is MIXED:
             return Val("truthy") if _held(got) else MIXED if got in (FOUND, CMP) else got
