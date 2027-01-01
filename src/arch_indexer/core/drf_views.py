@@ -1471,6 +1471,7 @@ class DrfViews(PythonReader):
             obj_txt = flat(_f(n, "object"))
             return (
                 attr.startswith("HTTP_4")
+                and attr not in self.attrs
                 and self.cls_named(obj_txt, fp) == ("", f"{DRF}status")
                 and self.fixed(obj_txt, fp, 1)
             )

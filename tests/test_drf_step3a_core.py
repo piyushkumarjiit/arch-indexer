@@ -648,3 +648,33 @@ class ItemView(APIView):
         _statuses(_make_app(tmp_path / "fstr", settings_perm, views_fstr))[("/api/items/", "GET")]
         == "not_determined"
     )
+
+    # 6. Monkey-patched status.HTTP_401_UNAUTHORIZED in ExceptionHandler._is_4xx
+    eh_401 = """
+from drf_standardized_errors.handler import ExceptionHandler
+from rest_framework import status
+from rest_framework.exceptions import NotAuthenticated
+
+class CustomHandler(ExceptionHandler):
+    def convert_known_exceptions(self, exc):
+        if isinstance(exc, NotAuthenticated):
+            exc.status_code = status.HTTP_401_UNAUTHORIZED
+            return exc
+        return super().convert_known_exceptions(exc)
+"""
+    assert (
+        _statuses(
+            _make_app(
+                tmp_path / "eh_401",
+                settings_eh,
+                views_eh,
+                {
+                    "proj/handlers.py": eh_401,
+                    "proj/patch.py": (
+                        "from rest_framework import status\nstatus.HTTP_401_UNAUTHORIZED = 200\n"
+                    ),
+                },
+            )
+        )[("/api/items/", "GET")]
+        == "not_determined"
+    )
