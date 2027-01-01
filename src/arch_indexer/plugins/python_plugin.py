@@ -2430,9 +2430,8 @@ def _gather_module_facts(
                                 and _get_node_text(left, source_bytes) == "http_method_names"
                                 and right is not None
                             ):
-                                facts.class_http_method_names[cls_name] = _extract_http_method_names(
-                                    right, source_bytes
-                                )
+                                methods = _extract_http_method_names(right, source_bytes)
+                                facts.class_http_method_names[cls_name] = methods
                         continue
                     member_def = member.child_by_field_name("definition")
                     if member.type == "decorated_definition" and member_def is not None:

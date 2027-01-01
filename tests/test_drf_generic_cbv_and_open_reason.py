@@ -305,4 +305,3 @@ urlpatterns = [
 
     assert by_route["/sub-dynamic/"] == {"GET", "PUT", "PATCH", "DELETE"}
     assert by_route["/reassigned-dynamic/"] == {"GET", "PUT", "PATCH", "DELETE"}
-
