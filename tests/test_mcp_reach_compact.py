@@ -507,3 +507,50 @@ def test_reach_compact_chain_omits_redundant_handler_and_hops() -> None:
     assert "routes.create_order @ src/api/routes.py:10 | hops=0" in d_text
     assert "  ->" not in d_text
     assert "  <-" not in d_text
+
+
+def test_render_compact_reach_both_direction_picks_shorter_chain_with_cycle() -> None:
+    from arch_indexer.mcp.compact_format import render_compact_reach
+
+    cycle_payload = {
+        "target": "save_order",
+        "found": True,
+        "direction": "both",
+        "max_depth": 4,
+        "seeds": ["app.svc.orders.save_order"],
+        "nodes": [
+            {
+                "fqname": "app.api.routes.create_order",
+                "depth": 1,
+                "entrypoints": [
+                    {
+                        "kind": "http",
+                        "method": "POST",
+                        "route_or_trigger": "/api/orders",
+                        "file_line": "src/api/routes.py:10",
+                        "login_status": "protected",
+                    }
+                ],
+            }
+        ],
+        "edges": [
+            {"caller": "app.svc.orders.save_order", "callee": "app.api.routes.create_order"},
+            {"caller": "app.api.routes.create_order", "callee": "app.svc.a"},
+            {"caller": "app.svc.a", "callee": "app.svc.b"},
+            {"caller": "app.svc.b", "callee": "app.svc.orders.save_order"},
+        ],
+    }
+    cycle_text = render_compact_reach(cycle_payload)["text"]
+    assert "routes.create_order @ src/api/routes.py:10\n  <- orders.save_order" in cycle_text
+    assert "  ->" not in cycle_text
+
+    tie_payload = {
+        **cycle_payload,
+        "edges": [
+            {"caller": "app.svc.orders.save_order", "callee": "app.api.routes.create_order"},
+            {"caller": "app.api.routes.create_order", "callee": "app.svc.orders.save_order"},
+        ],
+    }
+    tie_text = render_compact_reach(tie_payload)["text"]
+    assert "routes.create_order @ src/api/routes.py:10\n  -> orders.save_order" in tie_text
+    assert "  <-" not in tie_text

@@ -635,9 +635,9 @@ def _shortest_call_chain(
         if caller and callee:
             adj.setdefault(caller, []).append(callee)
 
-    if direction in ("backward", "both"):
-        parent: dict[str, str | None] = {ep_fq: None}
-        queue: list[str] = [ep_fq]
+    def _bfs(starts: list[str], is_target: Callable[[str], bool]) -> list[str] | None:
+        parent: dict[str, str | None] = {s: None for s in starts}
+        queue = list(starts)
         idx = 0
         while idx < len(queue):
             cur = queue[idx]
@@ -646,32 +646,29 @@ def _shortest_call_chain(
                 if nxt in parent:
                     continue
                 parent[nxt] = cur
-                if nxt in seeds:
+                if is_target(nxt):
                     chain: list[str] = [nxt]
                     while parent[chain[-1]] is not None:
                         chain.append(parent[chain[-1]])  # type: ignore[arg-type]
                     chain.reverse()
                     return chain
                 queue.append(nxt)
+        return None
 
+    backward_chain: list[str] | None = None
+    if direction in ("backward", "both"):
+        backward_chain = _bfs([ep_fq], lambda node: node in seeds)
+
+    forward_chain: list[str] | None = None
     if direction in ("forward", "both"):
-        parent_f: dict[str, str | None] = {s: None for s in sorted(seeds)}
-        queue_f: list[str] = sorted(seeds)
-        idx = 0
-        while idx < len(queue_f):
-            cur = queue_f[idx]
-            idx += 1
-            for nxt in adj.get(cur, ()):
-                if nxt in parent_f:
-                    continue
-                parent_f[nxt] = cur
-                if nxt == ep_fq:
-                    chain_f: list[str] = [nxt]
-                    while parent_f[chain_f[-1]] is not None:
-                        chain_f.append(parent_f[chain_f[-1]])  # type: ignore[arg-type]
-                    chain_f.reverse()
-                    return chain_f
-                queue_f.append(nxt)
+        forward_chain = _bfs(sorted(seeds), lambda node: node == ep_fq)
+
+    if backward_chain is not None and forward_chain is not None:
+        return backward_chain if len(backward_chain) <= len(forward_chain) else forward_chain
+    if backward_chain is not None:
+        return backward_chain
+    if forward_chain is not None:
+        return forward_chain
     return []
 
 
