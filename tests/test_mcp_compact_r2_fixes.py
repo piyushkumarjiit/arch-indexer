@@ -375,3 +375,146 @@ def test_api_inventory_format_guard_and_tools_list_budget(tmp_path: Path) -> Non
     fmt_prop = by_name["api_inventory"]["inputSchema"]["properties"]["format"]
     assert fmt_prop["default"] == "compact"
     assert "never for full inventories" in fmt_prop["description"]
+
+
+def test_action_header_overlap_count_deduplicates_files(tmp_path: Path) -> None:
+    rows: list[tuple[Any, ...]] = [
+        (
+            "http",
+            "other_a",
+            "GET",
+            "/api/a1",
+            "a.py",
+            10,
+            "app.a.h1",
+            "[]",
+            "high",
+            "builtin:python.django",
+            "not_determined",
+            "unresolved_guard",
+            None,
+        ),
+        (
+            "http",
+            "other_b",
+            "GET",
+            "/api/b",
+            "b.py",
+            11,
+            "app.b.h",
+            "[]",
+            "high",
+            "builtin:python.django",
+            "not_determined",
+            "unresolved_guard",
+            None,
+        ),
+        (
+            "http",
+            "other_c",
+            "GET",
+            "/api/c",
+            "c.py",
+            12,
+            "app.c.h",
+            "[]",
+            "high",
+            "builtin:python.django",
+            "not_determined",
+            "unresolved_guard",
+            None,
+        ),
+        (
+            "http",
+            "drf_a",
+            "GET",
+            "/api/a2",
+            "a.py",
+            20,
+            "app.a.h2",
+            "[]",
+            "high",
+            "builtin:python.drf",
+            "not_determined",
+            "drf_permission_open",
+            None,
+        ),
+        (
+            "http",
+            "drf_d",
+            "GET",
+            "/api/d",
+            "d.py",
+            21,
+            "app.d.h",
+            "[]",
+            "high",
+            "builtin:python.drf",
+            "not_determined",
+            "drf_permission_open",
+            None,
+        ),
+        (
+            "http",
+            "drf_e",
+            "GET",
+            "/api/e",
+            "e.py",
+            22,
+            "app.e.h",
+            "[]",
+            "high",
+            "builtin:python.drf",
+            "not_determined",
+            "drf_permission_open",
+            None,
+        ),
+    ]
+    repo, cache_dir = _seed_repo(tmp_path, ep_rows=rows)
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        res = handlers.dispatch("api_inventory", {"format": "compact", "max_tokens": 2000})
+    finally:
+        handlers.close()
+
+    action_line = res["text"].splitlines()[2]
+    assert "inspect 5 file(s) for not_determined" in action_line
+    assert "(+1 more)" in action_line
+
+
+def test_action_header_unreadable_dir_overlap_with_route_dirs(tmp_path: Path) -> None:
+    verified_rows: list[tuple[Any, ...]] = [
+        (
+            "http",
+            "v1",
+            "GET",
+            "/api/v1/ok",
+            "backend/routes/ok.py",
+            10,
+            "backend.routes.ok.get",
+            json.dumps(["login_required"]),
+            "high",
+            "builtin:python.django",
+            "protected",
+            None,
+            json.dumps(["backend/routes/ok.py:5"]),
+        ),
+    ]
+    for name, unread_dir, expected_tail in (
+        ("exact", "backend/routes", "inspect unread_files in route dirs"),
+        ("ancestor", "backend", "inspect unread_files in route dirs"),
+        ("outside", "scripts", "unread_files are outside route dirs"),
+    ):
+        repo, cache_dir = _seed_repo(
+            tmp_path / name,
+            ep_rows=verified_rows,
+            unread_files=[{"file": unread_dir, "reason": "unreadable_dir"}],
+        )
+        handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+        try:
+            res = handlers.dispatch("api_inventory", {"format": "compact", "max_tokens": 2000})
+        finally:
+            handlers.close()
+
+        action_line = res["text"].splitlines()[2]
+        assert action_line.endswith(expected_tail), f"{name}: {action_line}"
