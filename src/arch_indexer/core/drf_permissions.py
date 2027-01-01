@@ -995,7 +995,7 @@ class DrfReader(DrfViews):
             return [], [], _as.AUTH_REASON_UNRESOLVED_GUARD
         if answer == "R":
             return self.refusers, self.refuser_lines, None
-        return [], [], None
+        return [], [], _as.AUTH_REASON_DRF_PERMISSION_OPEN
 
 
 def plain(fn: Node) -> bool:

@@ -1089,6 +1089,15 @@ _DJANGO_CBV_DEFAULT_VERBS: dict[str, tuple[str, ...]] = {
     "CreateView": ("GET", "POST"),
     "UpdateView": ("GET", "POST"),
     "DeleteView": ("POST", "DELETE"),
+    "ListAPIView": ("GET",),
+    "CreateAPIView": ("POST",),
+    "RetrieveAPIView": ("GET",),
+    "UpdateAPIView": ("PUT", "PATCH"),
+    "DestroyAPIView": ("DELETE",),
+    "ListCreateAPIView": ("GET", "POST"),
+    "RetrieveUpdateAPIView": ("GET", "PUT", "PATCH"),
+    "RetrieveDestroyAPIView": ("GET", "DELETE"),
+    "RetrieveUpdateDestroyAPIView": ("GET", "PUT", "PATCH", "DELETE"),
 }
 _DRF_VIEWSET_METHOD_VERBS: dict[str, str] = {
     "list": "GET",
@@ -1774,6 +1783,8 @@ class _ModuleFacts:
 
     # module-level class name -> defined method names
     class_methods: dict[str, set[str]] = field(default_factory=dict)
+    # module-level class name -> literal http_method_names restriction (None if dynamic)
+    class_http_method_names: dict[str, frozenset[str] | None] = field(default_factory=dict)
     # module-level ViewSet class name -> [(method_name, [verbs], detail, url_path)]
     drf_actions: dict[str, list[tuple[str, list[str], bool, str]]] = field(default_factory=dict)
     # DRF router.register(prefix, viewset) calls: (router_var, prefix, viewset_node, line)
@@ -2404,6 +2415,23 @@ def _gather_module_facts(
                                         gcalls.append(gc)
                                     gst.extend(reversed(gc.children))
                                 facts.admin_get_urls[cls_name] = gcalls
+                        continue
+                    if member.type == "expression_statement":
+                        assign = next(
+                            (c for c in member.named_children if c.type == "assignment"),
+                            None,
+                        )
+                        if assign is not None:
+                            left = assign.child_by_field_name("left")
+                            right = assign.child_by_field_name("right")
+                            if (
+                                left is not None
+                                and left.type == "identifier"
+                                and _get_node_text(left, source_bytes) == "http_method_names"
+                                and right is not None
+                            ):
+                                methods = _extract_http_method_names(right, source_bytes)
+                                facts.class_http_method_names[cls_name] = methods
                         continue
                     member_def = member.child_by_field_name("definition")
                     if member.type == "decorated_definition" and member_def is not None:
@@ -4087,6 +4115,23 @@ def _django_as_view_target(node: Node, source_bytes: bytes) -> Node | None:
     return fn_node.child_by_field_name("object")
 
 
+def _extract_http_method_names(node: Node, source_bytes: bytes) -> frozenset[str] | None:
+    """Return uppercased HTTP verbs from a literal ``http_method_names`` sequence, or ``None``."""
+    if node.type not in ("list", "tuple", "set"):
+        return None
+    verbs: set[str] = set()
+    for elem in node.named_children:
+        if elem.type == "comment":
+            continue
+        lit = _extract_string_literal(elem, source_bytes)
+        if lit is None:
+            return None
+        norm = lit.strip().lower()
+        if norm in HTTP_VERB_ATTRS:
+            verbs.add(norm.upper())
+    return frozenset(verbs) if verbs else None
+
+
 def _cbv_class_verbs(
     target_mod: str,
     target_name: str,
@@ -4094,14 +4139,19 @@ def _cbv_class_verbs(
 ) -> list[str]:
     """Derive concrete HTTP verbs from a Django/DRF/aiohttp CBV class hierarchy."""
     found: set[str] = set()
-    class_stack = [(target_mod, target_name)]
+    restriction: frozenset[str] | None = None
+    restriction_decided = False
     seen: set[tuple[str, str]] = set()
-    while class_stack:
-        cls_key = class_stack.pop()
+
+    def _walk(cls_key: tuple[str, str]) -> None:
+        nonlocal restriction, restriction_decided
         cls_facts = resolver.facts(cls_key[0])
         if cls_key in seen or cls_facts is None:
-            continue
+            return
         seen.add(cls_key)
+        if not restriction_decided and cls_key[1] in cls_facts.class_http_method_names:
+            restriction = cls_facts.class_http_method_names[cls_key[1]]
+            restriction_decided = True
         for m in cls_facts.class_methods.get(cls_key[1], ()):
             if m in HTTP_VERB_ATTRS:
                 found.add(m.upper())
@@ -4111,7 +4161,11 @@ def _cbv_class_verbs(
                 found.update(_DJANGO_CBV_DEFAULT_VERBS[base_short])
             base_target = resolver.resolve_django_symbol(cls_key[0], base)
             if base_target is not None and base_target[0] == "internal":
-                class_stack.append((base_target[1], base_target[2]))
+                _walk((base_target[1], base_target[2]))
+
+    _walk((target_mod, target_name))
+    if restriction is not None:
+        found &= restriction
     order = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
     ordered = [v for v in order if v in found]
     return ordered or ["ANY"]

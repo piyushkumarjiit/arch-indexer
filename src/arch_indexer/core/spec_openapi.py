@@ -15,6 +15,7 @@ import yaml
 from arch_indexer.core.auth_status import (
     AUTH_REASON_NO_GUARD_DECORATOR,
     AUTH_STATUS_NOT_DETERMINED,
+    AUTH_STATUS_OPTIONAL,
     AUTH_STATUS_PROTECTED,
     AUTH_STATUS_PUBLIC,
 )
@@ -648,10 +649,20 @@ class OpenAPIRouteSource:
                     op_id = op.get("operationId") if isinstance(op.get("operationId"), str) else ""
                     auth_syms = _extract_operation_auth_symbols(doc, op, sec_schemes)
                     raw_sec = op["security"] if "security" in op else doc.get("security")
+                    has_empty = isinstance(raw_sec, list) and any(
+                        isinstance(r, dict) and len(r) == 0 for r in raw_sec
+                    )
+                    has_scheme = isinstance(raw_sec, list) and any(
+                        isinstance(r, dict) and len(r) > 0 for r in raw_sec
+                    )
                     if auth_syms:
                         auth_status = AUTH_STATUS_PROTECTED
-                    elif isinstance(raw_sec, list) and len(raw_sec) == 0:
+                    elif isinstance(raw_sec, list) and (
+                        len(raw_sec) == 0 or (has_empty and not has_scheme)
+                    ):
                         auth_status = AUTH_STATUS_PUBLIC
+                    elif has_empty and has_scheme:
+                        auth_status = AUTH_STATUS_OPTIONAL
                     else:
                         auth_status = AUTH_STATUS_NOT_DETERMINED
                     spec_routes.append(
