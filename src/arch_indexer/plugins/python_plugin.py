@@ -1783,8 +1783,8 @@ class _ModuleFacts:
 
     # module-level class name -> defined method names
     class_methods: dict[str, set[str]] = field(default_factory=dict)
-    # module-level class name -> literal http_method_names restriction
-    class_http_method_names: dict[str, frozenset[str]] = field(default_factory=dict)
+    # module-level class name -> literal http_method_names restriction (None if dynamic)
+    class_http_method_names: dict[str, frozenset[str] | None] = field(default_factory=dict)
     # module-level ViewSet class name -> [(method_name, [verbs], detail, url_path)]
     drf_actions: dict[str, list[tuple[str, list[str], bool, str]]] = field(default_factory=dict)
     # DRF router.register(prefix, viewset) calls: (router_var, prefix, viewset_node, line)
@@ -2430,9 +2430,9 @@ def _gather_module_facts(
                                 and _get_node_text(left, source_bytes) == "http_method_names"
                                 and right is not None
                             ):
-                                parsed_verbs = _extract_http_method_names(right, source_bytes)
-                                if parsed_verbs is not None:
-                                    facts.class_http_method_names[cls_name] = parsed_verbs
+                                facts.class_http_method_names[cls_name] = _extract_http_method_names(
+                                    right, source_bytes
+                                )
                         continue
                     member_def = member.child_by_field_name("definition")
                     if member.type == "decorated_definition" and member_def is not None:
@@ -4141,18 +4141,18 @@ def _cbv_class_verbs(
     """Derive concrete HTTP verbs from a Django/DRF/aiohttp CBV class hierarchy."""
     found: set[str] = set()
     restriction: frozenset[str] | None = None
+    restriction_decided = False
     seen: set[tuple[str, str]] = set()
 
     def _walk(cls_key: tuple[str, str]) -> None:
-        nonlocal restriction
+        nonlocal restriction, restriction_decided
         cls_facts = resolver.facts(cls_key[0])
         if cls_key in seen or cls_facts is None:
             return
         seen.add(cls_key)
-        if restriction is None:
-            cand = cls_facts.class_http_method_names.get(cls_key[1])
-            if cand:
-                restriction = cand
+        if not restriction_decided and cls_key[1] in cls_facts.class_http_method_names:
+            restriction = cls_facts.class_http_method_names[cls_key[1]]
+            restriction_decided = True
         for m in cls_facts.class_methods.get(cls_key[1], ()):
             if m in HTTP_VERB_ATTRS:
                 found.add(m.upper())

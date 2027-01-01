@@ -262,3 +262,47 @@ urlpatterns = [
         row = by_route[route]
         assert row["auth_status"] is None
         assert row["auth_status_reason"] is None
+
+
+def test_dynamic_http_method_names_override_clears_base_and_prior_literal(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "pyproject.toml": '[project]\nname = "shop"\nversion = "0.1.0"\n'
+        'dependencies = ["django", "djangorestframework"]\n',
+        "shop/__init__.py": "",
+        "shop/settings.py": _SETTINGS,
+        "shop/views.py": """\
+from rest_framework import generics
+from rest_framework.views import APIView
+
+class BaseGetOnly(generics.RetrieveUpdateDestroyAPIView):
+    http_method_names = ["get"]
+
+class SubDynamicOverride(BaseGetOnly):
+    http_method_names = [*BaseGetOnly.http_method_names, "delete"]
+
+class ReassignedDynamic(generics.RetrieveUpdateDestroyAPIView):
+    http_method_names = ["get"]
+    http_method_names = [*APIView.http_method_names]
+""",
+        "shop/urls.py": """\
+from django.urls import path
+from shop import views
+
+urlpatterns = [
+    path("sub-dynamic/", views.SubDynamicOverride.as_view()),
+    path("reassigned-dynamic/", views.ReassignedDynamic.as_view()),
+]
+""",
+    }
+    _write_repo(tmp_path / "repo", files)
+    rows = _index_http_rows(tmp_path / "repo", tmp_path / "cache")
+
+    by_route: dict[str, set[str]] = {}
+    for row in rows:
+        by_route.setdefault(row["route_or_trigger"], set()).add(row["method"])
+
+    assert by_route["/sub-dynamic/"] == {"GET", "PUT", "PATCH", "DELETE"}
+    assert by_route["/reassigned-dynamic/"] == {"GET", "PUT", "PATCH", "DELETE"}
+
