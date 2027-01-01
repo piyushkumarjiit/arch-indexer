@@ -79,7 +79,10 @@ HOOKS = {*_CHOOSERS, *_CHECKS, *_ANSWERS, *_REPLACERS, *_EARLY}
 _RULE_NAMES = HOOKS | RULES | {"has_permission", "authenticate", "authenticated_users_only"}
 # What ``find`` looks up in DRF's own classes.
 _FOUND = {*_CHOOSERS, *RULES, "has_permission", "authenticate"}
-MUTATORS = r"(append|extend|insert|remove|pop|popitem|clear|sort|reverse|update|setdefault|__\w+__)"
+MUTATORS = (
+    r"(add|append|clear|difference_update|discard|extend|insert|intersection_update|pop|"
+    r"popitem|remove|reverse|setdefault|sort|symmetric_difference_update|update|__\w+__)"
+)
 # The one thing a ``dispatch()`` may do between DRF's answer and returning it.
 _DEBUG = r"if settings\.DEBUG:from django\.db import connection print\(f\"[^\"{]*(?:{(?:"
 _DEBUG += r"request\.method|request\.get_full_path\(\)|len\(connection\.queries\))}[^\"{]*)*\"\)"
@@ -374,6 +377,61 @@ def _targets(n: Node) -> list[Node]:
     return out
 
 
+def _param_names(fn: Node) -> list[str]:
+    """Return identifier names for simple, typed, or defaulted parameters of ``fn``."""
+    return [
+        _txt(_f(p, "name"))
+        if p.type in {"default_parameter", "typed_default_parameter"}
+        else _txt(_kids(p)[0])
+        if p.type == "typed_parameter" and _kids(p) and _kids(p)[0].type == "identifier"
+        else _txt(p)
+        if p.type == "identifier"
+        else ""
+        for p in _kids(_f(fn, "parameters"))
+    ]
+
+
+def _inside_none_resp_guard(n: Node, resp_name: str) -> bool:
+    """Whether ``n`` sits inside the consequence of ``if resp is None:`` or ``if not resp:``."""
+    guards = {f"{resp_name} is None", f"not {resp_name}"}
+    cur = n.parent
+    while cur is not None:
+        up = cur.parent
+        if (
+            cur.type == "block"
+            and up is not None
+            and up.type in {"if_statement", "elif_clause"}
+            and _f(up, "consequence") == cur
+            and flat(_f(up, "condition")) in guards
+        ):
+            return True
+        cur = up
+    return False
+
+
+def _is_plain_def(node: Node | None, decs: list[Node]) -> bool:
+    """Whether ``node`` is an undecorated ``def`` without calls in head or ``yield``/``await``."""
+    return (
+        node is not None
+        and not decs
+        and _txt(node).startswith("def ")
+        and not head(node, "call", "named_expression")
+        and not any(n.type in {"yield", "await"} for n in _walk(node))
+    )
+
+
+def _no_metaclass(c_node: Node) -> bool:
+    """Whether a class definition has no ``metaclass=`` or other keyword arg in bases."""
+    return not any(k.type == "keyword_argument" for k in _kids(_f(c_node, "superclasses")))
+
+
+_DISJOINT_MAPPER_EXCS = {
+    "django.http.Http404",
+    "django.db.IntegrityError",
+    "django.db.DatabaseError",
+}
+
+
 class DrfViews(PythonReader):
     """Python's class rules for DRF views, and the project's ``REST_FRAMEWORK`` settings."""
 
@@ -402,6 +460,7 @@ class DrfViews(PythonReader):
         self.writers: set[str] = set()  # functions that change what they are given
         self.spread: bool | None = None
         self.attrs: set[str] = set()  # names that are set on anything but ``self``
+        self.mutated_attrs: set[str] = set()  # names mutated in place on anything but ``self``
         self.own_writes: set[tuple[str, str]] = set()  # a method, and what it sets on ``self``
         self.called = {""}  # methods taken from anything but ``self`` and ``super()``
         self.defaults: dict[str, Items | None] = {}
@@ -577,6 +636,11 @@ class DrfViews(PythonReader):
                         self._write(of, name or "__dict__", n, fp, False)
                 elif shape == "attribute" and (not inside or _last(t) in RULES):
                     self._write(_f(t, "object"), _last(t), n, fp, inside)
+                elif shape == "attribute" and inside:
+                    of = _f(t, "object")
+                    owner_cls, _ = _method(n, re.sub(_OWN, r"\1\2", flat(of)))
+                    if not owner_cls:
+                        self.mutated_attrs |= {_last(t)} - RULES
             if n.type == "identifier" and re.fullmatch(r"(__)?(set|del)attr(__)?", _txt(n)) and up:
                 called = _f(up, "function") == whole
                 args = _kids(_f(up, "arguments")) if called else _kids(up)[1:]
@@ -1357,12 +1421,24 @@ class DrfViews(PythonReader):
         if cls is None or not cls[0]:
             return cls is not None and handler in _EXC_HANDLERS
         node, decs = self.definition(cls)
-        names = [_txt(p) for p in _kids(_f(node, "parameters"))]
-        plain = _txt(node).startswith("def ") and all(p.isidentifier() for p in names)
-        if decs or not plain or len(names) != 2 or not self.fixed(cls[1], cls[0], 1):
+        if not _is_plain_def(node, decs):
             return False
-        body = _kids(_f(node, "body"))
-        return body[-1].type == "return_statement" and self._keeps(body, cls[0], names, set())
+        names = _param_names(node)
+        if (
+            len(names) != 2
+            or not all(map(str.isidentifier, names))
+            or not self.fixed(cls[1], cls[0], 1)
+        ):
+            return False
+        body = [s for s in _kids(_f(node, "body")) if not only_text(s) and s.type != "comment"]
+        return (
+            bool(body)
+            and body[-1].type == "return_statement"
+            and (
+                self._keeps(body, cls[0], names, set())
+                or self._keeps_passthrough(body, cls[0], names)
+            )
+        )
 
     def _safe_standardized_errors(self) -> bool:
         """Validate ``drf_standardized_errors`` ``EXCEPTION_HANDLER_CLASS`` subclasses."""
@@ -1415,17 +1491,7 @@ class DrfViews(PythonReader):
             or any(n.type in {"yield", "await"} for n in _walk(fn))
         ):
             return False
-        params = _kids(_f(fn, "parameters"))
-        pnames = [
-            _txt(_f(p, "name"))
-            if p.type in {"default_parameter", "typed_default_parameter"}
-            else _txt(_kids(p)[0])
-            if p.type == "typed_parameter" and _kids(p) and _kids(p)[0].type == "identifier"
-            else _txt(p)
-            if p.type == "identifier"
-            else ""
-            for p in params
-        ]
+        pnames = _param_names(fn)
         if (
             len(pnames) != 2
             or not all(map(str.isidentifier, pnames))
@@ -1642,4 +1708,232 @@ class DrfViews(PythonReader):
                 held |= {into} if into.isidentifier() else set()
             if not fine:
                 return False
+        return True
+
+    def _is_drf_eh_call(self, n: Node | None, fp: str, exc_name: str, ctx_name: str) -> bool:
+        if n is None or n.type != "call":
+            return False
+        fn_txt = flat(_f(n, "function"))
+        return (
+            flat(_f(n, "arguments")) == f"({exc_name},{ctx_name})"
+            and self.cls_named(fn_txt, fp) == ("", "rest_framework.views.exception_handler")
+            and self.fixed(_txt(_f(n, "function")), fp, 1)
+        )
+
+    def _keeps_passthrough(self, body: list[Node], fp: str, names: list[str]) -> bool:
+        """Whether a project handler delegates once to DRF's ``exception_handler`` safely."""
+        exc_name, ctx_name = names
+        if any(
+            n.type == "attribute" and _txt(_f(n, "attribute")) == "status_code"
+            for s in body
+            for n in _walk(s)
+        ):
+            return False
+        eh_calls = sum(
+            n.type == "call"
+            and self.cls_named(flat(_f(n, "function")), fp)[1]
+            == "rest_framework.views.exception_handler"
+            for s in body
+            for n in _walk(s)
+        )
+        if eh_calls != 1:
+            return False
+        call_idx: int | None = None
+        resp_name: str | None = None
+        for idx, s in enumerate(body):
+            if s.type == "return_statement" and idx == len(body) - 1 and len(_kids(s)) == 1:
+                if self._is_drf_eh_call(_kids(s)[0], fp, exc_name, ctx_name):
+                    call_idx = idx
+                    break
+            elif s.type == "expression_statement" and len(_kids(s)) == 1:
+                a = _kids(s)[0]
+                left = _f(a, "left") if a.type == "assignment" and not _f(a, "type") else None
+                if (
+                    left is not None
+                    and left.type == "identifier"
+                    and _txt(left) not in names
+                    and self._is_drf_eh_call(_f(a, "right"), fp, exc_name, ctx_name)
+                ):
+                    call_idx = idx
+                    resp_name = _txt(left)
+                    break
+        if call_idx is None:
+            return False
+        for s in body[:call_idx]:
+            if s.type == "pass_statement":
+                continue
+            if s.type != "expression_statement" or len(_kids(s)) != 1:
+                return False
+            a = _kids(s)[0]
+            left, right = _f(a, "left"), _f(a, "right")
+            if (
+                a.type != "assignment"
+                or _f(a, "type") is not None
+                or left is None
+                or left.type != "identifier"
+                or _txt(left) != exc_name
+                or right is None
+                or right.type != "call"
+                or flat(_f(right, "arguments")) != f"({exc_name})"
+            ):
+                return False
+            fn_node = _f(right, "function")
+            if fn_node is None or fn_node.type not in {"identifier", "attribute"}:
+                return False
+            if not self._safe_exc_mapper(flat(fn_node), fp):
+                return False
+        after = body[call_idx + 1 :]
+        if resp_name is None:
+            return not after
+        if (
+            not after
+            or after[-1].type != "return_statement"
+            or flat(after[-1]) != f"return {resp_name}"
+        ):
+            return False
+        return all(self._safe_passthrough_stmt(s, resp_name, ctx_name) for s in after)
+
+    def _safe_passthrough_stmt(self, s: Node, resp_name: str, ctx_name: str) -> bool:
+        if _REACHES.search(_txt(s)):
+            return False
+        ctx_pat = re.compile(rf"\b(?:{re.escape(ctx_name)}|view)\b")
+        for n in _walk(s):
+            if n.type in {"lambda", "yield", "await", "named_expression"}:
+                return False
+            if n.type == "call":
+                fn_txt = flat(_f(n, "function"))
+                if re.search(r"(?:^|\.)\w*Response$", fn_txt):
+                    return False
+                if any(
+                    a.type == "identifier" and _txt(a) in {ctx_name, "view"}
+                    for a in _walk(_f(n, "arguments"))
+                ):
+                    return False
+            if n.type in {"assignment", "augmented_assignment", "delete_statement"} and any(
+                ctx_pat.search(_txt(t)) for t in _targets(n)
+            ):
+                return False
+            if (
+                n.type == "attribute"
+                and re.fullmatch(MUTATORS, _txt(_f(n, "attribute")))
+                and _txt(_f(n, "object")) in {ctx_name, "view"}
+            ):
+                return False
+            if n.type == "identifier" and _txt(n) == resp_name:
+                up = n.parent
+                if up is None:
+                    return False
+                allowed = (
+                    (up.type == "return_statement" and flat(up) == f"return {resp_name}")
+                    or (
+                        up.type == "attribute"
+                        and _f(up, "object") == n
+                        and _txt(_f(up, "attribute")) == "data"
+                    )
+                    or (
+                        up.type == "comparison_operator"
+                        and flat(up) in {f"{resp_name} is None", f"{resp_name} is not None"}
+                    )
+                    or (up.type == "not_operator" and flat(up) == f"not {resp_name}")
+                    or (up.type in {"if_statement", "elif_clause"} and _f(up, "condition") == n)
+                )
+                if not allowed:
+                    return False
+            if (
+                n.type == "return_statement"
+                and flat(n) != f"return {resp_name}"
+                and (
+                    flat(n) not in {"return", "return None"}
+                    or not _inside_none_resp_guard(n, resp_name)
+                )
+            ):
+                return False
+        return True
+
+    def _safe_exc_mapper(self, fn_name: str, fp: str) -> bool:
+        """Validate a same-repo ``exc = mapper(exc)`` helper."""
+        cls = self.cls_named(fn_name, fp)
+        if not cls[0]:
+            return False
+        node, decs = self.definition(cls)
+        if not _is_plain_def(node, decs):
+            return False
+        pnames = _param_names(node)
+        if len(pnames) != 1 or not pnames[0].isidentifier():
+            return False
+        p = pnames[0]
+        if (
+            not self.fixed(fn_name, fp, 1)
+            or not self.sole(cls)
+            or not self.fixed("isinstance", cls[0], 0)
+        ):
+            return False
+        body = [s for s in _kids(_f(node, "body")) if not only_text(s) and s.type != "comment"]
+        if not body or body[-1].type != "return_statement" or flat(body[-1]) != f"return {p}":
+            return False
+        for s in body[:-1]:
+            if s.type == "pass_statement":
+                continue
+            if s.type != "if_statement":
+                return False
+            for cur in (s, *s.children_by_field_name("alternative")):
+                if cur.type == "else_clause":
+                    return False
+                m = re.fullmatch(
+                    rf"isinstance\({re.escape(p)},([\w.]+)\)", flat(_f(cur, "condition"))
+                )
+                if not m:
+                    return False
+                t_name = m[1]
+                ecls = self.cls_named(t_name, cls[0])
+                if not ecls[0]:
+                    if not self.fixed(t_name, cls[0], 1):
+                        return False
+                    if ecls[1] in _DISJOINT_MAPPER_EXCS:
+                        continue
+                    if ecls[1] == "django.core.exceptions.PermissionDenied":
+                        conseq = [
+                            c
+                            for c in _kids(_f(cur, "consequence"))
+                            if not only_text(c) and c.type != "comment"
+                        ]
+                        if (
+                            len(conseq) != 1
+                            or conseq[0].type != "return_statement"
+                            or len(_kids(conseq[0])) != 1
+                            or not self._drf_lib_exc_call(_kids(conseq[0])[0], cls[0])
+                        ):
+                            return False
+                        continue
+                    return False
+                if not (ecls[0] == cls[0] or self.fixed(t_name, cls[0], 1)):
+                    return False
+                order = self.mro(ecls)
+                if order is None:
+                    return False
+                saw_builtin_exc = False
+                for c in order:
+                    if c[0]:
+                        c_node, c_decs = self.definition(c)
+                        if (
+                            c_node is None
+                            or c_decs
+                            or not self.sole(c)
+                            or self.set_from_outside(c)
+                            or not _no_metaclass(c_node)
+                        ):
+                            return False
+                        for b in _kids(_f(c_node, "superclasses")):
+                            b_txt = flat(b)
+                            b_cls = self.cls_named(b_txt, c[0])
+                            if b_cls[0]:
+                                continue
+                            if b_txt in {"Exception", "object"} and self.fixed(b_txt, c[0], 0):
+                                saw_builtin_exc = saw_builtin_exc or b_txt == "Exception"
+                                continue
+                            return False
+                    elif c[1] not in {"object", "Exception", "?"}:
+                        return False
+                if not saw_builtin_exc:
+                    return False
         return True

@@ -708,6 +708,201 @@ class DrfReader(DrfViews):
             return False
         return self.made(self.at(fp, _f(new, "function")))
 
+    def _resolve_permissions(self, cls: Cls, method: str, action: str | None) -> Items:
+        """Resolve ``get_permissions()`` in MRO order or fall back to ``permission_classes``."""
+        overrides = [
+            (c, node)
+            for c in self.mro(cls) or []
+            if c[0] and (node := self.own(c, "get_permissions")) is not None
+        ]
+        if not overrides:
+            return self.rule(cls, "permission_classes")
+        if any((hit := self.find(cls, name)) and hit[2] for name in ("action", "request")):
+            raise unread()
+
+        def _gp_at(idx: int) -> Items:
+            if idx >= len(overrides):
+                return self.rule(cls, "permission_classes")
+            c, fn = overrides[idx]
+            fp = c[0]
+            if self.appends(fp, fn):
+                return _gp_at(idx + 1)
+            body = [s for s in _kids(_f(fn, "body")) if not only_text(s) and s.type != "comment"]
+            has_else = bool(
+                body
+                and body[-1].type == "if_statement"
+                and any(
+                    c.type == "else_clause" for c in body[-1].children_by_field_name("alternative")
+                )
+            )
+            if (
+                not plain(fn)
+                or head(fn, "call", "named_expression")
+                or _txt(_f(fn, "parameters")) != "(self)"
+                or not body
+                or (not has_else and body[-1].type != "return_statement")
+                or any(s.type != "if_statement" for s in body[:-1])
+            ):
+                raise unread()
+            saw_method = False
+            for s in body if has_else else body[:-1]:
+                for cur in (s, *s.children_by_field_name("alternative")):
+                    if cur.type == "else_clause":
+                        stmts = [
+                            x
+                            for x in _kids(_f(cur, "body"))
+                            if not only_text(x) and x.type != "comment"
+                        ]
+                        if len(stmts) != 1 or stmts[0].type != "return_statement":
+                            raise unread()
+                        return self._gp_return(
+                            stmts[0], fp, saw_method, True, lambda: _gp_at(idx + 1)
+                        )
+                    matched, used_method = self._gp_cond(
+                        _f(cur, "condition"), cls, fp, method, action
+                    )
+                    saw_method = saw_method or used_method
+                    if matched:
+                        stmts = [
+                            x
+                            for x in _kids(_f(cur, "consequence"))
+                            if not only_text(x) and x.type != "comment"
+                        ]
+                        if len(stmts) != 1 or stmts[0].type != "return_statement":
+                            raise unread()
+                        return self._gp_return(
+                            stmts[0], fp, saw_method, False, lambda: _gp_at(idx + 1)
+                        )
+            return self._gp_return(body[-1], fp, saw_method, True, lambda: _gp_at(idx + 1))
+
+        return _gp_at(0)
+
+    def _gp_cond(
+        self, cond: Node | None, cls: Cls, fp: str, method: str, action: str | None
+    ) -> tuple[bool, bool]:
+        """Evaluate ``get_permissions()`` branch condition; return ``(matched, saw_method)``."""
+        if cond is None:
+            raise unread()
+        if cond.type == "parenthesized_expression":
+            return self._gp_cond(_kids(cond)[0], cls, fp, method, action)
+        if cond.type == "boolean_operator":
+            op = _txt(_f(cond, "operator"))
+            if op not in {"or", "and"}:
+                raise unread()
+            lv, lm = self._gp_cond(_f(cond, "left"), cls, fp, method, action)
+            rv, rm = self._gp_cond(_f(cond, "right"), cls, fp, method, action)
+            return (lv or rv if op == "or" else lv and rv), (lm or rm)
+        if cond.type != "comparison_operator" or len(_kids(cond)) != 2:
+            raise unread()
+        ops = [c.type for c in cond.children if not c.is_named]
+        op = "not in" if ops in (["not in"], ["not", "in"]) else ops[0] if len(ops) == 1 else ""
+        if op not in {"==", "!=", "in", "not in"}:
+            raise unread()
+        lhs, rhs = _kids(cond)
+        lhs_txt = flat(lhs)
+        if lhs_txt == "self.request.method":
+            if method == "ANY":
+                raise unread()
+            val, saw_m = method, True
+        elif lhs_txt == "self.action":
+            if action is None:
+                raise unread()
+            val, saw_m = action, False
+        else:
+            raise unread()
+        target = self._gp_rhs(rhs, cls)
+        if op in {"==", "!="}:
+            if not isinstance(target, str):
+                raise unread()
+            return (val == target if op == "==" else val != target), saw_m
+        if isinstance(target, str):
+            raise unread()
+        return (val in target if op == "in" else val not in target), saw_m
+
+    def _gp_rhs(self, rhs: Node, cls: Cls) -> str | list[str]:
+        """Evaluate literal string, string collection, or unmutated ``self.<ATTR>``."""
+        if _is_text(rhs):
+            try:
+                val = ast.literal_eval((rhs.text or b"").decode("utf-8", "replace"))
+            except (ValueError, SyntaxError) as exc:
+                raise unread() from exc
+            if isinstance(val, str):
+                return val
+            raise unread()
+        if rhs.type in {"list", "tuple", "set"}:
+            out: list[str] = []
+            for elem in _kids(rhs):
+                if not _is_text(elem):
+                    raise unread()
+                try:
+                    val = ast.literal_eval((elem.text or b"").decode("utf-8", "replace"))
+                except (ValueError, SyntaxError) as exc:
+                    raise unread() from exc
+                if not isinstance(val, str):
+                    raise unread()
+                out.append(val)
+            return out
+        if rhs.type == "attribute" and _txt(_f(rhs, "object")) == "self":
+            attr = _txt(_f(rhs, "attribute"))
+            if not attr or (attr.startswith("__") and attr.endswith("__")):
+                raise unread()
+            if attr in self.given or attr in self.attrs or attr in self.mutated_attrs:
+                raise unread()
+            hit = self.find(cls, attr)
+            if (
+                hit is None
+                or not hit[1][0]
+                or hit[2] is None
+                or any(self.set_from_outside(c) for c in self.mro(cls) or () if c[0])
+                or self._mutates_attr(cls, attr)
+            ):
+                raise unread()
+            if hit[2].type not in {"list", "tuple", "set"}:
+                raise unread()
+            return self._gp_rhs(hit[2], cls)
+        raise unread()
+
+    def _mutates_attr(self, cls: Cls, attr: str) -> bool:
+        """Whether any class in ``cls``'s MRO mutates or rebinds ``self.<attr>``/``cls.<attr>``."""
+        muts = MUTATORS.replace("(", "(?:", 1)
+        name = re.escape(attr)
+        pat = re.compile(
+            rf"(?:\bdel\b[^\n]*\b(?:self|cls)\s*\.\s*{name}\b"
+            rf"|\b(?:self|cls)\s*\.\s*{name}\s*(?:(?:\[[^\]]*\]\s*)?(?:[-+*|&^/@%]|//|\*\*|<<|>>)?=(?!=)"
+            rf"|\.\s*{muts}\b)"
+            rf"|\b(?:setattr|delattr)\s*\(\s*(?:self|cls)\s*,\s*['\"]{name}['\"]"
+            rf"|\b(?:self|cls)\s*\.\s*__dict__\b"
+            rf"|\bvars\s*\(\s*(?:self|cls)\s*\))"
+        )
+        for c in self.mro(cls) or ():
+            if c[0]:
+                node, _ = self.definition(c)
+                if node is not None and pat.search(_txt(node)):
+                    return True
+        return False
+
+    def _gp_return(self, ret: Node, fp: str, saw_method: bool, is_fallback: bool, next_gp) -> Items:
+        """Evaluate a ``get_permissions()`` return statement."""
+        val = _kids(ret)[0] if len(_kids(ret)) == 1 else None
+        if val is None:
+            raise unread()
+        if flat(val) == "super().get_permissions()":
+            if (is_fallback and saw_method) or not self.fixed("super", fp, 0):
+                raise unread()
+            return next_gp()
+        if val.type not in {"list", "tuple"}:
+            raise unread()
+        items: Items = []
+        for elem in _kids(val):
+            if elem.type != "call" or _kids(_f(elem, "arguments")):
+                raise unread()
+            fn = _f(elem, "function")
+            if fn is None or fn.type not in {"identifier", "attribute"}:
+                raise unread()
+            items.append(self.at(fp, fn))
+        self._perm_source = f"{fp}:{ret.start_point[0] + 1}"
+        return items
+
     def api_view(self, cls: Cls, decs: list[Node]) -> list[tuple[str, str, Node]] | None:
         """The rules given below ``@api_view``; ``None`` for a function without it."""
         names = [self.cls_named(_txt(_f(d, "function") or d), cls[0])[1] for d in decs]
@@ -790,12 +985,7 @@ class DrfReader(DrfViews):
             for a in self.rule(cls, "authentication_classes"):
                 if not self.stays_anonymous(a):
                     raise unread()
-            for c in self.mro(cls) or []:
-                node = self.own(c, "get_permissions") if c[0] else None
-                asked = [self.find(cls, name) for name in ("action", "request")] if node else []
-                if any(hit and hit[2] for hit in asked) or (node and not self.appends(c[0], node)):
-                    raise unread()
-            rules = self.rule(cls, "permission_classes")
+            rules = self._resolve_permissions(cls, method, action)
             if not all(self.made(p) for p in rules):
                 raise unread()  # DRF makes them all before it asks the first
             answer = self.combine(rules, method)
