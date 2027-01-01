@@ -42,6 +42,7 @@ from arch_indexer.mcp.audit_handlers import (
     handle_architecture_violations,
     handle_dead_routes,
 )
+from arch_indexer.mcp.compact_format import render_compact_reach
 from arch_indexer.mcp.flow_handler import FLOW_TRACE_SCHEMA, handle_flow_trace
 from arch_indexer.mcp.query_handlers import (
     API_INVENTORY_SCHEMA,
@@ -172,9 +173,10 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "reach",
         "description": (
-            "Trace call-graph reachability to/from entrypoints (with HTTP method, file:line, "
-            "login_status, login_proof) and edge proofs. Static call_edges only; dynamic edges "
-            "may be omitted."
+            "Find HTTP routes whose handlers transitively call a target symbol "
+            "(direction='backward', full or short name). Returns method, file:line, "
+            "login_status, login_proof, and shortest static call chain "
+            "(pass format='compact' for concise text)."
         ),
         "inputSchema": {
             "type": "object",
@@ -188,6 +190,7 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "max_depth": {"type": "integer", "default": 4},
                 "include_tests": {"type": "boolean", "default": False},
                 "limit": {"type": "integer", "default": 100},
+                "format": {"type": "string", "enum": ["compact", "json"], "default": "json"},
             },
             "required": ["target"],
         },
@@ -622,6 +625,9 @@ class ReadOnlyMcpHandlers:
         max_depth = _opt_int(arguments, "max_depth", 4, 0, 12)
         include_tests = _opt_bool(arguments, "include_tests", False)
         limit = _opt_int(arguments, "limit", 100, 1, 1000)
+        fmt = arguments.get("format", "json")
+        if fmt not in ("compact", "json"):
+            raise McpToolError("argument 'format' must be 'compact' or 'json'")
 
         store, resolved_root = self.open_store()
         stale_warn = staleness_warning(store.conn, resolved_root)
@@ -637,6 +643,8 @@ class ReadOnlyMcpHandlers:
             }
             if stale_warn is not None:
                 empty_payload["staleness_warning"] = stale_warn
+            if fmt == "compact":
+                return render_compact_reach({**empty_payload, "max_depth": max_depth})
             return empty_payload
 
         depths, edges = _bfs_call_edges(
@@ -673,6 +681,8 @@ class ReadOnlyMcpHandlers:
             callee_key="callee",
             kind_keys=("edge_kind", "kind"),
         )
+        if fmt == "compact":
+            return render_compact_reach(payload)
         return payload
 
     def _handle_blast_radius(self, arguments: Mapping[str, Any]) -> dict[str, Any]:

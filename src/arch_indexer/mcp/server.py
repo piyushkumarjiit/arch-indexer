@@ -129,6 +129,12 @@ class McpStdioServer:
                     "name": self.server_name,
                     "version": self.server_version,
                 },
+                "instructions": (
+                    "arch-indexer answers architecture questions from a static index. "
+                    "For route/auth inventory tasks, start with api_inventory (compact, inline). "
+                    "To find which HTTP endpoints reach a function, call "
+                    'reach(target=<symbol>, direction="backward") before reading code.'
+                ),
             }
         if method == "ping":
             return {}

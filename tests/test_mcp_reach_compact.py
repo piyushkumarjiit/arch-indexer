@@ -1,0 +1,323 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Tests for PR-3: action-first reach schema, compact reach, and initialize.instructions."""
+
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from arch_indexer.core.config import get_repo_cache_id
+from arch_indexer.core.store import IndexStore
+from arch_indexer.mcp import McpToolError, ReadOnlyMcpHandlers, serve_stdio
+
+
+def _seed_reach_compact_repo(tmp_path: Path) -> tuple[Path, Path]:
+    repo = tmp_path / "repo"
+    cache_dir = tmp_path / "cache"
+    (repo / "src" / "api").mkdir(parents=True)
+    (repo / "src" / "svc").mkdir(parents=True)
+    (repo / "src" / "api" / "routes.py").write_text("# routes\n", encoding="utf-8")
+    (repo / "src" / "svc" / "orders.py").write_text("# orders\n", encoding="utf-8")
+
+    store = IndexStore(cache_dir / "repos" / get_repo_cache_id(repo) / "index.db")
+    try:
+        store.insert_files(
+            [
+                {
+                    "path": "src/api/routes.py",
+                    "module": "mod:api",
+                    "language": "python",
+                    "sha256": "f1",
+                    "line_count": 50,
+                    "tier": "tree-sitter",
+                },
+                {
+                    "path": "src/svc/orders.py",
+                    "module": "mod:svc",
+                    "language": "python",
+                    "sha256": "f2",
+                    "line_count": 30,
+                    "tier": "tree-sitter",
+                },
+            ]
+        )
+        store.insert_symbols(
+            [
+                {
+                    "fqname": "app.api.routes.create_order",
+                    "name": "create_order",
+                    "kind": "function",
+                    "file_path": "src/api/routes.py",
+                    "start_line": 10,
+                    "end_line": 18,
+                    "start_col": 0,
+                    "end_col": 1,
+                    "body_sha256": "s1",
+                },
+                {
+                    "fqname": "app.api.routes.cli_sync",
+                    "name": "cli_sync",
+                    "kind": "function",
+                    "file_path": "src/api/routes.py",
+                    "start_line": 22,
+                    "end_line": 28,
+                    "start_col": 0,
+                    "end_col": 1,
+                    "body_sha256": "s2",
+                },
+                {
+                    "fqname": "app.svc.orders.save_order",
+                    "name": "save_order",
+                    "kind": "function",
+                    "file_path": "src/svc/orders.py",
+                    "start_line": 5,
+                    "end_line": 15,
+                    "start_col": 0,
+                    "end_col": 1,
+                    "body_sha256": "s3",
+                },
+                {
+                    "fqname": "app.svc.orders.orphan_fn",
+                    "name": "orphan_fn",
+                    "kind": "function",
+                    "file_path": "src/svc/orders.py",
+                    "start_line": 20,
+                    "end_line": 24,
+                    "start_col": 0,
+                    "end_col": 1,
+                    "body_sha256": "s4",
+                },
+            ]
+        )
+        store.insert_entrypoints(
+            [
+                {
+                    "kind": "http",
+                    "name": "create_order",
+                    "method": "POST",
+                    "route_or_trigger": "/api/orders",
+                    "file_path": "src/api/routes.py",
+                    "line": 10,
+                    "symbol_fqname": "app.api.routes.create_order",
+                    "auth_symbols_json": '["login_required"]',
+                    "auth_status": "protected",
+                    "auth_evidence": '["src/api/routes.py:9"]',
+                    "confidence": "verified",
+                    "rule_id": "django_url",
+                },
+                {
+                    "kind": "cli",
+                    "name": "cli_sync",
+                    "method": "",
+                    "route_or_trigger": "sync_orders",
+                    "file_path": "src/api/routes.py",
+                    "line": 22,
+                    "symbol_fqname": "app.api.routes.cli_sync",
+                    "auth_symbols_json": "[]",
+                    "confidence": "verified",
+                    "rule_id": "cli_cmd",
+                },
+            ]
+        )
+        store.replace_call_edges(
+            [
+                {
+                    "caller_fqname": "app.api.routes.create_order",
+                    "callee_fqname": "app.svc.orders.save_order",
+                    "file_path": "src/api/routes.py",
+                    "line": 12,
+                    "edge_kind": "direct",
+                },
+                {
+                    "caller_fqname": "app.api.routes.cli_sync",
+                    "callee_fqname": "app.svc.orders.save_order",
+                    "file_path": "src/api/routes.py",
+                    "line": 25,
+                    "edge_kind": "direct",
+                },
+            ]
+        )
+    finally:
+        store.close()
+    return repo, cache_dir
+
+
+def _run_stdio(repo: Path, cache_dir: Path, frames: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    stdin = io.StringIO("\n".join(json.dumps(f) for f in frames) + "\n")
+    stdout = io.StringIO()
+    rc = serve_stdio(repo, cache_dir=cache_dir, stdin=stdin, stdout=stdout)
+    assert rc == 0
+    return [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+
+
+def test_reach_compact_renders_routes_chains_non_http_empty_and_stale(tmp_path: Path) -> None:
+    repo, cache_dir = _seed_reach_compact_repo(tmp_path)
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir, default_format="compact")
+    try:
+        res = handlers.dispatch(
+            "reach",
+            {"target": "save_order", "direction": "backward", "format": "compact"},
+        )
+        assert res["found"] is True
+        assert res["format"] == "compact"
+        assert res["route_count"] == 1
+        assert res["node_count"] == 3
+        assert res["edge_count"] == 2
+        assert res["estimated_tokens"] >= 1
+        text = res["text"]
+        assert "# reach target=save_order direction=backward max_depth=4 seeds=1 routes=1" in text
+        assert "POST /api/orders | auth=protected(" in text
+        assert "routes.create_order @ src/api/routes.py:10 | hops=1" in text
+        assert "  chain: routes.create_order -> orders.save_order" in text
+        assert "# non_http:" in text
+        assert "[cli] sync_orders | routes.cli_sync @ src/api/routes.py:22 | hops=1" in text
+
+        # Zero HTTP routes case (symbol exists, no callers)
+        empty_res = handlers.dispatch(
+            "reach",
+            {"target": "orphan_fn", "direction": "backward", "format": "compact"},
+        )
+        assert empty_res["found"] is True
+        assert empty_res["route_count"] == 0
+        assert (
+            "(no reaching HTTP routes found in static call graph at max_depth=4)"
+            in empty_res["text"]
+        )
+
+        # Unresolved symbol case
+        miss_res = handlers.dispatch(
+            "reach",
+            {"target": "does_not_exist_xyz", "direction": "backward", "format": "compact"},
+        )
+        assert miss_res["found"] is False
+        assert miss_res["route_count"] == 0
+        assert (
+            "(no reaching HTTP routes found in static call graph at max_depth=4)"
+            in miss_res["text"]
+        )
+
+        # Staleness warning surfaces as ! stale:
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True
+        )
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True)
+        subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+        stale_store = IndexStore(cache_dir / "repos" / get_repo_cache_id(repo) / "index.db")
+        try:
+            stale_store.set_meta("created_at_commit", "0" * 40)
+        finally:
+            stale_store.close()
+        stale_res = handlers.dispatch(
+            "reach",
+            {"target": "save_order", "direction": "backward", "format": "compact"},
+        )
+        assert "staleness_warning" in stale_res
+        assert "! stale:" in stale_res["text"]
+    finally:
+        handlers.close()
+
+
+def test_reach_default_stays_json_and_rejects_invalid_format(tmp_path: Path) -> None:
+    repo, cache_dir = _seed_reach_compact_repo(tmp_path)
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir, default_format="compact")
+    try:
+        direct = handlers.dispatch("reach", {"target": "save_order", "direction": "backward"})
+        assert "nodes" in direct and "edges" in direct and "text" not in direct
+
+        with pytest.raises(McpToolError):
+            handlers.dispatch(
+                "reach",
+                {"target": "save_order", "direction": "backward", "format": "xml"},
+            )
+    finally:
+        handlers.close()
+
+    responses = _run_stdio(
+        repo,
+        cache_dir,
+        [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "reach",
+                    "arguments": {"target": "save_order", "direction": "backward"},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "reach",
+                    "arguments": {
+                        "target": "save_order",
+                        "direction": "backward",
+                        "format": "compact",
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "reach",
+                    "arguments": {"target": "save_order", "format": "xml"},
+                },
+            },
+        ],
+    )
+    # Default over stdio is still JSON
+    parsed_default = json.loads(responses[0]["result"]["content"][0]["text"])
+    assert parsed_default["found"] is True
+    assert "nodes" in parsed_default
+
+    # Opt-in format="compact" unwraps plain text over stdio
+    compact_text = responses[1]["result"]["content"][0]["text"]
+    assert compact_text.startswith("# reach target=save_order ")
+    assert "POST /api/orders |" in compact_text
+
+    # Invalid format returns -32602
+    assert responses[2]["error"]["code"] == -32602
+
+
+def test_tool_schemas_budget_and_reach_action_first(tmp_path: Path) -> None:
+    repo, cache_dir = _seed_reach_compact_repo(tmp_path)
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir, default_format="compact")
+    try:
+        schemas = handlers.tool_schemas()
+        serialized = json.dumps(schemas)
+        assert len(serialized) < 6500, f"tools/list too large: {len(serialized)} chars"
+        by_name = {s["name"]: s for s in schemas}
+        reach_schema = by_name["reach"]
+        desc = reach_schema["description"]
+        assert desc.startswith("Find HTTP routes")
+        for term in ("login_status", "login_proof", "static"):
+            assert term in desc.lower()
+        assert reach_schema["inputSchema"]["properties"]["format"]["default"] == "json"
+        assert reach_schema["inputSchema"]["properties"]["max_depth"]["default"] == 4
+    finally:
+        handlers.close()
+
+
+def test_initialize_returns_concise_instructions(tmp_path: Path) -> None:
+    repo, cache_dir = _seed_reach_compact_repo(tmp_path)
+    responses = _run_stdio(
+        repo,
+        cache_dir,
+        [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}],
+    )
+    instructions = responses[0]["result"].get("instructions")
+    assert isinstance(instructions, str) and instructions.strip()
+    assert len(instructions) <= 300
+    assert "api_inventory" in instructions
+    assert "reach" in instructions
