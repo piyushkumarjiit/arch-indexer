@@ -450,7 +450,14 @@ class DrfReader(DrfViews):
                         branch = _kids(_f(cur, "body"))
                     else:
                         cond = self._eval_expr(
-                            _f(cur, "condition"), fp, env, self_name, cls_attrs, helpers, depth, steps
+                            _f(cur, "condition"),
+                            fp,
+                            env,
+                            self_name,
+                            cls_attrs,
+                            helpers,
+                            depth,
+                            steps,
                         )
                         if cond is _UNK:
                             return True, _UNK

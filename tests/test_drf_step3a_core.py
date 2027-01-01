@@ -523,9 +523,9 @@ class CustomHandler(ExceptionHandler):
         return super().convert_known_exceptions(exc)
 """
     assert (
-        _statuses(
-            _make_app(tmp_path / "eh", settings_eh, views_eh, {"proj/handlers.py": bad_eh})
-        )[("/api/items/", "GET")]
+        _statuses(_make_app(tmp_path / "eh", settings_eh, views_eh, {"proj/handlers.py": bad_eh}))[
+            ("/api/items/", "GET")
+        ]
         == "not_determined"
     )
 
