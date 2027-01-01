@@ -29,6 +29,12 @@ from arch_indexer.core.auth_resolver import (
 
 # A class: ``(module, name)`` in the project, or ``("", dotted name)`` in a library.
 Cls = tuple[str, str]
+
+
+def _is_library_cls(c: Val) -> bool:
+    return c.kind == "cls" and not c.data[0] and c.data[1] != "?"
+
+
 Decorated = tuple[Node | None, list[Node]]
 Given = tuple[str, list[tuple[str, Node]]]  # the module and arguments of an ``as_view()`` call
 DRF = "rest_framework."
@@ -85,6 +91,24 @@ _LOGS |= {"expression_statement", "parenthesized_expression", "conditional_expre
 _LOGS |= {"true", "false", "none", "comment"}
 # Refusals of DRF that come after the permission check, so never from it.
 _LATE_ERRORS = {"rest_framework.exceptions.Throttled", "rest_framework.exceptions.ValidationError"}
+_DRF_EXCS = {
+    f"{DRF}exceptions.{name}"
+    for name in (
+        "APIException",
+        "ValidationError",
+        "ParseError",
+        "AuthenticationFailed",
+        "NotAuthenticated",
+        "PermissionDenied",
+        "NotFound",
+        "MethodNotAllowed",
+        "NotAcceptable",
+        "UnsupportedMediaType",
+        "Throttled",
+    )
+}
+_STD_ERR_HANDLER = "drf_standardized_errors.handler.exception_handler"
+_STD_ERR_BASE = "drf_standardized_errors.handler.ExceptionHandler"
 # Library exception handlers whose source was read: they keep the status of the refusal.
 _EXC_HANDLERS = {
     "rest_framework.views.exception_handler",
@@ -373,6 +397,7 @@ class DrfViews(PythonReader):
         self.quiet = _words("type:request Request Response HttpResponse")  # their objects change
         self.modules: set[str] = set()
         self.renamed = {"AnonymousUser", "HttpResponse"}  # and names given by ``import ... as``
+        self._settings_text = ""
         self.handed: set[str] = set()  # classes passed on, and what strings end with
         self.writers: set[str] = set()  # functions that change what they are given
         self.spread: bool | None = None
@@ -823,6 +848,11 @@ class DrfViews(PythonReader):
                 reads = up.type in {"call", "attribute", "except_clause", "raise_statement", "type"}
                 reads = reads or up.type == "decorator"
                 reads = reads or (up.type == "keyword_argument" and _f(up, "name") == n)
+                reads = reads or (
+                    up.type == "comparison_operator"
+                    and any(c.type in {"in", "not in"} for c in up.children if not c.is_named)
+                    and _kids(up)[-1] == n
+                )
                 if whose and whose.type == "call":
                     asks = _txt(_f(whose, "function"))
                     reads = asks == "isinstance" or (
@@ -850,6 +880,33 @@ class DrfViews(PythonReader):
                     binds += up.type == "assignment" and _f(up, "left") == n
             self.soles[cls] = kept and binds == 1
         return self.soles[cls]
+
+    def set_from_outside(self, cls: Cls) -> bool:
+        """Whether any project module assigns or deletes an attribute on ``cls[1]``."""
+        cls_b = cls[1].encode()
+        muts = MUTATORS.replace("(", "(?:", 1)
+        for fp, raw in self.texts.items():
+            if cls_b not in raw:
+                continue
+            names = [cls[1]]
+            for n in _walk(self.trees[fp]):
+                if n.type == "import_from_statement":
+                    for c in n.children_by_field_name("name"):
+                        if c.type == "aliased_import" and flat(_f(c, "name")) == cls[1]:
+                            names.append(_txt(_f(c, "alias")))
+            for raw_name in names:
+                name = re.escape(raw_name)
+                if re.search(
+                    rf"(?:\bdel\b[^\n]*\b{name}\s*\.\s*\w+"
+                    rf"|\b{name}\s*\.\s*\w+\s*(?:(?:\[[^\]]*\]\s*)?(?:[-+*|&^/@%]|//|\*\*|<<|>>)?=(?!=)"
+                    rf"|\.\s*{muts}\b)"
+                    rf"|\b(?:setattr|delattr)\s*\(\s*(?:[\w.]+\.)?{name}\b"
+                    rf"|\b{name}\s*\.\s*__dict__\b"
+                    rf"|\bvars\s*\(\s*(?:[\w.]+\.)?{name}\s*\))".encode(),
+                    raw,
+                ):
+                    return True
+        return False
 
     # -- overrides -------------------------------------------------------------------------
 
@@ -996,8 +1053,27 @@ class DrfViews(PythonReader):
                 user = up.parent
                 if item != key or user is None or user.type == "comparison_operator":
                     continue
-                if user.type == "assignment" and _f(user, "left") == up and top(user):
-                    out.append(self._classes(fp, _f(user, "right")))
+                if user.type == "assignment" and _f(user, "left") == up:
+                    if top(user):
+                        rhs = _f(user, "right")
+                        got = (
+                            self._renderer_items(fp, rhs)
+                            if item == "DEFAULT_RENDERER_CLASSES"
+                            else self._classes(fp, rhs)
+                        )
+                        out.append(got)
+                    elif item == "DEFAULT_RENDERER_CLASSES" and self._renderer_branch_ok(
+                        fp, user, _txt(up)
+                    ):
+                        out.append(self._renderer_items(fp, _f(user, "right")))
+                    else:
+                        out.append(None)
+                elif (
+                    item == "DEFAULT_RENDERER_CLASSES"
+                    and (got := self._renderer_update(fp, user, _txt(up), frozenset())) is not None
+                    and (top(user) or self._in_debug_if(fp, user))
+                ):
+                    more.extend(got)
                 elif (
                     key == "DEFAULT_AUTHENTICATION_CLASSES" and user.type == "augmented_assignment"
                 ):
@@ -1023,10 +1099,217 @@ class DrfViews(PythonReader):
         if None in keys:
             return None
         if key in keys:
-            return self._classes(
-                fp, dict(zip(keys, pairs, strict=True))[key].child_by_field_name("value")
-            )
+            val_node = dict(zip(keys, pairs, strict=True))[key].child_by_field_name("value")
+            if key == "DEFAULT_RENDERER_CLASSES":
+                return self._renderer_items(fp, val_node)
+            return self._classes(fp, val_node)
         return Items([Val("cls", ("", PERMS + "AllowAny"))] if "PERM" in key else [])
+
+    def _is_safe_renderers(self, items: Items | None) -> bool:
+        return items is not None and all(_is_library_cls(c) for c in items)
+
+    def _renderer_items(
+        self, fp: str, node: Node | None, seen: frozenset[str] = frozenset()
+    ) -> Items | None:
+        """Evaluate ``DEFAULT_RENDERER_CLASSES`` expressions without running project code."""
+        if node is None:
+            return None
+        if node.type == "parenthesized_expression":
+            return self._renderer_items(fp, _kids(node)[0], seen)
+        if node.type == "binary_operator" and _txt(_f(node, "operator")) == "+":
+            a = self._renderer_items(fp, _f(node, "left"), seen)
+            b = self._renderer_items(fp, _f(node, "right"), seen)
+            return Items([*a, *b]) if a is not None and b is not None else None
+        if node.type in {"list", "tuple"}:
+            out = Items()
+            for c in _kids(node):
+                if c.type == "list_splat":
+                    part = self._renderer_items(fp, _kids(c)[0], seen)
+                else:
+                    part = self._classes(fp, c)
+                if not self._is_safe_renderers(part):
+                    return None
+                out.extend(part or ())
+            return out
+        if node.type == "identifier":
+            var = _txt(node)
+            if var in seen or var in self.patched or var in self.attrs:
+                return None
+            return self._renderer_var(fp, var, seen | {var})
+        got = self._classes(fp, node)
+        return got if self._is_safe_renderers(got) else None
+
+    def _renderer_update(
+        self, fp: str, node: Node, target: str, seen: frozenset[str]
+    ) -> Items | None:
+        """Items added by ``= +``, ``+=``, ``.extend(...)``, or ``.append(...)``."""
+        e = (
+            _kids(node)[0]
+            if node.type == "expression_statement" and len(_kids(node)) == 1
+            else node
+        )
+        if e.type == "assignment" and flat(_f(e, "left")) == target:
+            rhs = _f(e, "right")
+            while rhs is not None and rhs.type == "parenthesized_expression":
+                rhs = _kids(rhs)[0]
+            if (
+                rhs is not None
+                and rhs.type == "binary_operator"
+                and _txt(_f(rhs, "operator")) == "+"
+            ):
+                left, right = _f(rhs, "left"), _f(rhs, "right")
+                while left is not None and left.type == "parenthesized_expression":
+                    left = _kids(left)[0]
+                while right is not None and right.type == "parenthesized_expression":
+                    right = _kids(right)[0]
+                if left is not None and flat(left) == target:
+                    return self._renderer_items(fp, right, seen)
+                if right is not None and flat(right) == target:
+                    return self._renderer_items(fp, left, seen)
+            return self._renderer_items(fp, rhs, seen)
+        if e.type == "augmented_assignment" and flat(_f(e, "left")) == target:
+            if _txt(_f(e, "operator")) != "+=":
+                return None
+            return self._renderer_items(fp, _f(e, "right"), seen)
+        call = e.parent if e.type == "attribute" and e.parent and e.parent.type == "call" else e
+        if call.type == "call" and flat(_f(call, "function")) in {
+            f"{target}.extend",
+            f"{target}.append",
+        }:
+            args = _kids(_f(call, "arguments"))
+            if len(args) != 1:
+                return None
+            if flat(_f(call, "function")).endswith(".extend"):
+                return self._renderer_items(fp, args[0], seen)
+            got = self._classes(fp, args[0])
+            return got if self._is_safe_renderers(got) else None
+        return None
+
+    def _in_debug_if(self, fp: str, user: Node) -> bool:
+        """Whether ``user`` is inside a top-level ``if DEBUG:`` / ``if settings.DEBUG:`` block."""
+        cur = user.parent
+        while cur is not None and cur.type != "if_statement":
+            cur = cur.parent
+        return (
+            cur is not None
+            and cur.parent == self.trees[fp]
+            and flat(_f(cur, "condition")) in {"DEBUG", "settings.DEBUG"}
+            and _f(cur, "alternative") is None
+        )
+
+    def _renderer_branch_ok(self, fp: str, user: Node, target: str) -> bool:
+        """Whether ``user`` is inside a safe top-level ``if DEBUG:`` or ``if ... else ...``."""
+        if self._in_debug_if(fp, user):
+            return True
+        cur = user.parent
+        while cur is not None and cur.type != "if_statement":
+            cur = cur.parent
+        if cur is None or cur.parent != self.trees[fp]:
+            return False
+        alt = _f(cur, "alternative")
+        if alt is None or alt.type != "else_clause":
+            return False
+        for block in (_f(cur, "consequence"), _f(alt, "body")):
+            stmts = [s for s in _kids(block) if not only_text(s) and s.type != "comment"]
+            if not stmts or not all(
+                s.type == "expression_statement"
+                and (e := _kids(s)[0]).type == "assignment"
+                and flat(_f(e, "left")) == target
+                and self._renderer_items(fp, _f(e, "right")) is not None
+                for s in stmts
+            ):
+                return False
+        return True
+
+    def _renderer_var(self, fp: str, var: str, seen: frozenset[str]) -> Items | None:
+        """Resolve a module variable used for ``DEFAULT_RENDERER_CLASSES``."""
+        var_b = var.encode()
+        muts = MUTATORS.replace("(", "(?:", 1)
+        for m, raw in self.texts.items():
+            if m == fp or var_b not in raw:
+                continue
+            names = [var]
+            for n in _walk(self.trees[m]):
+                if n.type == "import_from_statement":
+                    for c in n.children_by_field_name("name"):
+                        if c.type == "aliased_import" and flat(_f(c, "name")) == var:
+                            names.append(_txt(_f(c, "alias")))
+            for raw_name in names:
+                name = re.escape(raw_name)
+                if re.search(
+                    rf"(?:\b{name}\s*(?:\.\s*\w+\s*)?(?:(?:\[[^\]]*\]\s*)?(?:[-+*|&^/@%]|//|\*\*|<<|>>)?=(?!=)"
+                    rf"|\.\s*{muts}\b)"
+                    rf"|\bdel\b[^\n]*\b{name}\b)".encode(),
+                    raw,
+                ):
+                    return None
+        acc: Items | None = None
+        pat = re.compile(rf"\b{re.escape(var)}\b")
+        for s in _kids(self.trees[fp]):
+            if only_text(s) or s.type in {"comment", "pass_statement"} or not pat.search(_txt(s)):
+                continue
+            if s.type == "expression_statement" and len(_kids(s)) == 1:
+                e = _kids(s)[0]
+                if e.type == "assignment" and flat(_f(e, "left")) == var:
+                    acc = self._renderer_items(fp, _f(e, "right"), seen)
+                    if acc is None:
+                        return None
+                    continue
+                if (
+                    e.type == "assignment"
+                    and flat(_f(e, "left")) == "REST_FRAMEWORK"
+                    and _f(e, "right") is not None
+                    and _f(e, "right").type == "dictionary"
+                ):
+                    pairs = _kids(_f(e, "right"))
+                    rf_ok = all(
+                        _key(_f(p, "key")) == "DEFAULT_RENDERER_CLASSES" or not pat.search(_txt(p))
+                        for p in pairs
+                    )
+                    if rf_ok:
+                        continue
+                if (
+                    e.type == "assignment"
+                    and _f(e, "left") is not None
+                    and _f(e, "left").type == "subscript"
+                    and flat(_f(e, "left")).startswith("REST_FRAMEWORK[")
+                    and _key(_kids(_f(e, "left"))[-1]) == "DEFAULT_RENDERER_CLASSES"
+                    and flat(_f(e, "right")) == var
+                ):
+                    continue
+                if (got := self._renderer_update(fp, e, var, seen)) is not None and acc is not None:
+                    acc = Items([*acc, *got])
+                    continue
+                return None
+            if s.type == "if_statement":
+                alt = _f(s, "alternative")
+                if flat(_f(s, "condition")) in {"DEBUG", "settings.DEBUG"} and alt is None:
+                    stmts = [
+                        c
+                        for c in _kids(_f(s, "consequence"))
+                        if not only_text(c) and c.type != "comment"
+                    ]
+                    if not stmts or acc is None:
+                        return None
+                    for c in stmts:
+                        if (got := self._renderer_update(fp, c, var, seen)) is None:
+                            return None
+                        acc = Items([*acc, *got])
+                    continue
+                if alt is not None and alt.type == "else_clause":
+                    branches: list[Items] = []
+                    for blk in (_f(s, "consequence"), _f(alt, "body")):
+                        stmts = [c for c in _kids(blk) if not only_text(c) and c.type != "comment"]
+                        if len(stmts) != 1:
+                            return None
+                        got = self._renderer_update(fp, stmts[0], var, seen)
+                        if got is None:
+                            return None
+                        branches.append(got)
+                    acc = branches[0]
+                    continue
+            return None
+        return acc
 
     def _classes(self, fp: str, node: Node | None) -> Items | None:
         """The classes in a settings list, given by name or as dotted strings."""
@@ -1044,6 +1327,11 @@ class DrfViews(PythonReader):
         """Whether a stranger is ``AnonymousUser``, and a refusal is answered with an error."""
         if self.safe is None:
             text = "\n".join((self.trees[fp].text or b"").decode() for fp in self.settings)
+            self._settings_text = text
+            all_text = "\n".join(raw.decode(errors="replace") for raw in self.texts.values() if raw)
+            if re.search(r"\bEXCEPTION_FORMATTER_CLASS\b", all_text):
+                self.safe = False
+                return False
             strange = re.search(
                 r"UNAUTHENTICATED_USER\b(?!\W+django\.contrib\.auth\.models\.AnonymousUser\b)"
                 r"|UNAUTHENTICATED_TOKEN\b(?!\W+None\b)",
@@ -1053,7 +1341,7 @@ class DrfViews(PythonReader):
             for key in (f"DEFAULT_{name.upper()}" for name in HELPERS):
                 for v in (v for fp in self.settings for v in self._settings_values(fp, key)):
                     readable = readable and v is not None
-                    readable = readable and all(c.kind == "cls" and not c.data[0] for c in v or [])
+                    readable = readable and all(_is_library_cls(c) for c in v or [])
             # The name must be a whole string: an expression around it may choose another.
             whole = r"EXCEPTION_HANDLER\b(?:[\"']\s*:\s*[\"']([\w.]+)[\"']\s*[,}]"
             whole += r"|[\"']\]\s*=\s*[\"']([\w.]+)[\"'][ \t]*(?:#.*)?(?:\n|$))?"
@@ -1063,6 +1351,8 @@ class DrfViews(PythonReader):
 
     def _reports(self, handler: str) -> bool:
         """Whether an exception handler never answers a refusal without an error status."""
+        if handler == _STD_ERR_HANDLER:
+            return self._safe_standardized_errors()
         cls = self.dotted(handler) if "." in handler else None
         if cls is None or not cls[0]:
             return cls is not None and handler in _EXC_HANDLERS
@@ -1073,6 +1363,249 @@ class DrfViews(PythonReader):
             return False
         body = _kids(_f(node, "body"))
         return body[-1].type == "return_statement" and self._keeps(body, cls[0], names, set())
+
+    def _safe_standardized_errors(self) -> bool:
+        """Validate ``drf_standardized_errors`` ``EXCEPTION_HANDLER_CLASS`` subclasses."""
+        all_text = "\n".join(raw.decode(errors="replace") for raw in self.texts.values() if raw)
+        if re.search(r"\bEXCEPTION_FORMATTER_CLASS\b", all_text):
+            return False
+        if not re.search(r"\bEXCEPTION_HANDLER_CLASS\b", all_text):
+            return True
+        pat = (
+            r"EXCEPTION_HANDLER_CLASS\b(?:[\"']\s*:\s*[\"']([\w.]+)[\"']\s*[,}]"
+            r"|[\"']\]\s*=\s*[\"']([\w.]+)[\"'][ \t]*(?:#.*)?(?:\n|$))?"
+        )
+        found = re.findall(pat, all_text)
+        if not found or any(not (a or b) for a, b in found):
+            return False
+        for a, b in found:
+            cname = a or b
+            cls = self.dotted(cname) if "." in cname else None
+            if cls and cls[0] and self.definition(cls)[0] is None:
+                cls = self.cls_named(cls[1], cls[0])
+            if cls is None or not cls[0]:
+                return False
+            order = self.mro(cls)
+            if order is None:
+                return False
+            libs = [c[1] for c in order if not c[0] and c[1] != "object"]
+            if libs != [_STD_ERR_BASE]:
+                return False
+            for c in [c for c in order if c[0]]:
+                node, decs = self.definition(c)
+                if node is None or decs or not self.sole(c) or self.set_from_outside(c):
+                    return False
+                for s in _kids(_f(node, "body")):
+                    if only_text(s) or s.type in {"comment", "pass_statement"}:
+                        continue
+                    if (
+                        s.type == "function_definition"
+                        and _txt(_f(s, "name")) == "convert_known_exceptions"
+                        and self._safe_convert_known_exceptions(s, c[0])
+                    ):
+                        continue
+                    return False
+        return True
+
+    def _safe_convert_known_exceptions(self, fn: Node, fp: str) -> bool:
+        """Validate ``ExceptionHandler.convert_known_exceptions(self, exc)``."""
+        if (
+            not _txt(fn).startswith("def ")
+            or head(fn, "call", "named_expression")
+            or any(n.type in {"yield", "await"} for n in _walk(fn))
+        ):
+            return False
+        params = _kids(_f(fn, "parameters"))
+        pnames = [
+            _txt(_f(p, "name"))
+            if p.type in {"default_parameter", "typed_default_parameter"}
+            else _txt(_kids(p)[0])
+            if p.type == "typed_parameter" and _kids(p) and _kids(p)[0].type == "identifier"
+            else _txt(p)
+            if p.type == "identifier"
+            else ""
+            for p in params
+        ]
+        if (
+            len(pnames) != 2
+            or not all(map(str.isidentifier, pnames))
+            or not self.fixed("super", fp, 0)
+        ):
+            return False
+        body = [s for s in _kids(_f(fn, "body")) if not only_text(s) and s.type != "comment"]
+        if not body or body[-1].type != "return_statement":
+            return False
+        if flat(body[-1]) != f"return super().convert_known_exceptions({pnames[1]})":
+            return False
+        tracked = {pnames[1]}
+        return all(self._safe_cke_stmt(s, fp, pnames[1], tracked) for s in body[:-1])
+
+    def _safe_cke_stmt(self, s: Node, fp: str, exc_name: str, tracked: set[str]) -> bool:
+        if only_text(s) or s.type in {"comment", "pass_statement"}:
+            return True
+        if s.type == "if_statement":
+            for cur in (s, *s.children_by_field_name("alternative")):
+                if cur.type == "else_clause":
+                    stmts = _kids(_f(cur, "body"))
+                    branch_vars = set(tracked)
+                    if not all(self._safe_cke_stmt(c, fp, exc_name, branch_vars) for c in stmts):
+                        return False
+                    break
+                ecls = self._cke_cond(_f(cur, "condition"), fp, exc_name)
+                if ecls is None:
+                    return False
+                conseq = _f(cur, "consequence")
+                if ecls[0] or ecls[1] not in _LATE_ERRORS or re.search(r"\bglobal\b", _txt(conseq)):
+                    branch_vars = set(tracked)
+                    if not all(
+                        self._safe_cke_stmt(c, fp, exc_name, branch_vars) for c in _kids(conseq)
+                    ):
+                        return False
+            return True
+        e = _kids(s)[0] if s.type == "expression_statement" and len(_kids(s)) == 1 else s
+        if e.type == "return_statement" and len(_kids(e)) == 1:
+            return self._drf_lib_exc_call(_kids(e)[0], fp)
+        if e.type == "assignment" and not _f(e, "type"):
+            left, right = _f(e, "left"), _f(e, "right")
+            if left is not None and left.type == "attribute":
+                obj = _f(left, "object")
+                if (
+                    obj is not None
+                    and obj.type == "identifier"
+                    and _txt(obj) in tracked
+                    and _txt(_f(left, "attribute")) == "status_code"
+                ):
+                    return self._is_4xx(right, fp)
+            if left is not None and left.type == "identifier":
+                vname = _txt(left)
+                if (
+                    vname == exc_name
+                    and right is not None
+                    and right.type == "identifier"
+                    and _txt(right) in tracked
+                ):
+                    return True
+                if self._drf_lib_exc_call(right, fp):
+                    tracked.add(vname)
+                    return True
+        return False
+
+    def _cke_cond(self, cond: Node | None, fp: str, exc_name: str) -> Cls | None:
+        """Match ``isinstance(exc, T)`` or ``isinstance(exc, T) and exc.a ==/!= (exc.b|lit)``."""
+        if cond is None:
+            return None
+        if cond.type == "parenthesized_expression":
+            return self._cke_cond(_kids(cond)[0], fp, exc_name)
+        if cond.type == "boolean_operator" and _txt(_f(cond, "operator")) == "and":
+            ecls = self._cke_cond(_f(cond, "left"), fp, exc_name)
+            right = _f(cond, "right")
+            if ecls is None or right is None or any(n.type == "call" for n in _walk(right)):
+                return None
+            if right.type == "parenthesized_expression":
+                right = _kids(right)[0]
+            if right.type != "comparison_operator" or len(_kids(right)) != 2:
+                return None
+            ops = [c.type for c in right.children if not c.is_named]
+            lhs, rhs = _kids(right)
+            if ops not in (["=="], ["!="]) or not re.fullmatch(
+                rf"{re.escape(exc_name)}\.\w+", flat(lhs)
+            ):
+                return None
+            rok = bool(re.fullmatch(rf"{re.escape(exc_name)}\.\w+", flat(rhs))) or (
+                rhs.type in {"string", "integer", "float", "true", "false", "none"}
+                and not any(c.type == "interpolation" for c in _kids(rhs))
+            )
+            return ecls if rok else None
+        m = re.fullmatch(rf"isinstance\({re.escape(exc_name)},([\w.]+)\)", flat(cond))
+        if not m or not self.fixed("isinstance", fp, 0):
+            return None
+        ecls = self.cls_named(m[1], fp)
+        if ecls[0]:
+            ok = self.sole(ecls) and (ecls[0] == fp or self.fixed(m[1], fp, 1))
+        else:
+            ok = ecls[1] != "?" and self.fixed(m[1], fp, 1)
+        return ecls if ok else None
+
+    def _module_attr_rebound(self, fp: str, attr: str) -> bool:
+        """Whether another project module imports ``fp`` as a module object and writes ``attr``."""
+        pkg, _, last = fp.rpartition(".")
+        last_b = last.encode()
+        for m, raw in self.texts.items():
+            if last_b not in raw:
+                continue
+            text = raw.decode(errors="replace")
+            if re.search(r"\b(?:sys\.modules|importlib)\b", text):
+                return True
+            aliases: set[str] = set()
+            for n in _walk(self.trees[m]):
+                if n.type == "import_statement":
+                    for c in n.children_by_field_name("name"):
+                        orig = flat(_f(c, "name")) if c.type == "aliased_import" else flat(c)
+                        alias = _txt(_f(c, "alias")) if c.type == "aliased_import" else orig
+                        if orig == fp or fp.endswith("." + orig):
+                            aliases.add(alias)
+                        elif fp.startswith(orig + "."):
+                            aliases.add(f"{alias}.{fp.removeprefix(orig + '.')}")
+                elif n.type == "import_from_statement":
+                    mod = flat(_f(n, "module_name"))
+                    if mod.startswith(".") or (pkg and (mod == pkg or pkg.endswith("." + mod))):
+                        for c in n.children_by_field_name("name"):
+                            orig = flat(_f(c, "name")) if c.type == "aliased_import" else flat(c)
+                            alias = _txt(_f(c, "alias")) if c.type == "aliased_import" else orig
+                            if orig == last:
+                                aliases.add(alias)
+            for a in aliases:
+                ea, eattr = re.escape(a), re.escape(attr)
+                if re.search(
+                    rf"\b{ea}\s*\.\s*{eattr}\s*(?:[-+*|&^/@%]|//|\*\*|<<|>>)?=(?!=)"
+                    rf"|\bdel\b[^\n]*\b{ea}\s*\.\s*{eattr}\b"
+                    rf"|\b(?:setattr|delattr)\s*\(\s*{ea}\b"
+                    rf"|\b{ea}\s*\.\s*__dict__\b|\bvars\s*\(\s*{ea}\s*\)",
+                    text,
+                ):
+                    return True
+        return False
+
+    def _is_4xx(self, n: Node | None, fp: str) -> bool:
+        if n is None:
+            return False
+        if n.type == "integer":
+            return bool(re.fullmatch(r"4\d\d", _txt(n)))
+        if n.type == "attribute":
+            attr = _txt(_f(n, "attribute"))
+            obj_txt = flat(_f(n, "object"))
+            if not attr.startswith("HTTP_4") or attr in self.attrs:
+                return False
+            if self.cls_named(obj_txt, fp) == ("", f"{DRF}status") and self.fixed(obj_txt, fp, 1):
+                return True
+            if obj_txt != "status":
+                return False
+            mod = re.escape(DRF.rstrip("."))
+            pat = rf"from {mod} import[ (](\w+,)*status\b(?! as)"
+            direct = any(re.match(pat, flat(k)) for k in _kids(self.trees[fp]))
+            return (
+                direct
+                and self.fixed(obj_txt, fp, 1, True)
+                and not self._module_attr_rebound(fp, obj_txt)
+            )
+        return False
+
+    def _drf_lib_exc_call(self, call: Node | None, fp: str) -> bool:
+        if call is None or call.type != "call":
+            return False
+        fn_txt = flat(_f(call, "function"))
+        mod, lib = self.cls_named(fn_txt, fp)
+        if mod or lib not in _DRF_EXCS or not self.fixed(fn_txt, fp, 1):
+            return False
+        args = _f(call, "arguments")
+        for n in _walk(args):
+            if n.type in {"lambda", "yield", "await", "named_expression"}:
+                return False
+            if n.type == "call" and not (
+                flat(_f(n, "function")) == "str" and self.fixed("str", fp, 0)
+            ):
+                return False
+        return True
 
     def _keeps(self, body: list[Node], fp: str, names: list[str], held: set[str]) -> bool:
         """Whether each statement has a shape that is known to leave a refusal an error.
