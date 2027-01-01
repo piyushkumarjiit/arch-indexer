@@ -1273,3 +1273,43 @@ class ItemView(APIView):
         ]
         == "not_determined"
     )
+
+
+@pytest.mark.parametrize(
+    "signature",
+    [
+        "def is_allowed(request: evil()):",
+        "def is_allowed(request=evil()):",
+        "def is_allowed(request) -> evil():",
+        "def is_allowed(request=(x := 1)):",
+    ],
+)
+def test_refuses_helper_rejects_header_call_and_walrus(tmp_path: Path, signature: str) -> None:
+    settings = """
+REST_FRAMEWORK = {
+    "DEFAULT_PERMISSION_CLASSES": ["proj.views.Perm"],
+}
+"""
+    views = f"""
+from rest_framework.permissions import BasePermission
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+def evil():
+    return object
+
+{signature}
+    return request.user.is_authenticated
+
+class Perm(BasePermission):
+    def has_permission(self, request, view):
+        return is_allowed(request)
+
+class ItemView(APIView):
+    def get(self, request):
+        return Response({{}})
+"""
+    assert (
+        _statuses(_make_app(tmp_path, settings, views))[("/api/items/", "GET")]
+        == "not_determined"
+    )

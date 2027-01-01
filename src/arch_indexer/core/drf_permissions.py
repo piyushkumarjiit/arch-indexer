@@ -811,7 +811,12 @@ class DrfReader(DrfViews):
 def plain(fn: Node) -> bool:
     """Whether ``fn`` is a ``def`` without a decorator that runs its body when it is called."""
     lazy = any(n.type in {"yield", "await"} for n in _walk(fn))
-    return fn.type == "function_definition" and _txt(fn).startswith("def ") and not lazy
+    return (
+        fn.type == "function_definition"
+        and _txt(fn).startswith("def ")
+        and not lazy
+        and not head(fn, "call", "named_expression")
+    )
 
 
 def _quits(s: Node) -> bool:
