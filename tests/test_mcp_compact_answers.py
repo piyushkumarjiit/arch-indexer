@@ -405,7 +405,10 @@ def test_compact_early_returns_respect_token_budget_with_long_warnings(tmp_path:
             "unread_files_json",
             json.dumps(
                 [
-                    {"file": f"very/long/nested/package/path/module_{i}.py", "reason": "syntax_errors"}
+                    {
+                        "file": f"very/long/nested/package/path/with/extra/depth/module_{i}.py",
+                        "reason": "syntax_errors",
+                    }
                     for i in range(4)
                 ]
             ),
@@ -415,7 +418,7 @@ def test_compact_early_returns_respect_token_budget_with_long_warnings(tmp_path:
     graph_data = json.loads(graph_path.read_text(encoding="utf-8"))
     graph_data["coverage_diagnostics"] = [
         {
-            "unit_id": f"python:very/long/nested/unit/path/service_{i}",
+            "unit_id": f"python:very/long/nested/unit/path/with/extra/depth/service_{i}",
             "reason": "low_route_coverage_across_multiple_controllers",
             "framework": "django",
         }
