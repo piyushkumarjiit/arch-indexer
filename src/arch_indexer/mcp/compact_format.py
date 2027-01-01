@@ -710,8 +710,8 @@ def render_compact_reach(
     non_http_rows.sort(key=lambda r: (r[0], r[1], r[2], r[3]))
 
     head_lines = [
-        f"# reach target={target} direction={direction} max_depth={max_depth} "
-        f"seeds={len(seeds)} routes={len(http_rows)} nodes={len(nodes)} edges={len(edges)}"
+        f"# reach {target} dir={direction} depth={max_depth} "
+        f"routes={len(http_rows)} nodes={len(nodes)} edges={len(edges)}"
     ]
     if isinstance(stale_warn, str) and stale_warn.strip():
         head_lines.append(f"! stale: {stale_warn.strip()}")
@@ -720,10 +720,21 @@ def render_compact_reach(
     for depth, method, route, file_line, fq, ep in http_rows:
         auth = _format_auth_inline(ep, "")
         handler = _short_handler(fq)
-        block = [f"{method or 'HTTP'} {route} | {auth} | {handler} @ {file_line} | hops={depth}"]
         chain = _shortest_call_chain(fq, seed_set, edges, direction)
-        if chain:
-            block.append(f"  chain: {' -> '.join(_short_handler(c) for c in chain)}")
+        if len(chain) >= 2 and chain[0] == fq:
+            block = [
+                f"{method or 'HTTP'} {route} | {auth} | {handler} @ {file_line}",
+                f"  -> {' -> '.join(_short_handler(c) for c in chain[1:])}",
+            ]
+        elif len(chain) >= 2 and chain[-1] == fq:
+            block = [
+                f"{method or 'HTTP'} {route} | {auth} | {handler} @ {file_line}",
+                f"  <- {' <- '.join(_short_handler(c) for c in reversed(chain[:-1]))}",
+            ]
+        else:
+            block = [
+                f"{method or 'HTTP'} {route} | {auth} | {handler} @ {file_line} | hops={depth}"
+            ]
         http_blocks.append(block)
 
     non_http_blocks: list[list[str]] = []

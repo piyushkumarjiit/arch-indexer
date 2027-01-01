@@ -170,10 +170,10 @@ def test_reach_compact_renders_routes_chains_non_http_empty_and_stale(tmp_path: 
         assert res["edge_count"] == 2
         assert res["estimated_tokens"] >= 1
         text = res["text"]
-        assert "# reach target=save_order direction=backward max_depth=4 seeds=1 routes=1" in text
+        assert "# reach save_order dir=backward depth=4 routes=1" in text
         assert "POST /api/orders | auth=protected(" in text
-        assert "routes.create_order @ src/api/routes.py:10 | hops=1" in text
-        assert "  chain: routes.create_order -> orders.save_order" in text
+        assert "routes.create_order @ src/api/routes.py:10" in text
+        assert "  -> orders.save_order" in text
         assert "# non_http:" in text
         assert "[cli] sync_orders | routes.cli_sync @ src/api/routes.py:22 | hops=1" in text
 
@@ -283,7 +283,7 @@ def test_reach_default_stays_json_and_rejects_invalid_format(tmp_path: Path) -> 
 
     # Opt-in format="compact" unwraps plain text over stdio
     compact_text = responses[1]["result"]["content"][0]["text"]
-    assert compact_text.startswith("# reach target=save_order ")
+    assert compact_text.startswith("# reach save_order ")
     assert "POST /api/orders |" in compact_text
 
     # Invalid format returns -32602
@@ -333,7 +333,7 @@ def test_reach_compact_preserves_max_depth_zero(tmp_path: Path) -> None:
         )
         assert res["max_depth"] == 0
         assert res["route_count"] == 0
-        assert "max_depth=0 " in res["text"]
+        assert "depth=0 " in res["text"]
         assert "(no reaching HTTP routes found in static call graph at max_depth=0)" in res["text"]
     finally:
         handlers.close()
@@ -410,3 +410,100 @@ def test_reach_compact_non_http_truncation_no_dangling_header_or_overcount() -> 
     text_b = rendered_at_header["text"]
     assert "# non_http:" not in text_b
     assert f"(1 items omitted to fit max_tokens={max_tokens_boundary})" in text_b
+
+
+def test_reach_compact_chain_omits_redundant_handler_and_hops() -> None:
+    from arch_indexer.mcp.compact_format import render_compact_reach
+
+    # Multi-hop backward omits handler and hops= on the route line
+    backward_payload = {
+        "target": "save_order",
+        "found": True,
+        "direction": "backward",
+        "max_depth": 4,
+        "seeds": ["app.svc.orders.save_order"],
+        "nodes": [
+            {
+                "fqname": "app.api.routes.create_order",
+                "depth": 2,
+                "entrypoints": [
+                    {
+                        "kind": "http",
+                        "method": "POST",
+                        "route_or_trigger": "/api/orders",
+                        "file_line": "src/api/routes.py:10",
+                        "login_status": "protected",
+                    }
+                ],
+            }
+        ],
+        "edges": [
+            {"caller": "app.api.routes.create_order", "callee": "app.svc.orders.validate"},
+            {"caller": "app.svc.orders.validate", "callee": "app.svc.orders.save_order"},
+        ],
+    }
+    b_text = render_compact_reach(backward_payload)["text"]
+    assert (
+        "routes.create_order @ src/api/routes.py:10\n  -> orders.validate -> orders.save_order"
+        in b_text
+    )
+    assert "hops=" not in b_text
+
+    # Forward direction uses <- without repeating the handler
+    forward_payload = {
+        "target": "create_order",
+        "found": True,
+        "direction": "forward",
+        "max_depth": 4,
+        "seeds": ["app.api.routes.create_order"],
+        "nodes": [
+            {
+                "fqname": "app.svc.orders.save_order",
+                "depth": 1,
+                "entrypoints": [
+                    {
+                        "kind": "http",
+                        "method": "POST",
+                        "route_or_trigger": "/api/internal/save",
+                        "file_line": "src/svc/orders.py:5",
+                        "login_status": "public",
+                    }
+                ],
+            }
+        ],
+        "edges": [
+            {"caller": "app.api.routes.create_order", "callee": "app.svc.orders.save_order"},
+        ],
+    }
+    f_text = render_compact_reach(forward_payload)["text"]
+    assert "orders.save_order @ src/svc/orders.py:5\n  <- routes.create_order" in f_text
+    assert "hops=" not in f_text
+
+    # Direct (0-hop) entrypoint keeps hops=0 and emits no chain line
+    direct_payload = {
+        "target": "create_order",
+        "found": True,
+        "direction": "backward",
+        "max_depth": 4,
+        "seeds": ["app.api.routes.create_order"],
+        "nodes": [
+            {
+                "fqname": "app.api.routes.create_order",
+                "depth": 0,
+                "entrypoints": [
+                    {
+                        "kind": "http",
+                        "method": "POST",
+                        "route_or_trigger": "/api/orders",
+                        "file_line": "src/api/routes.py:10",
+                        "login_status": "protected",
+                    }
+                ],
+            }
+        ],
+        "edges": [],
+    }
+    d_text = render_compact_reach(direct_payload)["text"]
+    assert "routes.create_order @ src/api/routes.py:10 | hops=0" in d_text
+    assert "  ->" not in d_text
+    assert "  <-" not in d_text
