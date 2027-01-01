@@ -728,17 +728,24 @@ class DrfReader(DrfViews):
             if self.appends(fp, fn):
                 return _gp_at(idx + 1)
             body = [s for s in _kids(_f(fn, "body")) if not only_text(s) and s.type != "comment"]
+            has_else = bool(
+                body
+                and body[-1].type == "if_statement"
+                and any(
+                    c.type == "else_clause" for c in body[-1].children_by_field_name("alternative")
+                )
+            )
             if (
                 not plain(fn)
                 or head(fn, "call", "named_expression")
                 or _txt(_f(fn, "parameters")) != "(self)"
                 or not body
-                or body[-1].type != "return_statement"
+                or (not has_else and body[-1].type != "return_statement")
                 or any(s.type != "if_statement" for s in body[:-1])
             ):
                 raise unread()
             saw_method = False
-            for s in body[:-1]:
+            for s in body if has_else else body[:-1]:
                 for cur in (s, *s.children_by_field_name("alternative")):
                     if cur.type == "else_clause":
                         stmts = [
@@ -749,7 +756,7 @@ class DrfReader(DrfViews):
                         if len(stmts) != 1 or stmts[0].type != "return_statement":
                             raise unread()
                         return self._gp_return(
-                            stmts[0], fp, saw_method, False, lambda: _gp_at(idx + 1)
+                            stmts[0], fp, saw_method, True, lambda: _gp_at(idx + 1)
                         )
                     matched, used_method = self._gp_cond(
                         _f(cur, "condition"), cls, fp, method, action
@@ -839,7 +846,7 @@ class DrfReader(DrfViews):
             attr = _txt(_f(rhs, "attribute"))
             if not attr or (attr.startswith("__") and attr.endswith("__")):
                 raise unread()
-            if attr in self.given or attr in self.attrs:
+            if attr in self.given or attr in self.attrs or attr in self.mutated_attrs:
                 raise unread()
             hit = self.find(cls, attr)
             if (

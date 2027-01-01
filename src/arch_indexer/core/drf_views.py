@@ -457,6 +457,7 @@ class DrfViews(PythonReader):
         self.writers: set[str] = set()  # functions that change what they are given
         self.spread: bool | None = None
         self.attrs: set[str] = set()  # names that are set on anything but ``self``
+        self.mutated_attrs: set[str] = set()  # names mutated in place on anything but ``self``
         self.own_writes: set[tuple[str, str]] = set()  # a method, and what it sets on ``self``
         self.called = {""}  # methods taken from anything but ``self`` and ``super()``
         self.defaults: dict[str, Items | None] = {}
@@ -636,7 +637,7 @@ class DrfViews(PythonReader):
                     of = _f(t, "object")
                     owner_cls, _ = _method(n, re.sub(_OWN, r"\1\2", flat(of)))
                     if not owner_cls:
-                        self.attrs |= {_last(t)} - RULES
+                        self.mutated_attrs |= {_last(t)} - RULES
             if n.type == "identifier" and re.fullmatch(r"(__)?(set|del)attr(__)?", _txt(n)) and up:
                 called = _f(up, "function") == whole
                 args = _kids(_f(up, "arguments")) if called else _kids(up)[1:]
