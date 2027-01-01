@@ -1313,3 +1313,79 @@ class ItemView(APIView):
         _statuses(_make_app(tmp_path, settings, views))[("/api/items/", "GET")]
         == "not_determined"
     )
+
+
+@pytest.mark.parametrize(
+    "prod_settings",
+    [
+        'from proj.settings import *\nDRF_STANDARDIZED_ERRORS = {"EXCEPTION_FORMATTER_CLASS": "proj.fmt.CustomFormatter"}\n',
+        'from proj.settings import *\nDRF_STANDARDIZED_ERRORS = {"EXCEPTION_HANDLER_CLASS": "proj.handlers.BadHandler"}\n',
+    ],
+)
+def test_std_errors_split_settings_rejects_formatter_and_bad_handler(
+    tmp_path: Path, prod_settings: str
+) -> None:
+    settings = """
+REST_FRAMEWORK = {
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "EXCEPTION_HANDLER": "drf_standardized_errors.handler.exception_handler",
+}
+"""
+    views = """
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class ItemView(APIView):
+    def get(self, request):
+        return Response({})
+"""
+    handlers = """
+from drf_standardized_errors.handler import ExceptionHandler
+
+class BadHandler(ExceptionHandler):
+    def run(self):
+        return None
+"""
+    assert (
+        _statuses(
+            _make_app(
+                tmp_path,
+                settings,
+                views,
+                extra={"proj/prod_settings.py": prod_settings, "proj/handlers.py": handlers},
+            )
+        )[("/api/items/", "GET")]
+        == "not_determined"
+    )
+
+
+@pytest.mark.parametrize(
+    "prod_settings",
+    [
+        'from proj.settings import DEFAULT_RENDERER_CLASSES\nDEFAULT_RENDERER_CLASSES.append("proj.renderers.CustomRenderer")\n',
+        'from proj.settings import DEFAULT_RENDERER_CLASSES as R\nR.append("proj.renderers.CustomRenderer")\n',
+        'from proj.settings import DEFAULT_RENDERER_CLASSES\nDEFAULT_RENDERER_CLASSES += ["proj.renderers.CustomRenderer"]\n',
+    ],
+)
+def test_renderer_var_rejects_cross_module_mutation(tmp_path: Path, prod_settings: str) -> None:
+    settings = """
+DEFAULT_RENDERER_CLASSES = ["rest_framework.renderers.JSONRenderer"]
+REST_FRAMEWORK = {
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_RENDERER_CLASSES": DEFAULT_RENDERER_CLASSES,
+}
+"""
+    views = """
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class ItemView(APIView):
+    def get(self, request):
+        return Response({})
+"""
+    assert (
+        _statuses(
+            _make_app(tmp_path, settings, views, extra={"proj/prod_settings.py": prod_settings})
+        )[("/api/items/", "GET")]
+        == "not_determined"
+    )

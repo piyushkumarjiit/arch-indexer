@@ -1223,6 +1223,26 @@ class DrfViews(PythonReader):
 
     def _renderer_var(self, fp: str, var: str, seen: frozenset[str]) -> Items | None:
         """Resolve a module variable used for ``DEFAULT_RENDERER_CLASSES``."""
+        var_b = var.encode()
+        muts = MUTATORS.replace("(", "(?:", 1)
+        for m, raw in self.texts.items():
+            if m == fp or var_b not in raw:
+                continue
+            names = [var]
+            for n in _walk(self.trees[m]):
+                if n.type == "import_from_statement":
+                    for c in n.children_by_field_name("name"):
+                        if c.type == "aliased_import" and flat(_f(c, "name")) == var:
+                            names.append(_txt(_f(c, "alias")))
+            for raw_name in names:
+                name = re.escape(raw_name)
+                if re.search(
+                    rf"(?:\b{name}\s*(?:\.\s*\w+\s*)?(?:(?:\[[^\]]*\]\s*)?(?:[-+*|&^/@%]|//|\*\*|<<|>>)?=(?!=)"
+                    rf"|\.\s*{muts}\b)"
+                    rf"|\bdel\b[^\n]*\b{name}\b)".encode(),
+                    raw,
+                ):
+                    return None
         acc: Items | None = None
         pat = re.compile(rf"\b{re.escape(var)}\b")
         for s in _kids(self.trees[fp]):
@@ -1308,7 +1328,8 @@ class DrfViews(PythonReader):
         if self.safe is None:
             text = "\n".join((self.trees[fp].text or b"").decode() for fp in self.settings)
             self._settings_text = text
-            if re.search(r"\bEXCEPTION_FORMATTER_CLASS\b", text):
+            all_text = "\n".join(raw.decode(errors="replace") for raw in self.texts.values() if raw)
+            if re.search(r"\bEXCEPTION_FORMATTER_CLASS\b", all_text):
                 self.safe = False
                 return False
             strange = re.search(
@@ -1345,13 +1366,16 @@ class DrfViews(PythonReader):
 
     def _safe_standardized_errors(self) -> bool:
         """Validate ``drf_standardized_errors`` ``EXCEPTION_HANDLER_CLASS`` subclasses."""
-        if not re.search(r"\bEXCEPTION_HANDLER_CLASS\b", self._settings_text):
+        all_text = "\n".join(raw.decode(errors="replace") for raw in self.texts.values() if raw)
+        if re.search(r"\bEXCEPTION_FORMATTER_CLASS\b", all_text):
+            return False
+        if not re.search(r"\bEXCEPTION_HANDLER_CLASS\b", all_text):
             return True
         pat = (
             r"EXCEPTION_HANDLER_CLASS\b(?:[\"']\s*:\s*[\"']([\w.]+)[\"']\s*[,}]"
             r"|[\"']\]\s*=\s*[\"']([\w.]+)[\"'][ \t]*(?:#.*)?(?:\n|$))?"
         )
-        found = re.findall(pat, self._settings_text)
+        found = re.findall(pat, all_text)
         if not found or any(not (a or b) for a, b in found):
             return False
         for a, b in found:
