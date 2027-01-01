@@ -330,3 +330,85 @@ jobs:
         with:
           name: benchmark-nightly-csharp
           path: benchmarks/results/nightly-csharp.json
+
+      - name: Run SCIP conformance benchmark
+        if: success() || failure()
+        run: |
+          python - <<'PY'
+          import json, os, subprocess, sys
+          from pathlib import Path
+          from arch_indexer.core.config import RepoCachePaths, get_cache_dir
+          from arch_indexer.core.toolchain import check_tool_status
+
+          out_path = Path("benchmarks/results/nightly-scip-conformance.json")
+          out_path.parent.mkdir(parents=True, exist_ok=True)
+          scip_cache = get_cache_dir()
+          indexers = {
+              name: check_tool_status(name, cache_dir=scip_cache).installed
+              for name in ("scip-python", "scip-typescript", "scip-dotnet")
+          }
+          runnable = [k for k in ("scip-python", "scip-typescript") if indexers[k]]
+          scratch = Path("/tmp/arch-indexer-bench")
+          repos_dir = scratch / "repos"
+          if not runnable:
+              reason = (
+                  "No offline-runnable SCIP indexers installed on runner "
+                  "(scip-python/scip-typescript absent; scip-dotnet requires online mode). "
+                  "Skipped without installing toolchains."
+              )
+              payload = {"status": "skipped", "reason": reason, "indexers": indexers, "repos": {}}
+              print(reason)
+          elif not repos_dir.is_dir():
+              reason = f"Core benchmark scratch repos not found: {repos_dir}"
+              payload = {"status": "skipped", "reason": reason, "indexers": indexers, "repos": {}}
+              print(reason)
+          else:
+              scip_root = Path("/tmp/arch-indexer-bench-scip")
+              results = {}
+              for repo_dir in sorted(p for p in repos_dir.iterdir() if p.is_dir()):
+                  slug = repo_dir.name
+                  fast_db = RepoCachePaths.from_repo(repo_dir, scratch / "cache" / slug).index_db
+                  if not fast_db.is_file():
+                      results[slug] = {"status": "skipped", "reason": f"missing {fast_db}"}
+                      continue
+                  idx = subprocess.run(
+                      [sys.executable, "-m", "arch_indexer.cli", "index", str(repo_dir),
+                       "--offline", "--force-full", "--unit-timeout-sec", "120",
+                       "--cache-dir", str(scip_cache), "--docs-dir", str(scip_root / "docs" / slug)],
+                      check=False,
+                  )
+                  compiler_db = RepoCachePaths.from_repo(repo_dir, scip_cache).index_db
+                  if idx.returncode not in (0, 2) or not compiler_db.is_file():
+                      results[slug] = {"status": "error", "exit_code": idx.returncode}
+                      continue
+                  repo_json = scip_root / "json" / f"{slug}.json"
+                  conf = subprocess.run(
+                      [sys.executable, "-m", "arch_indexer.bench.scip_conformance",
+                       "--compiler-index", str(compiler_db), "--fast-index", str(fast_db),
+                       "--repo", str(repo_dir), "--json", str(repo_json)],
+                      check=False,
+                  )
+                  if conf.returncode == 0 and repo_json.is_file():
+                      results[slug] = json.loads(repo_json.read_text(encoding="utf-8"))
+                  else:
+                      results[slug] = {"status": "error", "exit_code": conf.returncode}
+              payload = {"status": "ok", "indexers": indexers, "repos": results}
+          out_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+              lines = [
+                  "### SCIP Conformance",
+                  f"- Status: `{payload['status']}`",
+                  f"- Indexers: {', '.join(f'{k}={v}' for k, v in indexers.items())}",
+              ]
+              if "reason" in payload:
+                  lines.append(f"- Reason: {payload['reason']}")
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write("\n".join(lines) + "\n")
+          PY
+
+      - name: Upload nightly SCIP conformance JSON
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-nightly-scip-conformance
+          path: benchmarks/results/nightly-scip-conformance.json
