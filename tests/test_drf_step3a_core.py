@@ -678,3 +678,88 @@ class CustomHandler(ExceptionHandler):
         )[("/api/items/", "GET")]
         == "not_determined"
     )
+
+
+def test_defect_f_renderer_self_concat_under_debug(tmp_path: Path) -> None:
+    settings = """
+DEBUG = True
+REST_FRAMEWORK_DEFAULT_RENDERER_CLASSES = ("rest_framework.renderers.JSONRenderer",)
+if DEBUG:
+    REST_FRAMEWORK_DEFAULT_RENDERER_CLASSES = (
+        REST_FRAMEWORK_DEFAULT_RENDERER_CLASSES
+        + ("rest_framework.renderers.BrowsableAPIRenderer",)
+    )
+REST_FRAMEWORK = {
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_RENDERER_CLASSES": REST_FRAMEWORK_DEFAULT_RENDERER_CLASSES,
+}
+"""
+    views = """
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class ItemView(APIView):
+    def get(self, request):
+        return Response({})
+"""
+    assert _statuses(_make_app(tmp_path, settings, views))[("/api/items/", "GET")] == "protected"
+
+
+def test_defect_g_status_4xx_with_unrelated_status_attr(tmp_path: Path) -> None:
+    settings = """
+REST_FRAMEWORK = {
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "EXCEPTION_HANDLER": "drf_standardized_errors.handler.exception_handler",
+}
+DRF_STANDARDIZED_ERRORS = {
+    "EXCEPTION_HANDLER_CLASS": "proj.views.CustomExceptionHandler",
+}
+"""
+    views = """
+from drf_standardized_errors.handler import ExceptionHandler
+from rest_framework import exceptions, status
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class CustomExceptionHandler(ExceptionHandler):
+    def convert_known_exceptions(self, exc: Exception) -> Exception:
+        if isinstance(exc, exceptions.AuthenticationFailed):
+            exc.status_code = status.HTTP_401_UNAUTHORIZED
+        return super().convert_known_exceptions(exc)
+
+class ItemView(APIView):
+    def get(self, request):
+        return Response({})
+"""
+    other = """
+def cancel(deployment):
+    deployment.status = "CANCELLED"
+"""
+    assert (
+        _statuses(_make_app(tmp_path, settings, views, extra={"proj/other.py": other}))[
+            ("/api/items/", "GET")
+        ]
+        == "protected"
+    )
+
+
+def test_defect_h_third_party_renderer_allowed(tmp_path: Path) -> None:
+    settings = """
+REST_FRAMEWORK = {
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_RENDERER_CLASSES": (
+        "rest_framework.renderers.JSONRenderer",
+        "rest_framework.renderers.BrowsableAPIRenderer",
+        "rest_framework_xml.renderers.XMLRenderer",
+    ),
+}
+"""
+    views = """
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class ItemView(APIView):
+    def get(self, request):
+        return Response({})
+"""
+    assert _statuses(_make_app(tmp_path, settings, views))[("/api/items/", "GET")] == "protected"

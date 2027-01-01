@@ -1083,10 +1083,7 @@ class DrfViews(PythonReader):
         return Items([Val("cls", ("", PERMS + "AllowAny"))] if "PERM" in key else [])
 
     def _is_safe_renderers(self, items: Items | None) -> bool:
-        return items is not None and all(
-            c.kind == "cls" and not c.data[0] and c.data[1].startswith(f"{DRF}renderers.")
-            for c in items
-        )
+        return items is not None and all(c.kind == "cls" and not c.data[0] for c in items)
 
     def _renderer_items(
         self, fp: str, node: Node | None, seen: frozenset[str] = frozenset()
@@ -1129,7 +1126,24 @@ class DrfViews(PythonReader):
             else node
         )
         if e.type == "assignment" and flat(_f(e, "left")) == target:
-            return self._renderer_items(fp, _f(e, "right"), seen)
+            rhs = _f(e, "right")
+            while rhs is not None and rhs.type == "parenthesized_expression":
+                rhs = _kids(rhs)[0]
+            if (
+                rhs is not None
+                and rhs.type == "binary_operator"
+                and _txt(_f(rhs, "operator")) == "+"
+            ):
+                left, right = _f(rhs, "left"), _f(rhs, "right")
+                while left is not None and left.type == "parenthesized_expression":
+                    left = _kids(left)[0]
+                while right is not None and right.type == "parenthesized_expression":
+                    right = _kids(right)[0]
+                if left is not None and flat(left) == target:
+                    return self._renderer_items(fp, right, seen)
+                if right is not None and flat(right) == target:
+                    return self._renderer_items(fp, left, seen)
+            return self._renderer_items(fp, rhs, seen)
         if e.type == "augmented_assignment" and flat(_f(e, "left")) == target:
             if _txt(_f(e, "operator")) != "+=":
                 return None
@@ -1469,11 +1483,18 @@ class DrfViews(PythonReader):
         if n.type == "attribute":
             attr = _txt(_f(n, "attribute"))
             obj_txt = flat(_f(n, "object"))
+            if not attr.startswith("HTTP_4") or attr in self.attrs:
+                return False
+            if self.cls_named(obj_txt, fp) == ("", f"{DRF}status") and self.fixed(obj_txt, fp, 1):
+                return True
+            mod = re.escape(DRF.rstrip("."))
+            pat = rf"from {mod} import[ (](\w+,)*{re.escape(obj_txt)}\b(?! as)"
+            direct = any(re.match(pat, flat(k)) for k in _kids(self.trees[fp]))
             return (
-                attr.startswith("HTTP_4")
-                and attr not in self.attrs
-                and self.cls_named(obj_txt, fp) == ("", f"{DRF}status")
-                and self.fixed(obj_txt, fp, 1)
+                obj_txt == "status"
+                and direct
+                and self.fixed(obj_txt, fp, 1, True)
+                and not self.set_from_outside((fp, obj_txt))
             )
         return False
 
