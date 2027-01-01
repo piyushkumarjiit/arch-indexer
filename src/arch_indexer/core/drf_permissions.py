@@ -839,13 +839,40 @@ class DrfReader(DrfViews):
             attr = _txt(_f(rhs, "attribute"))
             if not attr or (attr.startswith("__") and attr.endswith("__")):
                 raise unread()
+            if attr in self.given or attr in self.attrs:
+                raise unread()
             hit = self.find(cls, attr)
-            if hit is None or not hit[1][0] or hit[2] is None or self.set_from_outside(hit[1]):
+            if (
+                hit is None
+                or not hit[1][0]
+                or hit[2] is None
+                or any(self.set_from_outside(c) for c in self.mro(cls) or () if c[0])
+                or self._mutates_attr(cls, attr)
+            ):
                 raise unread()
             if hit[2].type not in {"list", "tuple", "set"}:
                 raise unread()
             return self._gp_rhs(hit[2], cls)
         raise unread()
+
+    def _mutates_attr(self, cls: Cls, attr: str) -> bool:
+        """Whether any class in ``cls``'s MRO mutates or rebinds ``self.<attr>`` / ``cls.<attr>``."""
+        muts = MUTATORS.replace("(", "(?:", 1)
+        name = re.escape(attr)
+        pat = re.compile(
+            rf"(?:\bdel\b[^\n]*\b(?:self|cls)\s*\.\s*{name}\b"
+            rf"|\b(?:self|cls)\s*\.\s*{name}\s*(?:(?:\[[^\]]*\]\s*)?(?:[-+*|&^/@%]|//|\*\*|<<|>>)?=(?!=)"
+            rf"|\.\s*{muts}\b)"
+            rf"|\b(?:setattr|delattr)\s*\(\s*(?:self|cls)\s*,\s*['\"]{name}['\"]"
+            rf"|\b(?:self|cls)\s*\.\s*__dict__\b"
+            rf"|\bvars\s*\(\s*(?:self|cls)\s*\))"
+        )
+        for c in self.mro(cls) or ():
+            if c[0]:
+                node, _ = self.definition(c)
+                if node is not None and pat.search(_txt(node)):
+                    return True
+        return False
 
     def _gp_return(self, ret: Node, fp: str, saw_method: bool, is_fallback: bool, next_gp) -> Items:
         """Evaluate a ``get_permissions()`` return statement."""

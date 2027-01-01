@@ -500,3 +500,121 @@ class ItemView(APIView):
     syms, reason = drf.login(target, "ANY", None, ("", ()))
     assert syms == []
     assert reason is not None
+
+
+def test_item7_get_permissions_attr_override_via_as_view_rejected(tmp_path: Path) -> None:
+    settings = "REST_FRAMEWORK = {'DEFAULT_AUTHENTICATION_CLASSES': []}\n"
+    views = """
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.viewsets import ViewSet
+
+class PlaceViewSet(ViewSet):
+    OPEN_ACTIONS = {"list"}
+
+    def get_permissions(self):
+        if self.action in self.OPEN_ACTIONS:
+            return [AllowAny()]
+        return [IsAuthenticated()]
+
+    def create(self, request):
+        return Response("created")
+"""
+    files = {
+        "proj/__init__.py": "",
+        "proj/settings.py": settings,
+        "proj/views.py": views,
+        "proj/urls.py": (
+            "from django.urls import path\n"
+            "from proj.views import PlaceViewSet\n"
+            "urlpatterns = [path('api/places/', PlaceViewSet.as_view({'post': 'create'}, OPEN_ACTIONS={'create'}))]\n"
+        ),
+    }
+    _write(tmp_path, files)
+    assert _statuses(tmp_path)[("/api/places/", "POST")] == "not_determined"
+
+
+@pytest.mark.parametrize(
+    "views_py",
+    [
+        pytest.param(
+            """
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.viewsets import ViewSet
+
+class PlaceViewSet(ViewSet):
+    OPEN_ACTIONS = {"list"}
+
+    def get_permissions(self):
+        if self.action in self.OPEN_ACTIONS:
+            return [AllowAny()]
+        return [IsAuthenticated()]
+
+    def create(self, request):
+        self.OPEN_ACTIONS.add("create")
+        return Response("created")
+""",
+            id="self-attr-in-place-mutation",
+        ),
+        pytest.param(
+            """
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.viewsets import ViewSet
+
+class BaseViewSet(ViewSet):
+    OPEN_ACTIONS = {"list"}
+
+    def get_permissions(self):
+        if self.action in self.OPEN_ACTIONS:
+            return [AllowAny()]
+        return [IsAuthenticated()]
+
+class PlaceViewSet(BaseViewSet):
+    def create(self, request):
+        return Response("created")
+
+PlaceViewSet.OPEN_ACTIONS.add("create")
+""",
+            id="subclass-attr-in-place-mutation",
+        ),
+        pytest.param(
+            """
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.viewsets import ViewSet
+
+def widen(view):
+    view.OPEN_ACTIONS.add("create")
+
+class PlaceViewSet(ViewSet):
+    OPEN_ACTIONS = {"list"}
+
+    def get_permissions(self):
+        if self.action in self.OPEN_ACTIONS:
+            return [AllowAny()]
+        return [IsAuthenticated()]
+
+    def create(self, request):
+        widen(self)
+        return Response("created")
+""",
+            id="unnamed-ref-in-place-mutation",
+        ),
+    ],
+)
+def test_item7_get_permissions_attr_mutation_rejected(tmp_path: Path, views_py: str) -> None:
+    settings = "REST_FRAMEWORK = {'DEFAULT_AUTHENTICATION_CLASSES': []}\n"
+    files = {
+        "proj/__init__.py": "",
+        "proj/settings.py": settings,
+        "proj/views.py": views_py,
+        "proj/urls.py": (
+            "from django.urls import path\n"
+            "from proj.views import PlaceViewSet\n"
+            "urlpatterns = [path('api/places/', PlaceViewSet.as_view({'post': 'create'}))]\n"
+        ),
+    }
+    _write(tmp_path, files)
+    assert _statuses(tmp_path)[("/api/places/", "POST")] == "not_determined"

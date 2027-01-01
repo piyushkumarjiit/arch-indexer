@@ -79,7 +79,7 @@ HOOKS = {*_CHOOSERS, *_CHECKS, *_ANSWERS, *_REPLACERS, *_EARLY}
 _RULE_NAMES = HOOKS | RULES | {"has_permission", "authenticate", "authenticated_users_only"}
 # What ``find`` looks up in DRF's own classes.
 _FOUND = {*_CHOOSERS, *RULES, "has_permission", "authenticate"}
-MUTATORS = r"(append|extend|insert|remove|pop|popitem|clear|sort|reverse|update|setdefault|__\w+__)"
+MUTATORS = r"(add|append|clear|difference_update|discard|extend|insert|intersection_update|pop|popitem|remove|reverse|setdefault|sort|symmetric_difference_update|update|__\w+__)"
 # The one thing a ``dispatch()`` may do between DRF's answer and returning it.
 _DEBUG = r"if settings\.DEBUG:from django\.db import connection print\(f\"[^\"{]*(?:{(?:"
 _DEBUG += r"request\.method|request\.get_full_path\(\)|len\(connection\.queries\))}[^\"{]*)*\"\)"
@@ -632,6 +632,11 @@ class DrfViews(PythonReader):
                         self._write(of, name or "__dict__", n, fp, False)
                 elif shape == "attribute" and (not inside or _last(t) in RULES):
                     self._write(_f(t, "object"), _last(t), n, fp, inside)
+                elif shape == "attribute" and inside:
+                    of = _f(t, "object")
+                    owner_cls, _ = _method(n, re.sub(_OWN, r"\1\2", flat(of)))
+                    if not owner_cls:
+                        self.attrs |= {_last(t)} - RULES
             if n.type == "identifier" and re.fullmatch(r"(__)?(set|del)attr(__)?", _txt(n)) and up:
                 called = _f(up, "function") == whole
                 args = _kids(_f(up, "arguments")) if called else _kids(up)[1:]
