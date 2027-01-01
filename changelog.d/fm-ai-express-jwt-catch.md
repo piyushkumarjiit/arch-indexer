@@ -1,3 +1,3 @@
 type: fixed
 
-Re-check non-`verified_only` TypeScript/Express guards with forged login headers so `TOKEN_CHECKS` (`jwt.verify`, `jose.jwtVerify`, `hono/jwt`) failures swallowed by `catch { next() }`, `next("route")`, fallthrough, unchecked `jwt.decode`, or unreadable `finally`/`switch` resolve to `not_determined`/`unresolved_guard` instead of `protected`.
+Express routes are no longer shown as `protected` when their guard catches a failed token check, such as a throwing `jwt.verify`, and then calls `next()` anyway, so a caller with an invalid token still reaches the handler. These routes are now reported as `not_determined`.
