@@ -310,47 +310,41 @@ def _build_inventory_action_line(
 ) -> str | None:
     if not http_items:
         return None
-    drf_open_files: set[str] = set()
     other_nd_files: set[str] = set()
+    other_nd_count = 0
+    drf_open_count = 0
     for item in http_items:
         status = str(item.get("login_status") or AUTH_STATUS_NOT_DETERMINED)
         if status != AUTH_STATUS_NOT_DETERMINED:
             continue
         fp = _strip_base_dir(str(item.get("file_path") or "").strip(), base_dir)
-        if not fp:
-            continue
         if _is_drf_open(item):
-            drf_open_files.add(fp)
+            drf_open_count += 1
         else:
-            other_nd_files.add(fp)
+            other_nd_count += 1
+            if fp:
+                other_nd_files.add(fp)
 
-    if drf_open_files or other_nd_files:
-        all_files = sorted(drf_open_files | other_nd_files)
-        total_files = len(all_files)
-        if drf_open_files and other_nd_files:
-            drf_sorted = sorted(drf_open_files)
+    if other_nd_count > 0 or drf_open_count > 0:
+        clauses = [
+            "protected/public/optional rows are static-verified (except rule:route_source:openapi)"
+        ]
+        if other_nd_files:
             other_sorted = sorted(other_nd_files)
-            other_cap = min(len(other_sorted), max(2, 5 - len(drf_sorted)))
-            drf_cap = min(len(drf_sorted), 5 - other_cap)
-            shown = len(set(other_sorted[:other_cap]) | set(drf_sorted[:drf_cap]))
-            extra = f" (+{total_files - shown} more)" if total_files > shown else ""
-            detail = (
-                f"unresolved: {', '.join(other_sorted[:other_cap])}; "
-                f"drf_permission_open handlers: {', '.join(drf_sorted[:drf_cap])}"
+            sample = ", ".join(other_sorted[:5])
+            extra = f" (+{len(other_sorted) - 5} more)" if len(other_sorted) > 5 else ""
+            clauses.append(
+                f"inspect {len(other_sorted)} file(s) for unresolved not_determined: "
+                f"{sample}{extra}"
             )
-            return (
-                "# action: protected/public/optional rows are static-verified "
-                "(except rule:route_source:openapi); "
-                f"inspect {total_files} file(s) for not_determined ({detail}){extra}"
+        elif other_nd_count > 0:
+            clauses.append(f"inspect {other_nd_count} unresolved not_determined row(s)")
+        if drf_open_count > 0:
+            clauses.append(
+                f"{drf_open_count} drf_permission_open row(s) allow anonymous at DRF "
+                "permission layer (handler bodies not read)"
             )
-        sample = ", ".join(all_files[:5])
-        extra = f" (+{total_files - 5} more)" if total_files > 5 else ""
-        qual = " (drf_permission_open handlers)" if drf_open_files else ""
-        return (
-            "# action: protected/public/optional rows are static-verified "
-            "(except rule:route_source:openapi); "
-            f"inspect {total_files} file(s) for not_determined{qual}: {sample}{extra}"
-        )
+        return "# action: " + "; ".join(clauses)
 
     if not unread_files:
         return f"# action: all {len(http_items)} HTTP routes have static-verified auth"

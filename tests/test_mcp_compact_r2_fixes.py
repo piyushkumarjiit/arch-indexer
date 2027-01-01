@@ -271,9 +271,12 @@ def test_action_header_paths_all_verified_and_tight_budget(tmp_path: Path) -> No
 
     action_line = res_nd["text"].splitlines()[2]
     assert action_line.startswith("# action: ")
-    assert "drf_permission_open" in action_line
-    assert "routes/open_views.py" in action_line
-    assert "routes/custom_views.py" in action_line
+    assert "inspect 1 file(s) for unresolved not_determined: routes/custom_views.py" in action_line
+    assert (
+        "1 drf_permission_open row(s) allow anonymous at DRF permission layer "
+        "(handler bodies not read)"
+    ) in action_line
+    assert "routes/open_views.py" not in action_line
     assert "routes/protected_views.py" not in action_line
 
     assert estimate_tokens(res_tight["text"]) <= 200
@@ -381,7 +384,7 @@ def test_action_header_overlap_count_deduplicates_files(tmp_path: Path) -> None:
     rows: list[tuple[Any, ...]] = [
         (
             "http",
-            "other_a",
+            "other_a1",
             "GET",
             "/api/a1",
             "a.py",
@@ -396,11 +399,26 @@ def test_action_header_overlap_count_deduplicates_files(tmp_path: Path) -> None:
         ),
         (
             "http",
+            "other_a2",
+            "GET",
+            "/api/a2",
+            "a.py",
+            11,
+            "app.a.h2",
+            "[]",
+            "high",
+            "builtin:python.django",
+            "not_determined",
+            "unresolved_guard",
+            None,
+        ),
+        (
+            "http",
             "other_b",
             "GET",
             "/api/b",
             "b.py",
-            11,
+            12,
             "app.b.h",
             "[]",
             "high",
@@ -415,7 +433,7 @@ def test_action_header_overlap_count_deduplicates_files(tmp_path: Path) -> None:
             "GET",
             "/api/c",
             "c.py",
-            12,
+            13,
             "app.c.h",
             "[]",
             "high",
@@ -426,27 +444,57 @@ def test_action_header_overlap_count_deduplicates_files(tmp_path: Path) -> None:
         ),
         (
             "http",
-            "drf_a",
-            "GET",
-            "/api/a2",
-            "a.py",
-            20,
-            "app.a.h2",
-            "[]",
-            "high",
-            "builtin:python.drf",
-            "not_determined",
-            "drf_permission_open",
-            None,
-        ),
-        (
-            "http",
-            "drf_d",
+            "other_d",
             "GET",
             "/api/d",
             "d.py",
-            21,
+            14,
             "app.d.h",
+            "[]",
+            "high",
+            "builtin:python.django",
+            "not_determined",
+            "unresolved_guard",
+            None,
+        ),
+        (
+            "http",
+            "other_e",
+            "GET",
+            "/api/e",
+            "e.py",
+            15,
+            "app.e.h",
+            "[]",
+            "high",
+            "builtin:python.django",
+            "not_determined",
+            "unresolved_guard",
+            None,
+        ),
+        (
+            "http",
+            "other_f",
+            "GET",
+            "/api/f",
+            "f.py",
+            16,
+            "app.f.h",
+            "[]",
+            "high",
+            "builtin:python.django",
+            "not_determined",
+            "unresolved_guard",
+            None,
+        ),
+        (
+            "http",
+            "drf_g",
+            "GET",
+            "/api/g",
+            "g.py",
+            20,
+            "app.g.h",
             "[]",
             "high",
             "builtin:python.drf",
@@ -456,12 +504,12 @@ def test_action_header_overlap_count_deduplicates_files(tmp_path: Path) -> None:
         ),
         (
             "http",
-            "drf_e",
+            "drf_h",
             "GET",
-            "/api/e",
-            "e.py",
-            22,
-            "app.e.h",
+            "/api/h",
+            "h.py",
+            21,
+            "app.h.h",
             "[]",
             "high",
             "builtin:python.drf",
@@ -478,8 +526,70 @@ def test_action_header_overlap_count_deduplicates_files(tmp_path: Path) -> None:
         handlers.close()
 
     action_line = res["text"].splitlines()[2]
-    assert "inspect 5 file(s) for not_determined" in action_line
-    assert "(+1 more)" in action_line
+    assert (
+        "inspect 6 file(s) for unresolved not_determined: a.py, b.py, c.py, d.py, e.py (+1 more)"
+        in action_line
+    )
+    assert (
+        "2 drf_permission_open row(s) allow anonymous at DRF permission layer "
+        "(handler bodies not read)"
+    ) in action_line
+    assert "g.py" not in action_line
+    assert "h.py" not in action_line
+
+
+def test_action_header_drf_open_only_omits_inspect(tmp_path: Path) -> None:
+    rows: list[tuple[Any, ...]] = [
+        (
+            "http",
+            "drf_a",
+            "GET",
+            "/api/a",
+            "routes/drf_a.py",
+            10,
+            "routes.drf_a.get",
+            "[]",
+            "high",
+            "builtin:python.drf",
+            "not_determined",
+            "drf_permission_open",
+            None,
+        ),
+        (
+            "http",
+            "drf_b",
+            "POST",
+            "/api/b",
+            "routes/drf_b.py",
+            20,
+            "routes.drf_b.post",
+            "[]",
+            "high",
+            "builtin:python.drf",
+            "not_determined",
+            "drf_permission_open",
+            None,
+        ),
+    ]
+    repo, cache_dir = _seed_repo(tmp_path, ep_rows=rows)
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        res = handlers.dispatch("api_inventory", {"format": "compact", "max_tokens": 2000})
+    finally:
+        handlers.close()
+
+    action_line = res["text"].splitlines()[2]
+    assert action_line.startswith("# action: ")
+    assert (
+        "protected/public/optional rows are static-verified (except rule:route_source:openapi)"
+        in action_line
+    )
+    assert "inspect" not in action_line
+    assert (
+        "2 drf_permission_open row(s) allow anonymous at DRF permission layer "
+        "(handler bodies not read)"
+    ) in action_line
+    assert "routes/drf_a.py" not in action_line
 
 
 def test_action_header_unreadable_dir_overlap_with_route_dirs(tmp_path: Path) -> None:
