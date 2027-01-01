@@ -7,7 +7,14 @@ import sqlite3
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from arch_indexer.core.auth_status import VALID_AUTH_STATUSES
 from arch_indexer.core.plugin_types import IndexingTier
+from arch_indexer.mcp.compact_format import (
+    DEFAULT_COMPACT_TOKENS,
+    MAX_COMPACT_TOKENS,
+    MIN_COMPACT_TOKENS,
+    render_compact_inventory,
+)
 from arch_indexer.query import (
     DEFAULT_QUERY_LIMIT,
     QueryError,
@@ -16,6 +23,7 @@ from arch_indexer.query import (
     query_file_symbols,
     query_module_summary,
     query_units,
+    staleness_warning,
 )
 
 if TYPE_CHECKING:
@@ -119,9 +127,24 @@ API_INVENTORY_SCHEMA: dict[str, Any] = {
             },
             "mutating_only": {"type": "boolean", "default": False},
             "datastore": {"type": "string"},
+            "path_prefix": {"type": "string"},
+            "auth_status": {"type": ["string", "array"]},
             "max_depth": {"type": "integer", "default": 6},
-            "limit": {"type": "integer", "default": DEFAULT_QUERY_LIMIT},
+            "limit": {
+                "type": "integer",
+                "default": DEFAULT_QUERY_LIMIT,
+                "minimum": 1,
+                "maximum": 2000,
+            },
+            "offset": {"type": "integer", "default": 0, "minimum": 0, "maximum": 100000},
             "include_tests": {"type": "boolean", "default": False},
+            "format": {"type": "string", "enum": ["compact", "json"], "default": "json"},
+            "max_tokens": {
+                "type": "integer",
+                "default": DEFAULT_COMPACT_TOKENS,
+                "minimum": MIN_COMPACT_TOKENS,
+                "maximum": MAX_COMPACT_TOKENS,
+            },
         },
         "required": [],
     },
@@ -177,6 +200,44 @@ def _fetch_entrypoint_meta(
         ids,
     ).fetchall()
     return {row["id"]: (row["confidence"], row["rule_id"]) for row in rows}
+
+
+def _parse_format_and_paging(
+    arguments: Mapping[str, Any], default_format: str
+) -> tuple[str, int, int, int, int | None]:
+    from arch_indexer.mcp.handlers import McpToolError, _opt_int
+
+    fmt = arguments.get("format", default_format)
+    if not isinstance(fmt, str) or fmt not in ("compact", "json"):
+        raise McpToolError("argument 'format' must be 'compact' or 'json'")
+    max_tokens = _opt_int(
+        arguments, "max_tokens", DEFAULT_COMPACT_TOKENS, MIN_COMPACT_TOKENS, MAX_COMPACT_TOKENS
+    )
+    offset = _opt_int(arguments, "offset", 0, 0, 100000)
+    raw_limit = arguments.get("limit")
+    if raw_limit is None:
+        return fmt, max_tokens, offset, (2000 if fmt == "compact" else DEFAULT_QUERY_LIMIT), None
+    limit = _opt_int(arguments, "limit", DEFAULT_QUERY_LIMIT, 1, 2000)
+    return fmt, max_tokens, offset, limit, limit
+
+
+def _parse_auth_status_arg(raw: Any) -> set[str] | None:
+    from arch_indexer.mcp.handlers import McpToolError
+
+    if raw is None:
+        return None
+    parts = _parse_kind_arg(raw)
+    if parts is None:
+        return None
+    normalized = {p.lower() for p in parts}
+    invalid = sorted(normalized - VALID_AUTH_STATUSES)
+    if invalid:
+        valid_str = ", ".join(sorted(VALID_AUTH_STATUSES))
+        raise McpToolError(
+            f"argument 'auth_status' contains invalid value(s) {', '.join(invalid)} "
+            f"(expected {valid_str})"
+        )
+    return normalized
 
 
 def handle_entrypoints(
@@ -364,11 +425,16 @@ def handle_api_inventory(
     unauthenticated_only = _opt_bool(arguments, "unauthenticated_only", False)
     mutating_only = _opt_bool(arguments, "mutating_only", False)
     datastore = _opt_str(arguments, "datastore")
+    path_prefix = _opt_str(arguments, "path_prefix")
+    auth_status = _parse_auth_status_arg(arguments.get("auth_status"))
     max_depth = _opt_int(arguments, "max_depth", 6, 0, 12)
-    limit = _opt_int(arguments, "limit", DEFAULT_QUERY_LIMIT, 1, 500)
+    fmt, max_tokens, offset, limit, compact_limit = _parse_format_and_paging(
+        arguments, handlers.default_format
+    )
     include_tests = _opt_bool(arguments, "include_tests", False)
 
-    store, _ = handlers.open_store()
+    store, resolved_root = handlers.open_store()
+    stale_warn = staleness_warning(store.conn, resolved_root)
     graph = handlers.load_graph()
     graph_index = handlers.get_graph_index()
     payload = build_inventory(
@@ -378,10 +444,31 @@ def handle_api_inventory(
         unauthenticated_only=unauthenticated_only,
         mutating_only=mutating_only,
         datastore=datastore,
+        path_prefix=path_prefix,
+        auth_status=auth_status,
         max_depth=max_depth,
         limit=limit,
+        offset=offset,
         include_tests=include_tests,
         graph_index=graph_index,
         honest_unknowns=True,
+        return_unpaged=(fmt == "compact"),
     )
-    return {"found": bool(payload["items"]), **payload}
+    if fmt == "compact":
+        all_items = payload.pop("_all_items", payload["items"])
+        return render_compact_inventory(
+            store.conn,
+            graph,
+            matched_items=all_items,
+            summary=payload["summary"],
+            total=payload["total"],
+            offset=offset,
+            limit=compact_limit,
+            max_tokens=max_tokens,
+            include_tests=include_tests,
+            stale_warn=stale_warn,
+        )
+    out: dict[str, Any] = {"found": bool(payload["items"]), **payload}
+    if stale_warn is not None:
+        out["staleness_warning"] = stale_warn
+    return out

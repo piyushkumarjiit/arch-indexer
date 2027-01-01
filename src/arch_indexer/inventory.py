@@ -145,17 +145,24 @@ def build_inventory(
     unauthenticated_only: bool = False,
     mutating_only: bool = False,
     datastore: str | None = None,
+    path_prefix: str | None = None,
+    auth_status: set[str] | None = None,
     max_depth: int = 6,
     limit: int = DEFAULT_QUERY_LIMIT,
+    offset: int = 0,
     include_tests: bool = False,
     graph_index: _GraphIndex | None = None,
     honest_unknowns: bool = False,
+    return_unpaged: bool = False,
 ) -> dict[str, Any]:
     """Join in-scope entrypoints with auth, reachable boundaries, and taint counts."""
     graph_map: Mapping[str, Any] = graph if graph is not None else {}
     gidx = graph_index if graph_index is not None else _build_graph_index(graph_map)
     kinds = _parse_kind_filter(kind)
     ds_filter = datastore.strip() if isinstance(datastore, str) and datastore.strip() else None
+    prefix_filter = (
+        path_prefix.strip() if isinstance(path_prefix, str) and path_prefix.strip() else None
+    )
 
     from arch_indexer.core.proof import decorator_guard_lines, login_proof, route_proof
 
@@ -188,10 +195,14 @@ def build_inventory(
 
         method = str(row.get("method") or "").strip().upper()
         route_or_trigger = str(row.get("route_or_trigger") or "")
+        if prefix_filter is not None and not route_or_trigger.startswith(prefix_filter):
+            continue
         line = int(row.get("line") or 0)
         sym_fq = row.get("symbol_fqname")
         auth_symbols = _parse_auth_symbols(row.get("auth_symbols_json"))
         login_status = resolve_route_auth_status(row, allow_anonymous_routes=allow_anon_routes)
+        if auth_status is not None and login_status not in auth_status:
+            continue
         authenticated = login_status == AUTH_STATUS_PROTECTED
         methods = split_http_methods(method)
         is_mutating = ep_kind == "http" and any(m in _MUTATING_METHODS for m in methods)
@@ -316,14 +327,18 @@ def build_inventory(
     summary["distinct_external_sinks"] = sorted(distinct_ext)
     summary["coverage_diagnostics_count"] = diag_count
 
-    limited = matched[: max(1, limit)]
-    return {
+    start = max(0, offset)
+    limited = matched[start : start + max(1, limit)]
+    out: dict[str, Any] = {
         "total": len(matched),
         "returned": len(limited),
         "max_depth": max_depth,
         "summary": summary,
         "items": limited,
     }
+    if return_unpaged:
+        out["_all_items"] = matched
+    return out
 
 
 def format_inventory_json(payload: Mapping[str, Any]) -> str:

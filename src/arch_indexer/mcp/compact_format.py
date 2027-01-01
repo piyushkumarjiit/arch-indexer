@@ -1,0 +1,412 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Compact, row-granular token-budgeted rendering for MCP api_inventory and entrypoints."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
+
+from arch_indexer.arch_map import (
+    MAX_ARCH_MAP_TOKENS,
+    MIN_ARCH_MAP_TOKENS,
+    _format_coverage_warning,
+    _has_table,
+    _load_coverage_warnings,
+    estimate_tokens,
+)
+from arch_indexer.core.auth_status import (
+    AUTH_STATUS_NOT_DETERMINED,
+    AUTH_STATUS_OPTIONAL,
+    AUTH_STATUS_PROTECTED,
+    AUTH_STATUS_PUBLIC,
+)
+from arch_indexer.core.source_scope import in_scope
+
+MIN_COMPACT_TOKENS = MIN_ARCH_MAP_TOKENS
+MAX_COMPACT_TOKENS = MAX_ARCH_MAP_TOKENS
+DEFAULT_COMPACT_TOKENS = 12000
+_MAX_PREVIEW_WARNINGS = 3
+
+
+def _normalize_http_path(path: str) -> str:
+    cleaned = (path or "").strip().split("?", 1)[0].split("#", 1)[0]
+    if not cleaned:
+        return "/"
+    parts = [
+        "*" if (s[0] in "{<[" and s[-1] in "}>]") or s.startswith(":") else s
+        for s in cleaned.split("/")
+        if s
+    ]
+    return "/" + "/".join(parts) if parts else "/"
+
+
+def _file_tier_counts(conn: sqlite3.Connection, *, include_tests: bool = False) -> tuple[int, int]:
+    """Return ``(scip_files, treesitter_files)`` across in-scope indexed files."""
+    if not _has_table(conn, "files"):
+        return 0, 0
+    scip = treesitter = 0
+    for row in conn.execute("SELECT path, tier FROM files"):
+        fp = str(row["path"] or "")
+        if fp and in_scope(fp, include_tests=include_tests):
+            if str(row["tier"] or "") == "scip":
+                scip += 1
+            else:
+                treesitter += 1
+    return scip, treesitter
+
+
+def _load_unread_files(
+    conn: sqlite3.Connection, *, include_tests: bool = False
+) -> list[dict[str, str]]:
+    """Load in-scope unread file entries from ``meta.unread_files_json``."""
+    if not _has_table(conn, "meta"):
+        return []
+    row = conn.execute("SELECT value FROM meta WHERE key = 'unread_files_json'").fetchone()
+    try:
+        parsed = json.loads(str(row[0])) if row and row[0] else None
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    out: list[dict[str, str]] = []
+    for item in parsed:
+        if isinstance(item, Mapping):
+            fp = str(item.get("file") or "").strip()
+            reason = str(item.get("reason") or "").strip()
+            if (
+                fp
+                and reason
+                and (reason == "unreadable_dir" or in_scope(fp, include_tests=include_tests))
+            ):
+                out.append({"file": fp, "reason": reason})
+    return out
+
+
+def _split_login_proof(raw: Any) -> tuple[str, str]:
+    parts = str(raw or "").strip().split(None, 1)
+    return (parts[0], parts[1] if len(parts) > 1 else "") if parts else ("", "")
+
+
+def _dominant_login_rule(items: Sequence[Mapping[str, Any]]) -> str:
+    """Return the modal ``rule:<...>`` prefix across HTTP items (tie-break lexicographically)."""
+    counts: Counter[str] = Counter()
+    for item in items:
+        if str(item.get("kind") or "").lower() == "http":
+            head, _ = _split_login_proof(item.get("login_proof"))
+            if head.startswith("rule:"):
+                counts[head] += 1
+    return min(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0] if counts else ""
+
+
+def detect_auth_conflicts(http_items: Sequence[Mapping[str, Any]]) -> set[tuple[str, str]]:
+    """Return ``(METHOD, norm_path)`` pairs having >= 2 distinct ``login_status`` values."""
+    statuses: dict[tuple[str, str], set[str]] = {}
+    for item in http_items:
+        if str(item.get("kind") or "").lower() != "http":
+            continue
+        key = (
+            str(item.get("method") or "").strip().upper(),
+            _normalize_http_path(str(item.get("route_or_trigger") or "")),
+        )
+        statuses.setdefault(key, set()).add(
+            str(item.get("login_status") or AUTH_STATUS_NOT_DETERMINED)
+        )
+    return {k for k, v in statuses.items() if len(v) >= 2}
+
+
+def _short_handler(symbol_fqname: Any) -> str:
+    if not isinstance(symbol_fqname, str) or not symbol_fqname.strip():
+        return "-"
+    parts = symbol_fqname.strip().split(".")
+    return ".".join(parts[-2:]) if len(parts) >= 3 else ".".join(parts)
+
+
+def _format_guard_symbols(raw: Any) -> str:
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
+        return ""
+    syms = sorted({str(s).strip() for s in raw if isinstance(s, str) and s.strip()})
+    if not syms:
+        return ""
+    return ",".join(syms) if len(syms) <= 2 else f"{syms[0]},{syms[1]},+{len(syms) - 2}"
+
+
+def _format_auth_inline(item: Mapping[str, Any], default_login_rule: str) -> str:
+    status = str(item.get("login_status") or AUTH_STATUS_NOT_DETERMINED)
+    rule_head, where = _split_login_proof(item.get("login_proof"))
+    if status == AUTH_STATUS_PROTECTED:
+        guards = _format_guard_symbols(item.get("auth_symbols"))
+        parts = [p for p in (guards,) if p]
+        if rule_head and rule_head != default_login_rule:
+            parts.append(rule_head)
+        if where and not (guards and where == "line_not_recorded"):
+            parts.append(where)
+        return f"auth=protected({'; '.join(parts) if parts else (where or 'guard_recorded')})"
+    if status == AUTH_STATUS_PUBLIC:
+        return f"auth=public({where or 'no_guard_found'})"
+    if status == AUTH_STATUS_OPTIONAL:
+        return f"auth=optional({where or 'optional'})"
+    reason = rule_head[len("unknown:") :] if rule_head.startswith("unknown:") else where
+    if not reason:
+        raw_r = item.get("auth_status_reason")
+        reason = (
+            str(raw_r).strip()
+            if isinstance(raw_r, str) and raw_r.strip()
+            else "reason_not_recorded"
+        )
+    return f"auth=not_determined({reason})"
+
+
+def _format_row(item: Mapping[str, Any], default_rule: str, conflicts: set[tuple[str, str]]) -> str:
+    kind = str(item.get("kind") or "").strip().lower()
+    method = str(item.get("method") or "").strip().upper()
+    route = str(item.get("route_or_trigger") or "").strip()
+    handler = _short_handler(item.get("symbol_fqname"))
+    loc = f"{handler} @ {item.get('file_path') or ''}:{int(item.get('line') or 0)}"
+    extras: list[str] = []
+    if kind == "http":
+        if (method, _normalize_http_path(route)) in conflicts:
+            extras.append("auth_conflict")
+        if item.get("review_login") is True:
+            extras.append("review_login")
+        if item.get("unprotected_mutating") is True:
+            extras.append("UNPROTECTED_MUTATING")
+    if item.get("confidence") == "partial":
+        extras.append("[partial]")
+    for key, label in (
+        ("data_stores", "ds"),
+        ("external_sinks", "ext"),
+        ("sidecars", "svc"),
+        ("shared_resources", "res"),
+    ):
+        vals = item.get(key)
+        if isinstance(vals, Sequence) and not isinstance(vals, (str, bytes, bytearray)) and vals:
+            extras.append(f"{label}={','.join(str(v) for v in vals)}")
+    taint = int(item.get("dataflow_taint_count") or 0)
+    if taint > 0:
+        extras.append(f"taint={taint}")
+    rp = item.get("route_proof")
+    if isinstance(rp, str) and rp.strip():
+        extras.append(rp.strip())
+    suffix = f" | {' '.join(extras)}" if extras else ""
+    if kind == "http":
+        auth = _format_auth_inline(item, default_rule)
+        return f"{method or 'HTTP'} {route} | {auth} | {loc}{suffix}"
+    prefix = f"[{kind}] " if kind else ""
+    head = f"{method} {route}".strip() if method and method != kind.upper() else route
+    return f"{prefix}{head} | {loc}{suffix}"
+
+
+def _fmt_warn(
+    name: str,
+    items: Sequence[Mapping[str, Any]],
+    fmt: Callable[[Mapping[str, Any]], str],
+    previews: bool,
+) -> str:
+    if not previews:
+        return f"! {name}={len(items)}"
+    sample = ", ".join(fmt(x) for x in items[:_MAX_PREVIEW_WARNINGS])
+    extra = (
+        f" (+{len(items) - _MAX_PREVIEW_WARNINGS} more)"
+        if len(items) > _MAX_PREVIEW_WARNINGS
+        else ""
+    )
+    return f"! {name}={len(items)}: {sample}{extra}"
+
+
+def _build_warning_lines(
+    stale_warn: str | None,
+    cov_warnings: Sequence[Mapping[str, Any]],
+    unread_files: Sequence[Mapping[str, str]],
+    previews: bool,
+) -> list[str]:
+    lines: list[str] = [f"! stale: {stale_warn}"] if stale_warn else []
+    if cov_warnings:
+        lines.append(
+            _fmt_warn("coverage_warnings", cov_warnings, _format_coverage_warning, previews)
+        )
+    if unread_files:
+        lines.append(
+            _fmt_warn(
+                "unread_files", unread_files, lambda u: f"{u['file']} ({u['reason']})", previews
+            )
+        )
+    return lines
+
+
+def _pack_lines_to_budget(
+    line1_tmpl: str,
+    line2: str,
+    warn_full: list[str],
+    warn_compact: list[str],
+    row_lines: list[str],
+    total: int,
+    offset: int,
+    max_tokens: int,
+    filter_hint: str,
+) -> tuple[str, int, int, bool]:
+    """Pack rows strictly at row granularity so ``estimate_tokens(text) <= max_tokens``."""
+    budget_chars = max_tokens * 4
+    if total > 0 and offset >= total:
+        return (
+            "\n".join(
+                [
+                    line1_tmpl.format(returned=0),
+                    line2,
+                    *warn_full,
+                    f"(offset={offset} >= total={total})",
+                ]
+            ),
+            0,
+            0,
+            False,
+        )
+    if total == 0 or not row_lines:
+        return (
+            "\n".join([line1_tmpl.format(returned=0), line2, *warn_full]),
+            0,
+            max(0, total - offset),
+            False,
+        )
+
+    probe_line1 = line1_tmpl.format(returned="0" * len(str(len(row_lines))))
+    footer_sample = (
+        f"... truncated: showing {offset + len(row_lines)}..{offset + len(row_lines)} "
+        f"of {total} ({total} omitted); re-call with offset={offset + len(row_lines)} "
+        f"or filter by {filter_hint}"
+    )
+    zero_footer = (
+        f"... truncated: 0 rows fit within max_tokens={max_tokens}; increase max_tokens or filter"
+    )
+    max_footer_len = max(len(footer_sample), len(zero_footer))
+
+    warnings = warn_full
+    header_chars = len("\n".join([probe_line1, line2, *warnings]))
+    if header_chars + 1 + max_footer_len > budget_chars:
+        warnings = warn_compact
+        header_chars = len("\n".join([probe_line1, line2, *warnings]))
+
+    emitted: list[str] = []
+    used_chars = header_chars
+    for idx, row in enumerate(row_lines):
+        reserve = 0 if offset + idx + 1 == total else 1 + max_footer_len
+        if used_chars + 1 + len(row) + reserve > budget_chars:
+            break
+        emitted.append(row)
+        used_chars += 1 + len(row)
+
+    returned = len(emitted)
+    omitted = max(0, total - offset - returned)
+    truncated = offset + returned < total
+    out = [line1_tmpl.format(returned=returned), line2, *warnings, *emitted]
+    if truncated:
+        out.append(
+            f"... truncated: showing {offset + 1}..{offset + returned} of {total} "
+            f"({omitted} omitted); re-call with offset={offset + returned} "
+            f"or filter by {filter_hint}"
+            if returned > 0
+            else zero_footer
+        )
+    return "\n".join(out), returned, omitted, truncated
+
+
+def _render_compact_payload(
+    conn: sqlite3.Connection,
+    graph: Mapping[str, Any] | None,
+    matched_items: Sequence[Mapping[str, Any]],
+    conflict_keys: set[tuple[str, str]],
+    line1_tmpl: str,
+    summary: Mapping[str, Any],
+    total: int,
+    offset: int,
+    limit: int | None,
+    max_tokens: int,
+    include_tests: bool,
+    stale_warn: str | None,
+    filter_hint: str,
+) -> dict[str, Any]:
+    scip_files, ts_files = _file_tier_counts(conn, include_tests=include_tests)
+    cov_warnings = _load_coverage_warnings(graph)
+    unread_files = _load_unread_files(conn, include_tests=include_tests)
+    window = list(
+        matched_items[offset : offset + limit] if limit is not None else matched_items[offset:]
+    )
+    default_rule = _dominant_login_rule(window)
+    row_lines = [_format_row(item, default_rule, conflict_keys) for item in window]
+    line2 = (
+        f"# proof: default_login_rule={default_rule or 'none'}; "
+        f"tiers=scip:{scip_files},tree-sitter:{ts_files}"
+    )
+    text, returned, omitted, truncated = _pack_lines_to_budget(
+        line1_tmpl,
+        line2,
+        _build_warning_lines(stale_warn, cov_warnings, unread_files, True),
+        _build_warning_lines(stale_warn, cov_warnings, unread_files, False),
+        row_lines,
+        total,
+        offset,
+        max_tokens,
+        filter_hint,
+    )
+    return {
+        "found": total > 0,
+        "format": "compact",
+        "text": text,
+        "total": total,
+        "returned": returned,
+        "offset": offset,
+        "omitted": omitted,
+        "estimated_tokens": estimate_tokens(text),
+        "max_tokens": max_tokens,
+        "truncated": truncated,
+        "staleness_warning": stale_warn,
+        "coverage_warnings_count": len(cov_warnings),
+        "unread_files_count": len(unread_files),
+        "conflicts_count": len(conflict_keys),
+        "summary": dict(summary),
+    }
+
+
+def render_compact_inventory(
+    conn: sqlite3.Connection,
+    graph: Mapping[str, Any] | None,
+    *,
+    matched_items: Sequence[Mapping[str, Any]],
+    summary: Mapping[str, Any],
+    total: int,
+    offset: int,
+    limit: int | None,
+    max_tokens: int,
+    include_tests: bool,
+    stale_warn: str | None,
+) -> dict[str, Any]:
+    """Render compact ``api_inventory`` text and metadata from full matched items."""
+    conflict_keys = detect_auth_conflicts(matched_items)
+    sc = Counter(
+        str(item.get("login_status") or AUTH_STATUS_NOT_DETERMINED) for item in matched_items
+    )
+    ctok = f" conflicts={len(conflict_keys)}" if conflict_keys else ""
+    line1 = (
+        f"# api_inventory total={total} returned={{returned}} offset={offset} "
+        f"protected={sc[AUTH_STATUS_PROTECTED]} public={sc[AUTH_STATUS_PUBLIC]} "
+        f"optional={sc[AUTH_STATUS_OPTIONAL]} not_determined={sc[AUTH_STATUS_NOT_DETERMINED]} "
+        f"unprotected_mutating={summary.get('unprotected_mutating_count', 0)} "
+        f"review_login={summary.get('review_login_count', 0)}{ctok}"
+    )
+    return _render_compact_payload(
+        conn,
+        graph,
+        matched_items,
+        conflict_keys,
+        line1,
+        summary,
+        total,
+        offset,
+        limit,
+        max_tokens,
+        include_tests,
+        stale_warn,
+        "kind/path_prefix/auth_status",
+    )
