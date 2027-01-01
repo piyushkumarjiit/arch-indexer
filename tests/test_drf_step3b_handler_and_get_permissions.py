@@ -543,7 +543,8 @@ class PlaceViewSet(ViewSet):
         "proj/urls.py": (
             "from django.urls import path\n"
             "from proj.views import PlaceViewSet\n"
-            "urlpatterns = [path('api/places/', PlaceViewSet.as_view({'post': 'create'}, OPEN_ACTIONS={'create'}))]\n"
+            "urlpatterns = [path('api/places/', "
+            "PlaceViewSet.as_view({'post': 'create'}, OPEN_ACTIONS={'create'}))]\n"
         ),
     }
     _write(tmp_path, files)

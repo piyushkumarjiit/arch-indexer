@@ -79,7 +79,10 @@ HOOKS = {*_CHOOSERS, *_CHECKS, *_ANSWERS, *_REPLACERS, *_EARLY}
 _RULE_NAMES = HOOKS | RULES | {"has_permission", "authenticate", "authenticated_users_only"}
 # What ``find`` looks up in DRF's own classes.
 _FOUND = {*_CHOOSERS, *RULES, "has_permission", "authenticate"}
-MUTATORS = r"(add|append|clear|difference_update|discard|extend|insert|intersection_update|pop|popitem|remove|reverse|setdefault|sort|symmetric_difference_update|update|__\w+__)"
+MUTATORS = (
+    r"(add|append|clear|difference_update|discard|extend|insert|intersection_update|pop|"
+    r"popitem|remove|reverse|setdefault|sort|symmetric_difference_update|update|__\w+__)"
+)
 # The one thing a ``dispatch()`` may do between DRF's answer and returning it.
 _DEBUG = r"if settings\.DEBUG:from django\.db import connection print\(f\"[^\"{]*(?:{(?:"
 _DEBUG += r"request\.method|request\.get_full_path\(\)|len\(connection\.queries\))}[^\"{]*)*\"\)"

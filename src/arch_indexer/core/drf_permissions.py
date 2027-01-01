@@ -863,7 +863,7 @@ class DrfReader(DrfViews):
         raise unread()
 
     def _mutates_attr(self, cls: Cls, attr: str) -> bool:
-        """Whether any class in ``cls``'s MRO mutates or rebinds ``self.<attr>`` / ``cls.<attr>``."""
+        """Whether any class in ``cls``'s MRO mutates or rebinds ``self.<attr>``/``cls.<attr>``."""
         muts = MUTATORS.replace("(", "(?:", 1)
         name = re.escape(attr)
         pat = re.compile(
