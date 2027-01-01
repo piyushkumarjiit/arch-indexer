@@ -392,7 +392,18 @@ jobs:
                       results[slug] = json.loads(repo_json.read_text(encoding="utf-8"))
                   else:
                       results[slug] = {"status": "error", "exit_code": conf.returncode}
-              payload = {"status": "ok", "indexers": indexers, "repos": results}
+              statuses = [entry.get("status") for entry in results.values()]
+              has_error = any(s == "error" for s in statuses)
+              has_ok = any(s not in ("error", "skipped") for s in statuses)
+              if has_ok and has_error:
+                  overall_status = "partial"
+              elif has_ok:
+                  overall_status = "ok"
+              elif has_error:
+                  overall_status = "error"
+              else:
+                  overall_status = "skipped"
+              payload = {"status": overall_status, "indexers": indexers, "repos": results}
           out_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
           if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
               lines = [
