@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Compact, row-granular token-budgeted rendering for MCP api_inventory and entrypoints."""
+"""Compact, row-granular token-budgeted rendering for MCP api_inventory, entrypoints and reach."""
 
 from __future__ import annotations
 
