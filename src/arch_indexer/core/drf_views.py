@@ -883,13 +883,30 @@ class DrfViews(PythonReader):
 
     def set_from_outside(self, cls: Cls) -> bool:
         """Whether any project module assigns or deletes an attribute on ``cls[1]``."""
-        name = re.escape(cls[1])
-        pat = re.compile(
-            rf"(?:\bdel\b[^\n]*\b{name}\s*\.\s*\w+"
-            rf"|\b{name}\s*\.\s*\w+\s*(?:(?:\[[^\]]*\]\s*)?(?:[-+*|&^/@%]|//|\*\*|<<|>>)?=(?!=)"
-            rf"|\.\s*{MUTATORS.replace('(', '(?:', 1)}\b))".encode()
-        )
-        return any(pat.search(raw) for raw in self.texts.values())
+        cls_b = cls[1].encode()
+        muts = MUTATORS.replace("(", "(?:", 1)
+        for fp, raw in self.texts.items():
+            if cls_b not in raw:
+                continue
+            names = [cls[1]]
+            for n in _walk(self.trees[fp]):
+                if n.type == "import_from_statement":
+                    for c in n.children_by_field_name("name"):
+                        if c.type == "aliased_import" and flat(_f(c, "name")) == cls[1]:
+                            names.append(_txt(_f(c, "alias")))
+            for raw_name in names:
+                name = re.escape(raw_name)
+                if re.search(
+                    rf"(?:\bdel\b[^\n]*\b{name}\s*\.\s*\w+"
+                    rf"|\b{name}\s*\.\s*\w+\s*(?:(?:\[[^\]]*\]\s*)?(?:[-+*|&^/@%]|//|\*\*|<<|>>)?=(?!=)"
+                    rf"|\.\s*{muts}\b)"
+                    rf"|\b(?:setattr|delattr)\s*\(\s*(?:[\w.]+\.)?{name}\b"
+                    rf"|\b{name}\s*\.\s*__dict__\b"
+                    rf"|\bvars\s*\(\s*(?:[\w.]+\.)?{name}\s*\))".encode(),
+                    raw,
+                ):
+                    return True
+        return False
 
     # -- overrides -------------------------------------------------------------------------
 

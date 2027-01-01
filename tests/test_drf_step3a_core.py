@@ -1189,3 +1189,87 @@ class CustomExceptionHandler(ExceptionHandler):
         == "not_determined"
     )
 
+
+
+@pytest.mark.parametrize(
+    "rebind",
+    [
+        "from proj.handlers import CustomExceptionHandler as H\nH.run = lambda self: None\n",
+        "from proj.handlers import CustomExceptionHandler as H\nsetattr(H, 'run', lambda self: None)\n",
+        "from proj.handlers import CustomExceptionHandler as H\nH.__dict__['run'] = lambda self: None\n",
+        "from proj.handlers import CustomExceptionHandler as H\nvars(H)['run'] = lambda self: None\n",
+    ],
+)
+def test_safe_standardized_errors_rejects_aliased_class_mutation(
+    tmp_path: Path, rebind: str
+) -> None:
+    settings = """
+REST_FRAMEWORK = {
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "EXCEPTION_HANDLER": "drf_standardized_errors.handler.exception_handler",
+}
+DRF_STANDARDIZED_ERRORS = {
+    "EXCEPTION_HANDLER_CLASS": "proj.handlers.CustomExceptionHandler",
+}
+"""
+    views = """
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class ItemView(APIView):
+    def get(self, request):
+        return Response({})
+"""
+    handlers = """
+from drf_standardized_errors.handler import ExceptionHandler
+
+class CustomExceptionHandler(ExceptionHandler):
+    pass
+"""
+    assert (
+        _statuses(
+            _make_app(
+                tmp_path,
+                settings,
+                views,
+                extra={"proj/handlers.py": handlers, "proj/rebind.py": rebind},
+            )
+        )[("/api/items/", "GET")]
+        == "not_determined"
+    )
+
+
+@pytest.mark.parametrize(
+    "rebind",
+    [
+        "from proj.views import Auth as A\nA.keyword = ''\n",
+        "from proj.views import Auth as A\nsetattr(A, 'keyword', '')\n",
+        "from proj.views import Auth as A\nA.__dict__['keyword'] = ''\n",
+        "from proj.views import Auth as A\nvars(A)['keyword'] = ''\n",
+    ],
+)
+def test_stays_anonymous_rejects_aliased_auth_mutation(tmp_path: Path, rebind: str) -> None:
+    settings = """
+REST_FRAMEWORK = {
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+}
+"""
+    views = """
+from rest_framework.authentication import TokenAuthentication
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class Auth(TokenAuthentication):
+    pass
+
+class ItemView(APIView):
+    authentication_classes = [Auth]
+    def get(self, request):
+        return Response({})
+"""
+    assert (
+        _statuses(_make_app(tmp_path, settings, views, extra={"proj/rebind.py": rebind}))[
+            ("/api/items/", "GET")
+        ]
+        == "not_determined"
+    )
