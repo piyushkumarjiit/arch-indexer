@@ -349,9 +349,7 @@ class DrfReader(DrfViews):
                     ):
                         return False
             return True
-        cls_attrs: dict[str, Any] = {}
-        helpers: dict[str, tuple[str, Node, bool]] = {}
-        auth_fn: tuple[str, Node] | None = None
+        members: dict[str, tuple[str, Any]] = {}
         for c in reversed(own):
             node, decs = self.definition(c)
             if decs:
@@ -373,24 +371,30 @@ class DrfReader(DrfViews):
                     ok, val = _lit_val(_f(e, "right"))
                     if not aname or aname.startswith("__") or not ok:
                         return False
-                    cls_attrs[aname] = val
+                    members[aname] = ("attr", val)
                 elif e.type == "function_definition" and not head(s, "call", "named_expression"):
                     mname = _txt(_f(e, "name"))
-                    if mname == "authenticate" and not is_static:
-                        auth_fn = (c[0], e)
-                    elif mname == "authenticate_header" and not is_static:
-                        continue
-                    elif mname not in _KEPT and not mname.startswith("__"):
-                        helpers[mname] = (c[0], e, is_static)
-                    elif mname in _KEPT and not is_static:
-                        continue
-                    else:
+                    if mname.startswith("__") or (
+                        mname in (_KEPT | {"authenticate_header"}) and is_static
+                    ):
                         return False
+                    members[mname] = ("method", (c[0], e, is_static))
                 else:
                     return False
-        if auth_fn is None:
+        auth = members.get("authenticate")
+        if auth is None or auth[0] != "method" or auth[1][2]:
             return False
-        return self._eval_no_creds(auth_fn[0], auth_fn[1], cls_attrs, helpers)
+        hdr = members.get("authenticate_header")
+        if hdr is not None and (hdr[0] != "method" or hdr[1][2]):
+            return False
+        cls_attrs = {k: v for k, (kind, v) in members.items() if kind == "attr"}
+        helpers = {
+            k: v
+            for k, (kind, v) in members.items()
+            if kind == "method" and k not in _KEPT and k != "authenticate_header"
+        }
+        auth_fp, auth_node, _ = auth[1]
+        return self._eval_no_creds(auth_fp, auth_node, cls_attrs, helpers)
 
     def _eval_no_creds(
         self,

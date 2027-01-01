@@ -29,6 +29,12 @@ from arch_indexer.core.auth_resolver import (
 
 # A class: ``(module, name)`` in the project, or ``("", dotted name)`` in a library.
 Cls = tuple[str, str]
+
+
+def _is_library_cls(c: Val) -> bool:
+    return c.kind == "cls" and not c.data[0] and c.data[1] != "?"
+
+
 Decorated = tuple[Node | None, list[Node]]
 Given = tuple[str, list[tuple[str, Node]]]  # the module and arguments of an ``as_view()`` call
 DRF = "rest_framework."
@@ -1083,7 +1089,7 @@ class DrfViews(PythonReader):
         return Items([Val("cls", ("", PERMS + "AllowAny"))] if "PERM" in key else [])
 
     def _is_safe_renderers(self, items: Items | None) -> bool:
-        return items is not None and all(c.kind == "cls" and not c.data[0] for c in items)
+        return items is not None and all(_is_library_cls(c) for c in items)
 
     def _renderer_items(
         self, fp: str, node: Node | None, seen: frozenset[str] = frozenset()
@@ -1297,7 +1303,7 @@ class DrfViews(PythonReader):
             for key in (f"DEFAULT_{name.upper()}" for name in HELPERS):
                 for v in (v for fp in self.settings for v in self._settings_values(fp, key)):
                     readable = readable and v is not None
-                    readable = readable and all(c.kind == "cls" and not c.data[0] for c in v or [])
+                    readable = readable and all(_is_library_cls(c) for c in v or [])
             # The name must be a whole string: an expression around it may choose another.
             whole = r"EXCEPTION_HANDLER\b(?:[\"']\s*:\s*[\"']([\w.]+)[\"']\s*[,}]"
             whole += r"|[\"']\]\s*=\s*[\"']([\w.]+)[\"'][ \t]*(?:#.*)?(?:\n|$))?"
@@ -1362,7 +1368,11 @@ class DrfViews(PythonReader):
 
     def _safe_convert_known_exceptions(self, fn: Node, fp: str) -> bool:
         """Validate ``ExceptionHandler.convert_known_exceptions(self, exc)``."""
-        if not _txt(fn).startswith("def ") or any(n.type in {"yield", "await"} for n in _walk(fn)):
+        if (
+            not _txt(fn).startswith("def ")
+            or head(fn, "call", "named_expression")
+            or any(n.type in {"yield", "await"} for n in _walk(fn))
+        ):
             return False
         params = _kids(_f(fn, "parameters"))
         pnames = [
@@ -1475,6 +1485,43 @@ class DrfViews(PythonReader):
             ok = ecls[1] != "?" and self.fixed(m[1], fp, 1)
         return ecls if ok else None
 
+    def _module_attr_rebound(self, fp: str, attr: str) -> bool:
+        """Whether another project module imports ``fp`` as a module object and writes ``attr``."""
+        pkg, _, last = fp.rpartition(".")
+        last_b = last.encode()
+        for m, raw in self.texts.items():
+            if last_b not in raw:
+                continue
+            text = raw.decode(errors="replace")
+            if re.search(r"\b(?:sys\.modules|importlib)\b", text):
+                return True
+            aliases: set[str] = set()
+            for n in _walk(self.trees[m]):
+                if n.type == "import_statement":
+                    for c in n.children_by_field_name("name"):
+                        orig = flat(_f(c, "name")) if c.type == "aliased_import" else flat(c)
+                        alias = _txt(_f(c, "alias")) if c.type == "aliased_import" else orig
+                        if orig == fp or fp.endswith("." + orig):
+                            aliases.add(alias)
+                elif n.type == "import_from_statement":
+                    mod = flat(_f(n, "module_name"))
+                    if mod.startswith(".") or (pkg and (mod == pkg or pkg.endswith("." + mod))):
+                        for c in n.children_by_field_name("name"):
+                            orig = flat(_f(c, "name")) if c.type == "aliased_import" else flat(c)
+                            alias = _txt(_f(c, "alias")) if c.type == "aliased_import" else orig
+                            if orig == last:
+                                aliases.add(alias)
+            for a in aliases:
+                ea, eattr = re.escape(a), re.escape(attr)
+                if re.search(
+                    rf"\b{ea}\s*\.\s*{eattr}\s*(?:[-+*|&^/@%]|//|\*\*|<<|>>)?=(?!=)"
+                    rf"|\bdel\b[^\n]*\b{ea}\s*\.\s*{eattr}\b"
+                    rf"|\b(?:setattr|delattr)\s*\(\s*{ea}\b",
+                    text,
+                ):
+                    return True
+        return False
+
     def _is_4xx(self, n: Node | None, fp: str) -> bool:
         if n is None:
             return False
@@ -1487,14 +1534,15 @@ class DrfViews(PythonReader):
                 return False
             if self.cls_named(obj_txt, fp) == ("", f"{DRF}status") and self.fixed(obj_txt, fp, 1):
                 return True
+            if obj_txt != "status":
+                return False
             mod = re.escape(DRF.rstrip("."))
-            pat = rf"from {mod} import[ (](\w+,)*{re.escape(obj_txt)}\b(?! as)"
+            pat = rf"from {mod} import[ (](\w+,)*status\b(?! as)"
             direct = any(re.match(pat, flat(k)) for k in _kids(self.trees[fp]))
             return (
-                obj_txt == "status"
-                and direct
+                direct
                 and self.fixed(obj_txt, fp, 1, True)
-                and not self.set_from_outside((fp, obj_txt))
+                and not self._module_attr_rebound(fp, obj_txt)
             )
         return False
 

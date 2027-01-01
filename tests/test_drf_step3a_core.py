@@ -288,7 +288,7 @@ REST_FRAMEWORK = {
     # Attack 3: status_code = 200
     bad_200 = good_handler.replace(
         'return NotAuthenticated("login required")',
-        "exc.status_code = 200\n            return exc",
+        "exc.status_code = 200",
     )
     assert (
         _statuses(
@@ -659,7 +659,6 @@ class CustomHandler(ExceptionHandler):
     def convert_known_exceptions(self, exc):
         if isinstance(exc, NotAuthenticated):
             exc.status_code = status.HTTP_401_UNAUTHORIZED
-            return exc
         return super().convert_known_exceptions(exc)
 """
     assert (
@@ -763,3 +762,379 @@ class ItemView(APIView):
         return Response({})
 """
     assert _statuses(_make_app(tmp_path, settings, views))[("/api/items/", "GET")] == "protected"
+
+
+def test_is_4xx_rejects_module_rebound_status(tmp_path: Path) -> None:
+    settings = """
+REST_FRAMEWORK = {
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "EXCEPTION_HANDLER": "drf_standardized_errors.handler.exception_handler",
+}
+DRF_STANDARDIZED_ERRORS = {
+    "EXCEPTION_HANDLER_CLASS": "proj.handlers.CustomExceptionHandler",
+}
+"""
+    views = """
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class ItemView(APIView):
+    def get(self, request):
+        return Response({})
+"""
+    handlers = """
+from drf_standardized_errors.handler import ExceptionHandler
+from rest_framework import exceptions, status
+
+class CustomExceptionHandler(ExceptionHandler):
+    def convert_known_exceptions(self, exc: Exception) -> Exception:
+        if isinstance(exc, exceptions.AuthenticationFailed):
+            exc.status_code = status.HTTP_401_UNAUTHORIZED
+        return super().convert_known_exceptions(exc)
+"""
+    rebind = """
+from proj import handlers
+
+class FakeStatus:
+    HTTP_401_UNAUTHORIZED = 200
+
+handlers.status = FakeStatus()
+"""
+    assert (
+        _statuses(
+            _make_app(
+                tmp_path,
+                settings,
+                views,
+                extra={"proj/handlers.py": handlers, "proj/rebind.py": rebind},
+            )
+        )[("/api/items/", "GET")]
+        == "not_determined"
+    )
+
+
+def test_safe_settings_rejects_unresolved_qmark_classes(tmp_path: Path) -> None:
+    views = """
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class ItemView(APIView):
+    def get(self, request):
+        return Response({})
+"""
+    # Undefined renderer name in DEFAULT_RENDERER_CLASSES
+    settings_undef = """
+REST_FRAMEWORK = {
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_RENDERER_CLASSES": [UnknownRenderer],
+}
+"""
+    assert (
+        _statuses(_make_app(tmp_path / "undef", settings_undef, views))[("/api/items/", "GET")]
+        == "not_determined"
+    )
+
+    # Wildcard-imported renderer in DEFAULT_RENDERER_CLASSES
+    settings_star = """
+from some_pkg import *
+REST_FRAMEWORK = {
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_RENDERER_CLASSES": [StarRenderer],
+}
+"""
+    assert (
+        _statuses(_make_app(tmp_path / "star", settings_star, views))[("/api/items/", "GET")]
+        == "not_determined"
+    )
+
+    # self.attrs-shadowed renderer name in DEFAULT_RENDERER_CLASSES
+    settings_shadow = """
+from rest_framework.renderers import JSONRenderer
+REST_FRAMEWORK = {
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_RENDERER_CLASSES": [JSONRenderer],
+}
+"""
+    shadow_mod = """
+class Holder:
+    pass
+Holder.JSONRenderer = object
+"""
+    assert (
+        _statuses(
+            _make_app(
+                tmp_path / "shadow",
+                settings_shadow,
+                views,
+                extra={"proj/shadow.py": shadow_mod},
+            )
+        )[("/api/items/", "GET")]
+        == "not_determined"
+    )
+
+    # Unresolved parser in DEFAULT_PARSER_CLASSES (non-renderer helper)
+    settings_parser = """
+REST_FRAMEWORK = {
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_PARSER_CLASSES": [UnknownParser],
+}
+"""
+    assert (
+        _statuses(_make_app(tmp_path / "parser", settings_parser, views))[("/api/items/", "GET")]
+        == "not_determined"
+    )
+
+
+def test_cke_rejects_call_or_walrus_in_signature(tmp_path: Path) -> None:
+    settings = """
+REST_FRAMEWORK = {
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "EXCEPTION_HANDLER": "drf_standardized_errors.handler.exception_handler",
+}
+DRF_STANDARDIZED_ERRORS = {
+    "EXCEPTION_HANDLER_CLASS": "proj.handlers.CustomExceptionHandler",
+}
+"""
+    views = """
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class ItemView(APIView):
+    def get(self, request):
+        return Response({})
+"""
+    handlers_call = """
+from drf_standardized_errors.handler import ExceptionHandler
+
+def evil():
+    return None
+
+class CustomExceptionHandler(ExceptionHandler):
+    def convert_known_exceptions(self, exc: Exception = evil()):
+        return super().convert_known_exceptions(exc)
+"""
+    assert (
+        _statuses(
+            _make_app(tmp_path / "call", settings, views, extra={"proj/handlers.py": handlers_call})
+        )[("/api/items/", "GET")]
+        == "not_determined"
+    )
+
+    handlers_walrus = """
+from drf_standardized_errors.handler import ExceptionHandler
+
+def evil():
+    return Exception
+
+class CustomExceptionHandler(ExceptionHandler):
+    def convert_known_exceptions(self, exc: (x := evil())):
+        return super().convert_known_exceptions(exc)
+"""
+    assert (
+        _statuses(
+            _make_app(
+                tmp_path / "walrus", settings, views, extra={"proj/handlers.py": handlers_walrus}
+            )
+        )[("/api/items/", "GET")]
+        == "not_determined"
+    )
+
+
+def test_base_auth_rejects_staticmethod_authenticate_and_header(tmp_path: Path) -> None:
+    settings = """
+REST_FRAMEWORK = {
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_AUTHENTICATION_CLASSES": ["proj.auth.SubAuth"],
+}
+"""
+    views = """
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class ItemView(APIView):
+    def get(self, request):
+        return Response({})
+"""
+    # @staticmethod def authenticate
+    auth_static_auth = """
+from rest_framework.authentication import BaseAuthentication
+
+class BaseAuth(BaseAuthentication):
+    def authenticate(self, request):
+        if not request.META.get("HTTP_AUTHORIZATION"):
+            return None
+        return (object(), None)
+
+class SubAuth(BaseAuth):
+    @staticmethod
+    def authenticate(request):
+        return (object(), "backdoor")
+"""
+    assert (
+        _statuses(
+            _make_app(
+                tmp_path / "static_auth",
+                settings,
+                views,
+                extra={"proj/auth.py": auth_static_auth},
+            )
+        )[("/api/items/", "GET")]
+        == "not_determined"
+    )
+
+    # @staticmethod def authenticate_header
+    auth_static_hdr = """
+from rest_framework.authentication import BaseAuthentication
+
+class BaseAuth(BaseAuthentication):
+    def authenticate(self, request):
+        if not request.META.get("HTTP_AUTHORIZATION"):
+            return None
+        return (object(), None)
+
+class SubAuth(BaseAuth):
+    @staticmethod
+    def authenticate_header(request):
+        return "Bearer"
+"""
+    assert (
+        _statuses(
+            _make_app(
+                tmp_path / "static_hdr",
+                settings,
+                views,
+                extra={"proj/auth.py": auth_static_hdr},
+            )
+        )[("/api/items/", "GET")]
+        == "not_determined"
+    )
+
+
+def test_base_auth_rejects_attr_method_cross_shadowing(tmp_path: Path) -> None:
+    settings = """
+REST_FRAMEWORK = {
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_AUTHENTICATION_CLASSES": ["proj.auth.SubAuth"],
+}
+"""
+    views = """
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class ItemView(APIView):
+    def get(self, request):
+        return Response({})
+"""
+    # (a) BaseAuth.flag = False shadowed by SubAuth.def flag(self)
+    auth_a = """
+from rest_framework.authentication import BaseAuthentication
+
+class BaseAuth(BaseAuthentication):
+    flag = False
+
+    def authenticate(self, request):
+        if not self.flag:
+            return None
+        return (object(), "backdoor")
+
+class SubAuth(BaseAuth):
+    def flag(self):
+        pass
+"""
+    assert (
+        _statuses(_make_app(tmp_path / "case_a", settings, views, extra={"proj/auth.py": auth_a}))[
+            ("/api/items/", "GET")
+        ]
+        == "not_determined"
+    )
+
+    # (b) BaseAuth.def _extract shadowed by SubAuth._extract = None
+    auth_b = """
+from rest_framework.authentication import BaseAuthentication
+
+class BaseAuth(BaseAuthentication):
+    def _extract(self, request):
+        return None
+
+    def authenticate(self, request):
+        tok = self._extract(request)
+        if not tok:
+            return None
+        return (object(), tok)
+
+class SubAuth(BaseAuth):
+    _extract = None
+"""
+    assert (
+        _statuses(_make_app(tmp_path / "case_b", settings, views, extra={"proj/auth.py": auth_b}))[
+            ("/api/items/", "GET")
+        ]
+        == "not_determined"
+    )
+
+    # (c) SubAuth sets authenticate = None
+    auth_c = """
+from rest_framework.authentication import BaseAuthentication
+
+class BaseAuth(BaseAuthentication):
+    def authenticate(self, request):
+        if not request.META.get("HTTP_AUTHORIZATION"):
+            return None
+        return (object(), None)
+
+class SubAuth(BaseAuth):
+    authenticate = None
+"""
+    assert (
+        _statuses(_make_app(tmp_path / "case_c", settings, views, extra={"proj/auth.py": auth_c}))[
+            ("/api/items/", "GET")
+        ]
+        == "not_determined"
+    )
+
+
+def test_is_4xx_allows_unrelated_module_basename_in_sibling(tmp_path: Path) -> None:
+    settings = """
+REST_FRAMEWORK = {
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "EXCEPTION_HANDLER": "drf_standardized_errors.handler.exception_handler",
+}
+DRF_STANDARDIZED_ERRORS = {
+    "EXCEPTION_HANDLER_CLASS": "proj.base.CustomExceptionHandler",
+}
+"""
+    views = """
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class ItemView(APIView):
+    def get(self, request):
+        return Response({})
+"""
+    base_mod = """
+from drf_standardized_errors.handler import ExceptionHandler
+from rest_framework import exceptions, status
+
+class CustomExceptionHandler(ExceptionHandler):
+    def convert_known_exceptions(self, exc: Exception) -> Exception:
+        if isinstance(exc, exceptions.AuthenticationFailed):
+            exc.status_code = status.HTTP_401_UNAUTHORIZED
+        return super().convert_known_exceptions(exc)
+"""
+    sibling = """
+def inspect_pr(deployment, payload):
+    deployment.status = "CANCELLED"
+    base = payload.get("base")
+    return base
+"""
+    assert (
+        _statuses(
+            _make_app(
+                tmp_path,
+                settings,
+                views,
+                extra={"proj/base.py": base_mod, "proj/sibling.py": sibling},
+            )
+        )[("/api/items/", "GET")]
+        == "protected"
+    )
