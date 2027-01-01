@@ -683,7 +683,8 @@ def render_compact_reach(
     """Render compact ``reach`` text and metadata from a ``_handle_reach`` payload."""
     target = str(payload.get("target") or "")
     direction = str(payload.get("direction") or "both")
-    max_depth = int(payload.get("max_depth") or 4)
+    raw_depth = payload.get("max_depth")
+    max_depth = 4 if raw_depth is None else int(raw_depth)
     seeds = [str(s) for s in (payload.get("seeds") or []) if s]
     seed_set = set(seeds)
     nodes = list(payload.get("nodes") or [])
@@ -715,39 +716,55 @@ def render_compact_reach(
     if isinstance(stale_warn, str) and stale_warn.strip():
         head_lines.append(f"! stale: {stale_warn.strip()}")
 
-    body_blocks: list[list[str]] = []
-    if not http_rows:
-        body_blocks.append(
-            [f"(no reaching HTTP routes found in static call graph at max_depth={max_depth})"]
-        )
-    else:
-        for depth, method, route, file_line, fq, ep in http_rows:
-            auth = _format_auth_inline(ep, "")
-            handler = _short_handler(fq)
-            block = [
-                f"{method or 'HTTP'} {route} | {auth} | {handler} @ {file_line} | hops={depth}"
-            ]
-            chain = _shortest_call_chain(fq, seed_set, edges, direction)
-            if chain:
-                block.append(f"  chain: {' -> '.join(_short_handler(c) for c in chain)}")
-            body_blocks.append(block)
+    http_blocks: list[list[str]] = []
+    for depth, method, route, file_line, fq, ep in http_rows:
+        auth = _format_auth_inline(ep, "")
+        handler = _short_handler(fq)
+        block = [
+            f"{method or 'HTTP'} {route} | {auth} | {handler} @ {file_line} | hops={depth}"
+        ]
+        chain = _shortest_call_chain(fq, seed_set, edges, direction)
+        if chain:
+            block.append(f"  chain: {' -> '.join(_short_handler(c) for c in chain)}")
+        http_blocks.append(block)
 
-    if non_http_rows:
-        body_blocks.append(["# non_http:"])
-        for depth, kind, route, file_line, fq, _ep in non_http_rows:
-            prefix = f"[{kind}] " if kind else ""
-            handler = _short_handler(fq)
-            body_blocks.append([f"{prefix}{route} | {handler} @ {file_line} | hops={depth}"])
+    non_http_blocks: list[list[str]] = []
+    for depth, kind, route, file_line, fq, _ep in non_http_rows:
+        prefix = f"[{kind}] " if kind else ""
+        handler = _short_handler(fq)
+        non_http_blocks.append([f"{prefix}{route} | {handler} @ {file_line} | hops={depth}"])
 
     budget_chars = max(200, int(max_tokens)) * 4
     lines = list(head_lines)
+    if not http_blocks:
+        lines.append(
+            f"(no reaching HTTP routes found in static call graph at max_depth={max_depth})"
+        )
+
+    total_items = len(http_blocks) + len(non_http_blocks)
+    emitted_items = 0
     omitted = 0
-    for idx, block in enumerate(body_blocks):
+
+    for block in http_blocks:
         candidate = "\n".join([*lines, *block])
-        if idx > 0 and len(candidate) + 64 > budget_chars:
-            omitted = len(body_blocks) - idx
+        if emitted_items > 0 and len(candidate) + 64 > budget_chars:
+            omitted = total_items - emitted_items
             break
         lines.extend(block)
+        emitted_items += 1
+
+    if omitted == 0 and non_http_blocks:
+        need_header = True
+        for block in non_http_blocks:
+            addition = ["# non_http:", *block] if need_header else block
+            candidate = "\n".join([*lines, *addition])
+            if len(candidate) + 64 > budget_chars:
+                omitted = total_items - emitted_items
+                break
+            lines.extend(addition)
+            need_header = False
+            emitted_items += 1
+
     if omitted > 0:
         lines.append(f"# ... truncated ({omitted} items omitted to fit max_tokens={max_tokens})")
 

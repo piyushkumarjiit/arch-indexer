@@ -321,3 +321,92 @@ def test_initialize_returns_concise_instructions(tmp_path: Path) -> None:
     assert len(instructions) <= 300
     assert "api_inventory" in instructions
     assert "reach" in instructions
+
+
+def test_reach_compact_preserves_max_depth_zero(tmp_path: Path) -> None:
+    repo, cache_dir = _seed_reach_compact_repo(tmp_path)
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir, default_format="compact")
+    try:
+        res = handlers.dispatch(
+            "reach",
+            {"target": "save_order", "direction": "backward", "max_depth": 0, "format": "compact"},
+        )
+        assert res["max_depth"] == 0
+        assert res["route_count"] == 0
+        assert "max_depth=0 " in res["text"]
+        assert "(no reaching HTTP routes found in static call graph at max_depth=0)" in res["text"]
+    finally:
+        handlers.close()
+
+
+def test_reach_compact_non_http_truncation_no_dangling_header_or_overcount() -> None:
+    from arch_indexer.mcp.compact_format import render_compact_reach
+
+    long_seg = "segment/" * 45  # ~360 chars per route
+    payload = {
+        "target": "save_order",
+        "found": True,
+        "direction": "backward",
+        "max_depth": 4,
+        "seeds": ["app.svc.orders.save_order"],
+        "nodes": [
+            {
+                "fqname": "app.api.routes.create_order",
+                "depth": 1,
+                "entrypoints": [
+                    {
+                        "kind": "http",
+                        "method": "POST",
+                        "route_or_trigger": f"/api/{long_seg}orders",
+                        "file_line": "src/api/routes.py:10",
+                        "login_status": "protected",
+                    }
+                ],
+            },
+            {
+                "fqname": "app.api.routes.update_order",
+                "depth": 1,
+                "entrypoints": [
+                    {
+                        "kind": "http",
+                        "method": "PUT",
+                        "route_or_trigger": f"/api/{long_seg}orders/{{id}}",
+                        "file_line": "src/api/routes.py:30",
+                        "login_status": "protected",
+                    }
+                ],
+            },
+            {
+                "fqname": "app.api.routes.cli_sync",
+                "depth": 1,
+                "entrypoints": [
+                    {
+                        "kind": "cli",
+                        "method": "",
+                        "route_or_trigger": "sync_orders_with_long_name",
+                        "file_line": "src/api/routes.py:22",
+                    }
+                ],
+            },
+        ],
+        "edges": [],
+    }
+
+    # Budget (min 800 chars) fits header + 1st HTTP route (~490 chars) only;
+    # 1 HTTP route + 1 non-HTTP item = 2 omitted.
+    rendered_before_non_http = render_compact_reach(payload, max_tokens=50)
+    text_a = rendered_before_non_http["text"]
+    assert "# non_http:" not in text_a
+    assert "(2 items omitted to fit max_tokens=50)" in text_a
+
+    # Choose a budget where both HTTP routes + "# non_http:" fit,
+    # but adding the non_http row pushes over budget_chars - 64.
+    full_text = render_compact_reach(payload, max_tokens=4000)["text"]
+    before_non_http_row = full_text.split("# non_http:")[0] + "# non_http:"
+    target_budget = len(before_non_http_row) + 64
+    max_tokens_boundary = max(200, (target_budget + 3) // 4)
+    assert len(full_text) + 64 > max_tokens_boundary * 4
+    rendered_at_header = render_compact_reach(payload, max_tokens=max_tokens_boundary)
+    text_b = rendered_at_header["text"]
+    assert "# non_http:" not in text_b
+    assert f"(1 items omitted to fit max_tokens={max_tokens_boundary})" in text_b
