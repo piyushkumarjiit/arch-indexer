@@ -176,7 +176,9 @@ def _parse_kind_arg(raw: Any, arg_name: str = "kind") -> list[str] | None:
     if isinstance(raw, Sequence) and not isinstance(raw, (bytes, bytearray)):
         parts = [str(item).strip() for item in raw if isinstance(item, str) and item.strip()]
         if len(parts) != len(raw) or not parts:
-            raise McpToolError(f"argument '{arg_name}' must be a non-empty string or list of strings")
+            raise McpToolError(
+                f"argument '{arg_name}' must be a non-empty string or list of strings"
+            )
         return parts
     raise McpToolError(f"argument '{arg_name}' must be a string or list of strings")
 
@@ -426,9 +428,7 @@ def handle_api_inventory(
     path_prefix = _opt_str(arguments, "path_prefix")
     auth_status = _parse_auth_status_arg(arguments.get("auth_status"))
     max_depth = _opt_int(arguments, "max_depth", 6, 0, 12)
-    fmt, max_tokens, offset, limit = _parse_format_and_paging(
-        arguments, handlers.default_format
-    )
+    fmt, max_tokens, offset, limit = _parse_format_and_paging(arguments, handlers.default_format)
     include_tests = _opt_bool(arguments, "include_tests", False)
 
     store, resolved_root = handlers.open_store()
