@@ -394,3 +394,74 @@ def test_search_masks_secrets_in_cli_and_mcp_snippets(tmp_path: Path, capsys) ->
         assert "[REDACTED]" in mcp_snip
     finally:
         handlers.close()
+
+
+def test_search_masks_multiline_env_secret_and_clip_boundary_secret(
+    tmp_path: Path, capsys
+) -> None:
+    db_pass = "hunter2secret"
+    boundary_tok = "ghp_" + "9876543210abcdefghij987654"
+    pad = "word " * 46  # 230 chars so the token straddles DOCSTRING_LIMIT (240)
+    repo = tmp_path / "repo"
+    (repo / "app").mkdir(parents=True)
+    (repo / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "app" / "multiline_secrets.py").write_text(
+        "# local dev creds\n"
+        f"# DB_PASSWORD={db_pass}\n"
+        "def load_dev_creds() -> None:\n"
+        "    return None\n"
+        "\n"
+        f"# boundary_marker {pad}\n"
+        f"# {boundary_tok}\n"
+        "def boundary_helper() -> None:\n"
+        "    return None\n",
+        encoding="utf-8",
+    )
+    cache_dir = tmp_path / "cache"
+    docs_dir = str(tmp_path / "docs")
+    assert run_index(repo, cache_dir=cache_dir, docs_dir=docs_dir, tier2_only=True) in (
+        EXIT_OK,
+        EXIT_DELTA_DETECTED,
+    )
+
+    with IndexStore(RepoCachePaths.from_repo(repo, cache_dir).index_db, read_only=True) as store:
+        rows = store.conn.execute(
+            "SELECT text FROM code_search_fts WHERE file_path = 'app/multiline_secrets.py' "
+            "AND kind = 'comment' ORDER BY CAST(line AS INTEGER)"
+        ).fetchall()
+    assert len(rows) == 2
+    stored_env = str(rows[0]["text"])
+    stored_boundary = str(rows[1]["text"])
+    assert db_pass not in stored_env
+    assert "[REDACTED]" in stored_env
+    assert "ghp_" not in stored_boundary
+    assert boundary_tok not in stored_boundary
+
+    capsys.readouterr()
+    rc = main(
+        [
+            "query",
+            str(repo),
+            "search",
+            "local dev creds",
+            "--json",
+            "--cache-dir",
+            str(cache_dir),
+        ]
+    )
+    assert rc == EXIT_OK
+    cli_payload = json.loads(capsys.readouterr().out)
+    assert cli_payload["count"] >= 1
+    cli_snip = cli_payload["results"][0]["snippet"]
+    assert db_pass not in cli_snip
+    assert "[REDACTED]" in cli_snip
+
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir, docs_dir=str(docs_dir))
+    try:
+        mcp_res = handlers.dispatch("search_code", {"query": "local dev creds"})
+        assert mcp_res["found"] is True
+        mcp_snip = mcp_res["results"][0]["snippet"]
+        assert db_pass not in mcp_snip
+        assert "[REDACTED]" in mcp_snip
+    finally:
+        handlers.close()

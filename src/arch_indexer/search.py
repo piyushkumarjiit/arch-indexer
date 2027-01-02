@@ -91,7 +91,11 @@ def extract_file_comments(
     cur_lines: list[str] = []
 
     for start_line, end_line, raw in raw_nodes:
-        cleaned = _clean_comment_text(raw)
+        cleaned = [
+            masked
+            for line in _clean_comment_text(raw)
+            if (masked := mask_secrets(line, file_path=rel_path))
+        ]
         if not cleaned:
             continue
         is_block = raw.lstrip().startswith("/*")
@@ -105,7 +109,7 @@ def extract_file_comments(
             cur_lines.extend(cleaned)
         else:
             if cur_start is not None and cur_lines:
-                merged = _clip_text(" ".join(cur_lines))
+                merged = mask_secrets(_clip_text(" ".join(cur_lines)), file_path=rel_path)
                 if len(merged) >= 4:
                     blocks.append({"file_path": rel_path, "line": cur_start, "text": merged})
             cur_start = start_line
@@ -113,7 +117,7 @@ def extract_file_comments(
             cur_lines = list(cleaned)
 
     if cur_start is not None and cur_lines:
-        merged = _clip_text(" ".join(cur_lines))
+        merged = mask_secrets(_clip_text(" ".join(cur_lines)), file_path=rel_path)
         if len(merged) >= 4:
             blocks.append({"file_path": rel_path, "line": cur_start, "text": merged})
 
