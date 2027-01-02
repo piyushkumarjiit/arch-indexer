@@ -1098,3 +1098,83 @@ def test_top_level_non_refusal_call_does_not_mask_conditional_next_bypass(tmp_pa
     }
     statuses = _index_gin_guard(tmp_path, "precall_bypass", files)
     assert statuses["/secret"] == AUTH_STATUS_NOT_DETERMINED
+
+
+@pytest.mark.parametrize(
+    ("name", "body"),
+    [
+        (
+            "fallthrough_next_after_conditional_refusal",
+            "\t\tok := isAuthenticated(r)\n"
+            "\t\tif ok {\n"
+            "\t\t\tnext.ServeHTTP(w, r)\n"
+            "\t\t\treturn\n"
+            "\t\t}\n"
+            "\t\tif !isUi {\n"
+            "\t\t\tw.WriteHeader(http.StatusUnauthorized)\n"
+            "\t\t\treturn\n"
+            "\t\t}\n"
+            "\t\tnext.ServeHTTP(w, r)\n",
+        ),
+        (
+            "conditional_refusal_only_fallthrough",
+            "\t\tok := isAuthenticated(r)\n"
+            "\t\tif ok {\n"
+            "\t\t\tnext.ServeHTTP(w, r)\n"
+            "\t\t\treturn\n"
+            "\t\t}\n"
+            "\t\tif !isUi {\n"
+            "\t\t\tw.WriteHeader(http.StatusUnauthorized)\n"
+            "\t\t\treturn\n"
+            "\t\t}\n",
+        ),
+        (
+            "compound_or_auth_bool",
+            '\t\tok := isAuthenticated(r) || r.Header.Get("X-Dev") == "1"\n'
+            "\t\tif ok {\n"
+            "\t\t\tnext.ServeHTTP(w, r)\n"
+            "\t\t\treturn\n"
+            "\t\t}\n"
+            "\t\tw.WriteHeader(http.StatusUnauthorized)\n",
+        ),
+        (
+            "reassigned_auth_bool",
+            "\t\tok := isAuthenticated(r)\n"
+            "\t\tif !isUi {\n"
+            "\t\t\tok = true\n"
+            "\t\t}\n"
+            "\t\tif ok {\n"
+            "\t\t\tnext.ServeHTTP(w, r)\n"
+            "\t\t\treturn\n"
+            "\t\t}\n"
+            "\t\tw.WriteHeader(http.StatusUnauthorized)\n",
+        ),
+    ],
+)
+def test_positive_auth_early_return_bypasses_not_determined(
+    tmp_path: Path, name: str, body: str
+) -> None:
+    """Bypassable positive-auth early-return guards must not be marked protected."""
+    files = {
+        "go.mod": "module example.com/posbypass\n\ngo 1.22\n",
+        "main.go": (
+            'package main\nimport "net/http"\n'
+            "func isAuthenticated(r *http.Request) bool {\n"
+            '\treturn r.Header.Get("X-Token") != ""\n'
+            "}\n"
+            "func requireLogin(next http.HandlerFunc, isUi bool) http.HandlerFunc {\n"
+            "\treturn func(w http.ResponseWriter, r *http.Request) {\n"
+            f"{body}"
+            "\t}\n"
+            "}\n"
+            "func adminHandler(w http.ResponseWriter, r *http.Request) {}\n"
+            "func main() {\n"
+            "\tmux := http.NewServeMux()\n"
+            '\tmux.HandleFunc("/admin", requireLogin(adminHandler, false))\n'
+            '\thttp.ListenAndServe(":8080", mux)\n'
+            "}\n"
+        ),
+    }
+    statuses = _index_gin_guard(tmp_path, f"pos_bypass_{name}", files)
+    assert statuses["/admin"] == AUTH_STATUS_NOT_DETERMINED
+

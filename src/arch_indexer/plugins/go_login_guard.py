@@ -976,35 +976,45 @@ def _is_aborting_helper_call(cond: Node | None, f: Fn, ctx_names: set[str], prog
 
 
 def _collect_auth_bool_vars(body: Node, f: Fn) -> set[str]:
-    """Return local bool-like variable names directly assigned from an auth-hint call."""
-    out: set[str] = set()
+    """Return local bool-like variable names exclusively assigned from one auth-hint call."""
+    candidates: set[str] = set()
+    assign_counts: dict[str, int] = {}
     for n in walk(body, skip_types=("func_literal",)):
-        if n.type not in ("short_var_declaration", "assignment_statement"):
-            continue
-        lhs = n.child_by_field_name("left")
-        rhs = n.child_by_field_name("right")
-        if lhs is None or rhs is None:
-            continue
-        r_calls = [
-            c for c in walk(rhs, skip_types=("func_literal",)) if c.type == "call_expression"
-        ]
-        if not r_calls:
-            continue
-        if any(
-            _AUTH_HINT.search(txt(c.child_by_field_name("function"), f.src))
-            and not _NON_AUTH_HINT.search(txt(c.child_by_field_name("function"), f.src))
-            for c in r_calls
-        ):
-            for ident in kids(lhs):
+        if n.type in ("short_var_declaration", "assignment_statement"):
+            lhs = n.child_by_field_name("left")
+            rhs = n.child_by_field_name("right")
+            if lhs is None or rhs is None:
+                continue
+            lhs_items = kids(lhs)
+            for ident in lhs_items:
                 if ident.type == "identifier":
                     nm = txt(ident, f.src)
-                    if (
-                        nm
-                        and nm != "_"
-                        and not re.search(r"disabl|bypass|skip|config|cfg", nm, re.I)
-                    ):
-                        out.add(nm)
-    return out
+                    if nm and nm != "_":
+                        assign_counts[nm] = assign_counts.get(nm, 0) + 1
+            rhs_items = kids(rhs)
+            if len(rhs_items) != 1 or rhs_items[0].type != "call_expression":
+                continue
+            fn_t = txt(rhs_items[0].child_by_field_name("function"), f.src)
+            if not (_AUTH_HINT.search(fn_t) and not _NON_AUTH_HINT.search(fn_t)):
+                continue
+            valid_lhs = (len(lhs_items) == 1 and lhs_items[0].type == "identifier") or (
+                len(lhs_items) == 2
+                and lhs_items[0].type == "identifier"
+                and lhs_items[1].type == "identifier"
+                and txt(lhs_items[1], f.src) in ("err", "ok", "_")
+            )
+            if not valid_lhs:
+                continue
+            nm = txt(lhs_items[0], f.src)
+            if nm and nm != "_" and not re.search(r"disabl|bypass|skip|config|cfg", nm, re.I):
+                candidates.add(nm)
+        elif n.type == "var_spec" and n.child_by_field_name("value") is not None:
+            for ident in kids(n):
+                if ident.type == "identifier":
+                    nm = txt(ident, f.src)
+                    if nm and nm != "_":
+                        assign_counts[nm] = assign_counts.get(nm, 0) + 1
+    return {nm for nm in candidates if assign_counts.get(nm, 0) == 1}
 
 
 def _analyze_guard_body(
@@ -1029,6 +1039,8 @@ def _analyze_guard_body(
     saw_good_dispatch = False
     saw_suspicious_after_refusal = False
     top_level_refused = False
+    saw_positive_auth_return = False
+    fallthrough_unconditional_refused = False
     auth_bool_vars = _collect_auth_bool_vars(body, f)
 
     def _http_ok(cur_fn: Fn) -> bool:
@@ -1058,7 +1070,9 @@ def _analyze_guard_body(
             saw_bad_next, \
             saw_good_dispatch, \
             saw_suspicious_after_refusal, \
-            top_level_refused
+            top_level_refused, \
+            saw_positive_auth_return, \
+            fallthrough_unconditional_refused
         if cur_node.type == "func_literal":
             return
         if _has_auth_evidence(cur_node, cur_fn):
@@ -1088,6 +1102,7 @@ def _analyze_guard_body(
                     continue
                 if (
                     depth == 0
+                    and not in_conditional
                     and not local_refused
                     and alt is None
                     and cq is not None
@@ -1103,6 +1118,7 @@ def _analyze_guard_body(
                     ):
                         # Positive-auth early return (`if isLoggedIn { next(); return }`)
                         # followed by mandatory refusal on the fallthrough path.
+                        saw_positive_auth_return = True
                         continue
                 if (
                     depth < max_depth
@@ -1264,8 +1280,10 @@ def _analyze_guard_body(
                         if sub.type != "call_expression":
                             continue
                         if _is_next_call(sub, cur_fn.src, fw, cur_ctx, cur_next, dispatch_calls):
-                            if not local_refused or (
-                                depth == 0 and in_conditional and not top_level_refused
+                            if (
+                                not local_refused
+                                or saw_positive_auth_return
+                                or (depth == 0 and in_conditional and not top_level_refused)
                             ):
                                 saw_bad_next = True
                             elif depth == 0 and local_refused and top_level_refused:
@@ -1331,8 +1349,10 @@ def _analyze_guard_body(
                     if VERIFIER.fullmatch(outside):
                         saw_jwt_verifier = True
                     if _is_next_call(sub, cur_fn.src, fw, cur_ctx, cur_next, dispatch_calls):
-                        if not local_refused or (
-                            depth == 0 and in_conditional and not top_level_refused
+                        if (
+                            not local_refused
+                            or saw_positive_auth_return
+                            or (depth == 0 and in_conditional and not top_level_refused)
                         ):
                             saw_bad_next = True
                         elif dispatch_calls and depth == 0 and local_refused and top_level_refused:
@@ -1354,6 +1374,8 @@ def _analyze_guard_body(
                             local_refused = True
                             if not in_conditional:
                                 top_level_refused = True
+                                if depth == 0 and saw_positive_auth_return:
+                                    fallthrough_unconditional_refused = True
                     elif depth < max_depth:
                         g = prog.callee(sub.child_by_field_name("function"), cur_fn)
                         if g is not None and g.body is not None and g.fq not in seen:
@@ -1398,6 +1420,8 @@ def _analyze_guard_body(
                                         local_refused = True
                                         if not in_conditional:
                                             top_level_refused = True
+                                            if depth == 0 and saw_positive_auth_return:
+                                                fallthrough_unconditional_refused = True
                 elif sub.type == "return_statement":
                     for rv in _returned(sub):
                         if if_depth < 2 and _is_refusal_expr(
@@ -1407,11 +1431,15 @@ def _analyze_guard_body(
                             local_refused = True
                             if not in_conditional:
                                 top_level_refused = True
+                                if depth == 0 and saw_positive_auth_return:
+                                    fallthrough_unconditional_refused = True
 
     scan_node(body, f, ctx_names, next_name, 0, {f.fq}, 0, False)
     if fw == "gin" and saw_jwt_verifier:
         return False
     if saw_bad_next or saw_suspicious_after_refusal:
+        return False
+    if saw_positive_auth_return and not fallthrough_unconditional_refused:
         return False
     if dispatch_calls and not saw_good_dispatch:
         return False
