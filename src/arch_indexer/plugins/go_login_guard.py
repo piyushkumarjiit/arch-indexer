@@ -1026,6 +1026,7 @@ def _analyze_guard_body(
     refusal_count = 0
     saw_auth = False
     saw_bad_next = False
+    saw_good_dispatch = False
     saw_suspicious_after_refusal = False
     top_level_refused = False
     auth_bool_vars = _collect_auth_bool_vars(body, f)
@@ -1055,6 +1056,7 @@ def _analyze_guard_body(
             refusal_count, \
             saw_auth, \
             saw_bad_next, \
+            saw_good_dispatch, \
             saw_suspicious_after_refusal, \
             top_level_refused
         if cur_node.type == "func_literal":
@@ -1259,16 +1261,33 @@ def _analyze_guard_body(
             if st.type == "for_statement":
                 if dispatch_calls:
                     for sub in walk(st, skip_types=("func_literal",)):
-                        if sub.type == "call_expression" and _is_next_call(
-                            sub, cur_fn.src, fw, cur_ctx, cur_next, dispatch_calls
-                        ):
+                        if sub.type != "call_expression":
+                            continue
+                        if _is_next_call(sub, cur_fn.src, fw, cur_ctx, cur_next, dispatch_calls):
                             if not local_refused or (
                                 depth == 0 and in_conditional and not top_level_refused
                             ):
                                 saw_bad_next = True
+                            elif depth == 0 and local_refused and top_level_refused:
+                                saw_good_dispatch = True
+                        elif not (local_refused and top_level_refused) and any(
+                            txt(a, cur_fn.src) in cur_ctx for a in _args(sub)
+                        ):
+                            saw_bad_next = True
                 continue
 
             if st.type in ("select_statement", "defer_statement", "go_statement"):
+                if dispatch_calls:
+                    for sub in walk(st, skip_types=("func_literal",)):
+                        if sub.type != "call_expression":
+                            continue
+                        if _is_next_call(
+                            sub, cur_fn.src, fw, cur_ctx, cur_next, dispatch_calls
+                        ) or (
+                            not (local_refused and top_level_refused)
+                            and any(txt(a, cur_fn.src) in cur_ctx for a in _args(sub))
+                        ):
+                            saw_bad_next = True
                 continue
 
             if (
@@ -1316,6 +1335,8 @@ def _analyze_guard_body(
                             depth == 0 and in_conditional and not top_level_refused
                         ):
                             saw_bad_next = True
+                        elif dispatch_calls and depth == 0 and local_refused and top_level_refused:
+                            saw_good_dispatch = True
                     elif _is_refusal_expr(
                         sub,
                         cur_fn.src,
@@ -1392,6 +1413,8 @@ def _analyze_guard_body(
         return False
     if saw_bad_next or saw_suspicious_after_refusal:
         return False
+    if dispatch_calls and not saw_good_dispatch:
+        return False
     return refusal_count > 0 and saw_auth
 
 
@@ -1402,6 +1425,8 @@ def is_go_dispatcher_guard(
     max_depth: int = 3,
 ) -> bool:
     """Return True if ``dispatcher_fq(w, r)`` provably refuses unauthenticated requests."""
+    if not dispatch_calls:
+        return False
     prog = Program(files)
     fns = prog.fns.get(dispatcher_fq, [])
     if len(fns) != 1:

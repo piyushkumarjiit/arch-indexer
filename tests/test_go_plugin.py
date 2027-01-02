@@ -1205,3 +1205,213 @@ func main() {
     eps = {ep["route_or_trigger"]: ep for ep in res.entrypoints if ep["kind"] == "http"}
     assert "/api/users/get" in eps
     assert eps["/api/users/get"]["auth_status"] == "not_determined"
+
+
+@pytest.mark.parametrize("loop_before_refusal", [True, False])
+def test_go_dispatch_guard_index_only_range_not_determined(
+    tmp_path: Path, loop_before_refusal: bool
+) -> None:
+    repo = tmp_path / f"disp_index_range_{loop_before_refusal}"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/dispidx\n\ngo 1.22\n", encoding="utf-8")
+    (repo / "api").mkdir()
+    loop_code = (
+        "\tfor i := range routes {\n"
+        "\t\tif routes[i].Url == r.URL.Path {\n"
+        "\t\t\troutes[i].execution(w, r)\n"
+        "\t\t\treturn\n"
+        "\t\t}\n"
+        "\t}\n"
+    )
+    auth_code = (
+        '\tif r.Header.Get("Authorization") == "" {\n'
+        '\t\thttp.Error(w, "no", http.StatusUnauthorized)\n'
+        "\t\treturn\n"
+        "\t}\n"
+    )
+    body_code = (loop_code + auth_code) if loop_before_refusal else (auth_code + loop_code)
+    (repo / "api" / "dispatch.go").write_text(
+        f"""package api
+
+import "net/http"
+
+type routeEntry struct {{
+	Url       string
+	execution func(w http.ResponseWriter, r *http.Request)
+}}
+
+var routes = []routeEntry{{
+	{{Url: "/users/get", execution: getUser}},
+}}
+
+func getUser(w http.ResponseWriter, r *http.Request) {{}}
+
+func Dispatch(w http.ResponseWriter, r *http.Request) {{
+{body_code}	http.NotFound(w, r)
+}}
+""",
+        encoding="utf-8",
+    )
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+	"net/http"
+	"example.com/dispidx/api"
+)
+
+func main() {
+	mux := http.NewServeMux()
+	mux.Handle("/api/", http.HandlerFunc(api.Dispatch))
+	http.ListenAndServe(":8080", mux)
+}
+""",
+        encoding="utf-8",
+    )
+
+    plugin = GoPlugin()
+    unit = plugin.detect(repo)[0]
+    res = plugin.index_unit_tier2(unit)
+    eps = {ep["route_or_trigger"]: ep for ep in res.entrypoints if ep["kind"] == "http"}
+    assert "/api/users/get" in eps
+    assert eps["/api/users/get"]["auth_status"] == "not_determined"
+
+
+@pytest.mark.parametrize("loop_before_refusal", [True, False])
+def test_go_dispatch_guard_pointer_alias_range_not_determined(
+    tmp_path: Path, loop_before_refusal: bool
+) -> None:
+    repo = tmp_path / f"disp_ptr_range_{loop_before_refusal}"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/dispptr\n\ngo 1.22\n", encoding="utf-8")
+    (repo / "api").mkdir()
+    loop_code = (
+        "\tfor i := range routes {\n"
+        "\t\trt := &routes[i]\n"
+        "\t\tif rt.Url == r.URL.Path {\n"
+        "\t\t\trt.execution(w, r)\n"
+        "\t\t\treturn\n"
+        "\t\t}\n"
+        "\t}\n"
+    )
+    auth_code = (
+        '\tif r.Header.Get("Authorization") == "" {\n'
+        '\t\thttp.Error(w, "no", http.StatusUnauthorized)\n'
+        "\t\treturn\n"
+        "\t}\n"
+    )
+    body_code = (loop_code + auth_code) if loop_before_refusal else (auth_code + loop_code)
+    (repo / "api" / "dispatch.go").write_text(
+        f"""package api
+
+import "net/http"
+
+type routeEntry struct {{
+	Url       string
+	execution func(w http.ResponseWriter, r *http.Request)
+}}
+
+var routes = []routeEntry{{
+	{{Url: "/users/get", execution: getUser}},
+}}
+
+func getUser(w http.ResponseWriter, r *http.Request) {{}}
+
+func Dispatch(w http.ResponseWriter, r *http.Request) {{
+{body_code}	http.NotFound(w, r)
+}}
+""",
+        encoding="utf-8",
+    )
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+	"net/http"
+	"example.com/dispptr/api"
+)
+
+func main() {
+	mux := http.NewServeMux()
+	mux.Handle("/api/", http.HandlerFunc(api.Dispatch))
+	http.ListenAndServe(":8080", mux)
+}
+""",
+        encoding="utf-8",
+    )
+
+    plugin = GoPlugin()
+    unit = plugin.detect(repo)[0]
+    res = plugin.index_unit_tier2(unit)
+    eps = {ep["route_or_trigger"]: ep for ep in res.entrypoints if ep["kind"] == "http"}
+    assert "/api/users/get" in eps
+    assert eps["/api/users/get"]["auth_status"] == "not_determined"
+
+
+def test_go_dev_inject_with_struct_method_auth_require_not_determined(tmp_path: Path) -> None:
+    repo = tmp_path / "dev_inject_struct_require"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/devreq\n\ngo 1.22\n", encoding="utf-8")
+    (repo / "dev").mkdir()
+    (repo / "dev" / "dev.go").write_text(
+        """package dev
+
+import "net/http"
+
+func Inject(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Authorization", "Bearer dev")
+		next.ServeHTTP(w, r)
+	})
+}
+""",
+        encoding="utf-8",
+    )
+    (repo / "auth").mkdir()
+    (repo / "auth" / "auth.go").write_text(
+        """package auth
+
+import "net/http"
+
+type Middleware struct{}
+
+func New() *Middleware { return &Middleware{} }
+
+func (m *Middleware) Require(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			http.Error(w, "no", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+""",
+        encoding="utf-8",
+    )
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+	"net/http"
+	"example.com/devreq/auth"
+	"example.com/devreq/dev"
+)
+
+func secret(w http.ResponseWriter, r *http.Request) {}
+
+func main() {
+	mw := auth.New()
+	mux := http.NewServeMux()
+	mux.Handle("/secret", dev.Inject(mw.Require(http.HandlerFunc(secret))))
+	http.ListenAndServe(":8080", mux)
+}
+""",
+        encoding="utf-8",
+    )
+
+    plugin = GoPlugin()
+    unit = plugin.detect(repo)[0]
+    res = plugin.index_unit_tier2(unit)
+    eps = {ep["route_or_trigger"]: ep for ep in res.entrypoints if ep["kind"] == "http"}
+    assert eps["/secret"]["auth_status"] == "not_determined"

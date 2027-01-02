@@ -2817,8 +2817,11 @@ class GoPlugin(LanguagePlugin):
             body = decl.child_by_field_name("body")
             if body is None or not _is_http_handler_sig(decl, src):
                 continue
+            ps = _go_param_pairs(decl.child_by_field_name("parameters"), src)
+            w_param = ps[0][0]
             tbl_key: tuple[str, str] | None = None
             route_vars: set[str] = set()
+            unrecognised_dispatch = False
             for n in _walk_nodes(body):
                 if n.type == "range_clause":
                     r_right = n.child_by_field_name("right")
@@ -2827,16 +2830,16 @@ class GoPlugin(LanguagePlugin):
                         if (mod, tname) in tables:
                             tbl_key = (mod, tname)
                             lhs = n.child_by_field_name("left")
-                            if lhs is not None:
-                                ids = (
-                                    [c for c in lhs.named_children if c.type == "identifier"]
-                                    if lhs.type == "expression_list"
-                                    else ([lhs] if lhs.type == "identifier" else [])
-                                )
-                                if len(ids) >= 2:
-                                    val_name = _get_node_text(ids[1], src).strip()
-                                    if val_name and val_name != "_":
-                                        route_vars.add(val_name)
+                            ids = (
+                                [c for c in lhs.named_children if c.type == "identifier"]
+                                if lhs is not None and lhs.type == "expression_list"
+                                else ([lhs] if lhs is not None and lhs.type == "identifier" else [])
+                            )
+                            val_name = _get_node_text(ids[1], src).strip() if len(ids) >= 2 else ""
+                            if val_name and val_name != "_":
+                                route_vars.add(val_name)
+                            else:
+                                unrecognised_dispatch = True
                 elif n.type == "call_expression":
                     fn_txt = re.sub(
                         r"\s+", "", _get_node_text(n.child_by_field_name("function"), src)
@@ -2844,18 +2847,33 @@ class GoPlugin(LanguagePlugin):
                     if (mod, fn_txt) in lookup_to_table:
                         tbl_key = lookup_to_table[(mod, fn_txt)]
                         p = n.parent
+                        added_var = False
                         if p is not None and p.type == "expression_list" and p.parent is not None:
                             lhs = p.parent.child_by_field_name("left")
                             if lhs is not None:
                                 ids = [c for c in lhs.named_children if c.type == "identifier"]
                                 if ids:
-                                    route_vars.add(_get_node_text(ids[0], src).strip())
+                                    rv = _get_node_text(ids[0], src).strip()
+                                    if rv and rv != "_":
+                                        route_vars.add(rv)
+                                        added_var = True
+                        if not added_var:
+                            unrecognised_dispatch = True
             if tbl_key is None:
                 continue
 
+            tbl_name = tbl_key[1]
+            if not unrecognised_dispatch:
+                for n in _walk_nodes(body):
+                    if n.type == "index_expression":
+                        op = n.child_by_field_name("operand")
+                        if op is not None and _get_node_text(op, src).strip() == tbl_name:
+                            unrecognised_dispatch = True
+                            break
+
             tbl_rel, tbl_src, _tbl_kind, tbl_entries, tbl_imps = tables[tbl_key]
             dispatch_calls: set[str] = set()
-            if route_vars:
+            if route_vars and not unrecognised_dispatch:
                 for n in _walk_nodes(body):
                     if n.type == "call_expression":
                         fn_txt = re.sub(
@@ -2863,11 +2881,24 @@ class GoPlugin(LanguagePlugin):
                         )
                         head, dot, _rest = fn_txt.partition(".")
                         if dot and head in route_vars:
-                            dispatch_calls.add(fn_txt)
+                            args_node = n.child_by_field_name("arguments")
+                            arg_txts = (
+                                [
+                                    _get_node_text(c, src).strip()
+                                    for c in args_node.named_children
+                                    if c.type != "comment"
+                                ]
+                                if args_node is not None
+                                else []
+                            )
+                            if w_param and w_param in arg_txts:
+                                dispatch_calls.add(fn_txt)
 
             guard_fq = (
                 fq
                 if not has_login_set
+                and not unrecognised_dispatch
+                and dispatch_calls
                 and is_go_dispatcher_guard(eval_files, fq, dispatch_calls, max_depth=3)
                 else None
             )
