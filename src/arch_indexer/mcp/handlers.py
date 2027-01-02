@@ -224,6 +224,21 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
 ]
 
 
+_CBV_METHOD_TO_HTTP_VERB: dict[str, str] = {
+    "get": "GET",
+    "post": "POST",
+    "put": "PUT",
+    "patch": "PATCH",
+    "delete": "DELETE",
+    "list": "GET",
+    "create": "POST",
+    "retrieve": "GET",
+    "update": "PUT",
+    "partial_update": "PATCH",
+    "destroy": "DELETE",
+}
+
+
 def _load_reach_entrypoints(
     conn: sqlite3.Connection, fqnames: Sequence[str]
 ) -> dict[str, list[dict[str, Any]]]:
@@ -239,23 +254,67 @@ def _load_reach_entrypoints(
         "auth_status_reason" if "auth_status_reason" in ep_cols else "NULL AS auth_status_reason"
     )
     evidence_col = "auth_evidence" if "auth_evidence" in ep_cols else "NULL AS auth_evidence"
-    ep_rows = [
+    ep_select = (
+        "SELECT id, kind, method, route_or_trigger, file_path, line, symbol_fqname, "
+        f"{auth_syms_col}, {status_col}, {reason_col}, {evidence_col} "
+        "FROM entrypoints "
+    )
+    ep_order = " ORDER BY route_or_trigger, method, file_path, line, id"
+    exact_rows = [
         dict(r)
         for r in conn.execute(
-            "SELECT id, kind, method, route_or_trigger, file_path, line, symbol_fqname, "
-            f"{auth_syms_col}, {status_col}, {reason_col}, {evidence_col} "
-            "FROM entrypoints "
-            "WHERE symbol_fqname IN (SELECT value FROM json_each(?)) "
-            "ORDER BY route_or_trigger, method, file_path, line, id",
+            f"{ep_select}WHERE symbol_fqname IN (SELECT value FROM json_each(?)){ep_order}",
             (json.dumps(list(fqnames)),),
         )
     ]
-    if not ep_rows:
+    exact_fqs = {str(r["symbol_fqname"]) for r in exact_rows}
+    ep_pairs: list[tuple[str, dict[str, Any]]] = [(str(r["symbol_fqname"]), r) for r in exact_rows]
+
+    raw_cbv: list[tuple[str, str, str]] = []
+    for fq in fqnames:
+        if fq in exact_fqs:
+            continue
+        parent_fq, sep, method_name = fq.rpartition(".")
+        verb = _CBV_METHOD_TO_HTTP_VERB.get(method_name.lower()) if sep and parent_fq else None
+        if verb is not None:
+            raw_cbv.append((fq, parent_fq, verb))
+
+    if raw_cbv and _has_table(conn, "symbols"):
+        sym_lookup = sorted({fq for fq, parent_fq, _ in raw_cbv} | {p for _, p, _ in raw_cbv})
+        sym_kinds: dict[str, set[str]] = {}
+        for r in conn.execute(
+            "SELECT fqname, kind FROM symbols WHERE fqname IN (SELECT value FROM json_each(?))",
+            (json.dumps(sym_lookup),),
+        ):
+            sym_kinds.setdefault(str(r["fqname"]), set()).add(str(r["kind"] or "").lower())
+        cbv_candidates = [
+            (fq, parent_fq, verb)
+            for fq, parent_fq, verb in raw_cbv
+            if "method" in sym_kinds.get(fq, ()) and "class" in sym_kinds.get(parent_fq, ())
+        ]
+        if cbv_candidates:
+            parent_fqs = sorted({p for _, p, _ in cbv_candidates})
+            parent_rows_by_fq: dict[str, list[dict[str, Any]]] = {}
+            for r in conn.execute(
+                f"{ep_select}WHERE lower(trim(kind)) = 'http' "
+                f"AND symbol_fqname IN (SELECT value FROM json_each(?)){ep_order}",
+                (json.dumps(parent_fqs),),
+            ):
+                row_d = dict(r)
+                parent_rows_by_fq.setdefault(str(row_d["symbol_fqname"]), []).append(row_d)
+            for fq, parent_fq, verb in cbv_candidates:
+                for row_d in parent_rows_by_fq.get(parent_fq, ()):
+                    ep_method = str(row_d.get("method") or "").strip().upper()
+                    if ep_method in (verb, "ANY"):
+                        ep_pairs.append((fq, row_d))
+
+    if not ep_pairs:
         return {}
 
-    needs_allow_anon = any(not r.get("auth_status") for r in ep_rows)
+    unique_rows = list({r["id"]: r for _, r in ep_pairs}.values())
+    needs_allow_anon = any(not r.get("auth_status") for r in unique_rows)
     allow_anon_routes = load_allow_anonymous_routes(conn) if needs_allow_anon else set()
-    http_rows = [r for r in ep_rows if str(r.get("kind") or "").strip().lower() == "http"]
+    http_rows = [r for r in unique_rows if str(r.get("kind") or "").strip().lower() == "http"]
     guard_lines = decorator_guard_lines(conn, http_rows) if http_rows else {}
     file_langs: dict[str, str] = {}
     if http_rows and _has_table(conn, "files"):
@@ -270,8 +329,8 @@ def _load_reach_entrypoints(
                 )
             }
 
-    ep_by_fq: dict[str, list[dict[str, Any]]] = {}
-    for row in ep_rows:
+    entries_by_id: dict[Any, dict[str, Any]] = {}
+    for row in unique_rows:
         ep_kind = str(row.get("kind") or "").strip().lower()
         method = str(row.get("method") or "").strip().upper()
         file_path = str(row.get("file_path") or "")
@@ -292,7 +351,11 @@ def _load_reach_entrypoints(
                 lang,
                 guard_at=guard_at,
             )
-        ep_by_fq.setdefault(str(row["symbol_fqname"]), []).append(entry)
+        entries_by_id[row["id"]] = entry
+
+    ep_by_fq: dict[str, list[dict[str, Any]]] = {}
+    for target_fq, row in ep_pairs:
+        ep_by_fq.setdefault(target_fq, []).append(dict(entries_by_id[row["id"]]))
     return ep_by_fq
 
 

@@ -742,12 +742,43 @@ def render_compact_reach(
 
     budget_chars = max(200, int(max_tokens)) * 4
     lines = list(head_lines)
+    caller_blocks: list[list[str]] = []
     if not http_blocks:
-        lines.append(
-            f"(no reaching HTTP routes found in static call graph at max_depth={max_depth})"
-        )
+        caller_nodes = [
+            (int(n.get("depth") or 0), str(n.get("fqname") or ""))
+            for n in nodes
+            if str(n.get("fqname") or "") and str(n.get("fqname") or "") not in seed_set
+        ]
+        if caller_nodes:
+            callers_in_edges = {str(e.get("caller") or "") for e in edges if e.get("caller")}
+            callees_in_edges = {str(e.get("callee") or "") for e in edges if e.get("callee")}
+            if direction == "forward":
+                frontier = [(d, fq) for d, fq in caller_nodes if fq not in callers_in_edges]
+            elif direction == "both":
+                frontier = [
+                    (d, fq)
+                    for d, fq in caller_nodes
+                    if fq not in callees_in_edges or fq not in callers_in_edges
+                ]
+            else:
+                frontier = [(d, fq) for d, fq in caller_nodes if fq not in callees_in_edges]
+            for depth, fq in sorted(frontier or caller_nodes, key=lambda item: (-item[0], item[1])):
+                handler = _short_handler(fq)
+                chain = _shortest_call_chain(fq, seed_set, edges, direction)
+                if len(chain) >= 2 and chain[0] == fq:
+                    row = f"{handler} -> {' -> '.join(_short_handler(c) for c in chain[1:])}"
+                elif len(chain) >= 2 and chain[-1] == fq:
+                    tail = " <- ".join(_short_handler(c) for c in reversed(chain[:-1]))
+                    row = f"{handler} <- {tail}"
+                else:
+                    row = f"{handler} | hops={depth}"
+                caller_blocks.append([row])
+        else:
+            lines.append(
+                f"(no reaching HTTP routes found in static call graph at max_depth={max_depth})"
+            )
 
-    total_items = len(http_blocks) + len(non_http_blocks)
+    total_items = (len(http_blocks) or len(caller_blocks)) + len(non_http_blocks)
     emitted_items = 0
     omitted = 0
 
@@ -758,6 +789,27 @@ def render_compact_reach(
             break
         lines.extend(block)
         emitted_items += 1
+
+    if caller_blocks:
+        frontier_label = (
+            "callees"
+            if direction == "forward"
+            else ("reached" if direction == "both" else "callers")
+        )
+        need_caller_header = True
+        for block in caller_blocks:
+            addition = (
+                [f"# {frontier_label} (no mapped HTTP route):", *block]
+                if need_caller_header
+                else block
+            )
+            candidate = "\n".join([*lines, *addition])
+            if emitted_items > 0 and len(candidate) + 64 > budget_chars:
+                omitted = total_items - emitted_items
+                break
+            lines.extend(addition)
+            need_caller_header = False
+            emitted_items += 1
 
     if omitted == 0 and non_http_blocks:
         need_header = True
