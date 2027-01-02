@@ -260,7 +260,6 @@ class _ScopeBindings:
     def __init__(self) -> None:
         self.imports: dict[str, str] = {}
         self.scopes: list[_Scope] = []
-        self._scopes_by_line: dict[int, list[int]] | None = None
 
     def open_scope(
         self,
@@ -271,9 +270,6 @@ class _ScopeBindings:
     ) -> int:
         idx = len(self.scopes)
         self.scopes.append(_Scope(start, end, parent, kind, {}))
-        if self._scopes_by_line is not None:
-            for ln in range(start, end + 1):
-                self._scopes_by_line.setdefault(ln, []).append(idx)
         if kind == "function":
             cur = parent
             while cur is not None:
@@ -311,15 +307,10 @@ class _ScopeBindings:
         return fallback_idx
 
     def _winning_scope(self, name: str, line: int) -> _Scope | None:
-        if self._scopes_by_line is None:
-            self._scopes_by_line = {}
-            for idx, sc in enumerate(self.scopes):
-                for ln in range(sc.start_line, sc.end_line + 1):
-                    self._scopes_by_line.setdefault(ln, []).append(idx)
         matches = [
-            (idx, self.scopes[idx])
-            for idx in self._scopes_by_line.get(line, ())
-            if name in self.scopes[idx].bindings
+            (idx, sc)
+            for idx, sc in enumerate(self.scopes)
+            if sc.start_line <= line <= sc.end_line and name in sc.bindings
         ]
         for _, sc in sorted(
             matches, key=lambda item: (item[1].end_line - item[1].start_line, -item[0])
@@ -503,8 +494,13 @@ def _parse_python_bindings(
                     sb.add(target_scope, name, bound, line)
                     if bound_classified is not None or name in sb.scopes[target_scope].classified:
                         sb.add_classified(target_scope, name, bound_classified, line)
-        for child in reversed(node.named_children):
-            pending.append((child, scope_idx))
+        if node.named_child_count > 0 and node.type not in (
+            "import_statement",
+            "import_from_statement",
+        ):
+            for child in reversed(node.named_children):
+                if child.named_child_count > 0:
+                    pending.append((child, scope_idx))
     return sb
 
 

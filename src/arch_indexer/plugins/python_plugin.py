@@ -5210,6 +5210,7 @@ class PythonPlugin(LanguagePlugin):
             include_tests,
             tuple((p, records[p].get("sha256", "")) for p in sorted(records)),
         )
+        unit_paths = {r["path"] for r in file_records}
         with self._mount_lock:
             cached = self._mount_cache.get(key)
             if cached is not None:
@@ -5227,13 +5228,15 @@ class PythonPlugin(LanguagePlugin):
                     except OSError:
                         continue
                     if (
-                        b"include_router" not in src_bytes
+                        rel_path not in unit_paths
+                        and b"include_router" not in src_bytes
                         and b"register_blueprint" not in src_bytes
                         and b"add_namespace" not in src_bytes
                         and b"init_app" not in src_bytes
                         and b"Api(" not in src_bytes
                         and b"add_subapp" not in src_bytes
                         and b"add_router" not in src_bytes
+                        and b"add_routes" not in src_bytes
                         and not (
                             b"django" in src_bytes
                             and (b"urlpatterns" in src_bytes or b"include" in src_bytes)
@@ -5381,7 +5384,9 @@ class PythonPlugin(LanguagePlugin):
         entrypoints: list[dict[str, Any]] = []
         facts: list[dict[str, Any]] = []
 
-        parsed_files: list[tuple[Path, str, str, str, bool, str, bytes, Node]] = []
+        unit_file_entries: list[tuple[str, str, str, bool, str]] = []
+        parsed_by_path: dict[str, tuple[str, bytes, Node]] = {}
+
         for full_path in unit.files:
             try:
                 rel_path = full_path.relative_to(repo_root).as_posix()
@@ -5401,32 +5406,9 @@ class PythonPlugin(LanguagePlugin):
             resolver.cache[module_name] = _gather_module_facts(
                 tree.root_node, source_bytes, module_name, importable, is_package, project
             )
-            parsed_files.append(
-                (
-                    full_path,
-                    rel_path,
-                    module_name,
-                    importable,
-                    is_package,
-                    project,
-                    source_bytes,
-                    tree.root_node,
-                )
-            )
+            unit_file_entries.append((rel_path, module_name, importable, is_package, project))
+            parsed_by_path[rel_path] = (module_name, source_bytes, tree.root_node)
 
-        parsed_by_path = {
-            rel_path: (module_name, source_bytes, root_node)
-            for (
-                _,
-                rel_path,
-                module_name,
-                _,
-                _,
-                _,
-                source_bytes,
-                root_node,
-            ) in parsed_files
-        }
         self._collect_router_mounts(
             repo_root,
             file_records,
@@ -5436,22 +5418,19 @@ class PythonPlugin(LanguagePlugin):
             include_tests=include_tests,
         )
         value_types = PyValueTypes(resolver, known_fqnames, parsed_by_path)
-        del parsed_by_path
 
         local_classes = {s["fqname"] for s in symbol_records if s.get("kind") == "class"}
 
         reexport_relations: list[dict[str, Any]] = []
         seen_reexports: set[tuple[str, str]] = set()
         for (
-            _,
             rel_path,
             module_name,
             importable,
             is_package,
             project,
-            source_bytes,
-            root_node,
-        ) in parsed_files:
+        ) in unit_file_entries:
+            _, source_bytes, root_node = parsed_by_path[rel_path]
             raw_parts = [p for p in rel_path.removesuffix(".py").split("/") if p]
             if raw_parts and raw_parts[-1] == "__init__":
                 raw_parts = raw_parts[:-1]
@@ -5505,6 +5484,7 @@ class PythonPlugin(LanguagePlugin):
                 value_types=value_types,
             )
             del tree_index
+        parsed_by_path.clear()
 
         entrypoints.extend(
             _extract_pyproject_scripts(

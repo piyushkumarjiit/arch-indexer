@@ -88,10 +88,28 @@ def find_secrets(
         return findings
 
     lines = text.splitlines(keepends=True)
+    has_pem = in_pem_block or ("-----BEGIN" in text)
     offset = 0
+    if not has_pem:
+        # Fast path: jump directly to lines containing a candidate match instead of
+        # running _FIND_SECRETS_CANDIDATE_RE.search() on every single line.
+        candidate_lines: set[int] = set()
+        line_starts: list[int] = []
+        pos = 0
+        for raw_line in lines:
+            line_starts.append(pos)
+            pos += len(raw_line)
+        from bisect import bisect_right
+
+        for m in _FIND_SECRETS_CANDIDATE_RE.finditer(text):
+            candidate_lines.add(bisect_right(line_starts, m.start()))
     for line_no, raw_line in enumerate(lines, start=1):
         line = raw_line.rstrip("\r\n")
-        if not in_pem_block and not _FIND_SECRETS_CANDIDATE_RE.search(line):
+        if not has_pem:
+            if line_no not in candidate_lines:
+                offset += len(raw_line)
+                continue
+        elif not in_pem_block and not _FIND_SECRETS_CANDIDATE_RE.search(line):
             offset += len(raw_line)
             continue
         if in_pem_block or _PEM_BEGIN_RE.search(line):

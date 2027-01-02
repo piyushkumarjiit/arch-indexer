@@ -12,7 +12,7 @@ import re
 import shutil
 import subprocess
 import threading
-from collections import Counter, deque
+from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -8005,7 +8005,25 @@ class TypeScriptPlugin(LanguagePlugin):
         entrypoints: list[dict[str, Any]] = []
         facts: list[dict[str, Any]] = []
         nextjs_cache: dict[Path, Path | None] = {}
-        parsed_files: list[tuple[str, str, bytes, Any]] = []
+        unit_file_entries: list[tuple[str, str, Path]] = []
+        nest_bootstrap_files: list[tuple[str, str, bytes, Any]] = []
+        fastify_autoload_files: list[tuple[str, str, bytes, Any]] = []
+        fastify_decorated_files: list[tuple[str, str, bytes, Any]] = []
+        next_middlewares: dict[Path, tuple[str, str, tuple[str, ...]]] = {}
+        root_middlewares: set[Path] = set()
+        uses_hono = False
+        uses_express = False
+        hono_named_files: set[str] = set()
+        exported_consts_by_file: dict[str, dict[str, str]] = {}
+        _LOADED_LRU_MAX = 64
+        loaded: OrderedDict[str, tuple[bytes, Node] | None] = OrderedDict()
+
+        def _cache_loaded(rel: str, val: tuple[bytes, Node] | None) -> None:
+            loaded[rel] = val
+            loaded.move_to_end(rel)
+            while len(loaded) > _LOADED_LRU_MAX:
+                loaded.popitem(last=False)
+
         singleton_classes: dict[str, str] = {}
         class_bases: dict[str, list[str]] = {}
         callable_fqnames = {
@@ -8058,7 +8076,52 @@ class TypeScriptPlugin(LanguagePlugin):
 
             parser = self._get_parser_for_path(rel_path)
             tree = parser.parse(source_bytes)
-            parsed_files.append((rel_path, module_name, source_bytes, tree))
+            unit_file_entries.append((rel_path, module_name, full_path))
+            _cache_loaded(rel_path, (source_bytes, tree.root_node))
+            exported_consts_by_file[rel_path] = _collect_module_const_strings(
+                tree.root_node, source_bytes
+            )
+            if (
+                b"APP_GUARD" in source_bytes
+                or b"useGlobalGuards" in source_bytes
+                or b"setGlobalPrefix" in source_bytes
+                or b"enableVersioning" in source_bytes
+                or b"registerAs" in source_bytes
+            ):
+                nest_bootstrap_files.append((rel_path, module_name, source_bytes, tree))
+            if any(m in source_bytes for m in _FASTIFY_AUTOLOAD_MARKERS):
+                fastify_autoload_files.append((rel_path, module_name, source_bytes, tree))
+            if b"decorate" in source_bytes or b"FastifyInstance" in source_bytes:
+                fastify_decorated_files.append((rel_path, module_name, source_bytes, tree))
+            if _HONO_MODULE_MARKER.search(source_bytes) or b"@hono/" in source_bytes:
+                uses_hono = True
+                hono_named_files.add(rel_path)
+            if not uses_express and _EXPRESS_MODULE_MARKER.search(source_bytes):
+                uses_express = True
+            if not is_test_path_for_entrypoints(rel_path) and posixpath.basename(
+                rel_path
+            ).startswith("middleware."):
+                proj_root = _nextjs_project_root(repo_root, rel_path, nextjs_cache)
+                if proj_root is not None:
+                    with contextlib.suppress(ValueError):
+                        norm = (repo_root / rel_path).resolve().relative_to(proj_root).as_posix()
+                        if _NEXT_MIDDLEWARE_RE.match(norm):
+                            if not norm.startswith("src/"):
+                                root_middlewares.add(proj_root)
+                                next_middlewares.pop(proj_root, None)
+                                mw = _nextjs_middleware_info(
+                                    rel_path, tree.root_node, source_bytes, repo_root, nextjs_cache
+                                )
+                                if mw is not None:
+                                    _, mw_rel, mw_sym, mw_matchers = mw
+                                    next_middlewares[proj_root] = (mw_rel, mw_sym, mw_matchers)
+                            elif proj_root not in root_middlewares:
+                                mw = _nextjs_middleware_info(
+                                    rel_path, tree.root_node, source_bytes, repo_root, nextjs_cache
+                                )
+                                if mw is not None:
+                                    _, mw_rel, mw_sym, mw_matchers = mw
+                                    next_middlewares[proj_root] = (mw_rel, mw_sym, mw_matchers)
             cjs_default_cache[rel_path] = _cjs_default_export_name(tree.root_node, source_bytes)
             reexport_cache[rel_path] = _collect_barrel_reexports(
                 tree.root_node, source_bytes, rel_path, known_files, ts_resolver=ts_resolver
@@ -8172,11 +8235,6 @@ class TypeScriptPlugin(LanguagePlugin):
                 r_path, s_name, _get_reexports, defines_symbol=_defines_symbol
             )
 
-        exported_consts_by_file: dict[str, dict[str, str]] = {
-            rel_path: _collect_module_const_strings(tree.root_node, source_bytes)
-            for rel_path, _mod, source_bytes, tree in parsed_files
-        }
-
         def _get_exported_consts(target_rel: str) -> dict[str, str]:
             cached = exported_consts_by_file.get(target_rel)
             if cached is not None:
@@ -8200,12 +8258,16 @@ class TypeScriptPlugin(LanguagePlugin):
             )
             return exported_consts_by_file[target_rel]
 
-        nest_bootstrap = _extract_nestjs_bootstrap_config(parsed_files, include_tests=include_tests)
-        fastify_autoload = _extract_fastify_autoload_config(
-            parsed_files, include_tests=include_tests
+        nest_bootstrap = _extract_nestjs_bootstrap_config(
+            nest_bootstrap_files, include_tests=include_tests
         )
+        nest_bootstrap_files.clear()
+        fastify_autoload = _extract_fastify_autoload_config(
+            fastify_autoload_files, include_tests=include_tests
+        )
+        fastify_autoload_files.clear()
         decorated_factories = _collect_fastify_decorated_factories(
-            parsed_files,
+            fastify_decorated_files,
             known_fqnames,
             known_names,
             known_files,
@@ -8215,6 +8277,7 @@ class TypeScriptPlugin(LanguagePlugin):
             singleton_classes,
             include_tests=include_tests,
         )
+        fastify_decorated_files.clear()
         express_mounts: list[tuple[Any, ...]] = []
         express_export_aliases: dict[tuple[str, str], str] = {}
         express_export_bindings: dict[tuple[str, str | None], str] = {}
@@ -8222,20 +8285,18 @@ class TypeScriptPlugin(LanguagePlugin):
         fastify_mounts: list[tuple[Any, ...]] = []
         fastify_plugins: dict[str, dict[str | None, int]] = {}
 
-        loaded: dict[str, tuple[bytes, Node] | None] = {
-            rel_path: (source_bytes, tree.root_node)
-            for rel_path, _mod, source_bytes, tree in parsed_files
-        }
-
         def _load(rel: str) -> tuple[bytes, Node] | None:
-            if rel not in loaded:
-                loaded[rel] = None
-                if rel.endswith(TS_EXTENSIONS) and not is_excluded_by_scope(rel, scope_options):
-                    with contextlib.suppress(OSError):
-                        data = (repo_root / rel).read_bytes()
-                        root = self._get_parser_for_path(rel).parse(data).root_node
-                        loaded[rel] = (data, root)
-            return loaded[rel]
+            if rel in loaded:
+                loaded.move_to_end(rel)
+                return loaded[rel]
+            val: tuple[bytes, Node] | None = None
+            if rel.endswith(TS_EXTENSIONS) and not is_excluded_by_scope(rel, scope_options):
+                with contextlib.suppress(OSError):
+                    data = (repo_root / rel).read_bytes()
+                    root = self._get_parser_for_path(rel).parse(data).root_node
+                    val = (data, root)
+            _cache_loaded(rel, val)
+            return val
 
         guard_names = _GuardNames(
             _load,
@@ -8263,9 +8324,14 @@ class TypeScriptPlugin(LanguagePlugin):
 
         nest_guards = _NestGuards(guard_names, _project_code)
 
-        for rel_path, module_name, source_bytes, tree in parsed_files:
+        hono = _HonoApps(_ExpressLayers(semantics=HONO_SEMANTICS, hono=HonoProject()))
+        for rel_path, module_name, _full_path in unit_file_entries:
+            loaded_entry = _load(rel_path)
+            if loaded_entry is None:
+                continue
+            source_bytes, root_node = loaded_entry
             self._analyze_file(
-                tree.root_node,
+                root_node,
                 source_bytes,
                 rel_path,
                 module_name,
@@ -8302,20 +8368,17 @@ class TypeScriptPlugin(LanguagePlugin):
                 value_types=value_types,
             )
 
-        hono = _HonoApps(_ExpressLayers(semantics=HONO_SEMANTICS, hono=HonoProject()))
-        sources = [src for _rel, _mod, src, _tree in parsed_files]
-        uses_hono = any(_HONO_MODULE_MARKER.search(s) or b"@hono/" in s for s in sources)
-        for rel_path, module_name, source_bytes, tree in parsed_files if uses_hono else ():
-            named = _HONO_MODULE_MARKER.search(source_bytes) or b"@hono/" in source_bytes
-            hono.collect(
-                tree.root_node,
-                rel_path,
-                source_bytes,
-                guard_names,
-                bool(named),
-                module_name=module_name,
-            )
-        if uses_hono and not any(map(_EXPRESS_MODULE_MARKER.search, sources)):
+            if uses_hono:
+                hono.collect(
+                    root_node,
+                    rel_path,
+                    source_bytes,
+                    guard_names,
+                    rel_path in hono_named_files,
+                    module_name=module_name,
+                )
+
+        if uses_hono and not uses_express:
             # ``app.get(...)`` in a file that never names Hono: ``app`` came from elsewhere, so
             # only the route's own guards count, read by Hono's rules.
             express_layers = _ExpressLayers(semantics=HONO_SEMANTICS, hono=hono.layers.hono)
@@ -8341,7 +8404,7 @@ class TypeScriptPlugin(LanguagePlugin):
 
             texts = {
                 rel: _text_of(rel)
-                for rel in sorted(known_files | {rel for rel, *_ in parsed_files})
+                for rel in sorted(known_files | {rel for rel, *_ in unit_file_entries})
                 if rel.endswith(TS_EXTENSIONS) and not rel.endswith(".d.ts")
             }
 
@@ -8397,32 +8460,6 @@ class TypeScriptPlugin(LanguagePlugin):
                     else:
                         ep["auth_status"] = AUTH_STATUS_NOT_DETERMINED
                         ep["auth_status_reason"] = AUTH_REASON_FRAMEWORK_NOT_READ
-
-        next_middlewares: dict[Path, tuple[str, str, tuple[str, ...]]] = {}
-        root_middlewares: set[Path] = set()
-        for rel_path, _mod, src, tree in parsed_files:
-            if is_test_path_for_entrypoints(rel_path) or not posixpath.basename(
-                rel_path
-            ).startswith("middleware."):
-                continue
-            proj_root = _nextjs_project_root(repo_root, rel_path, nextjs_cache)
-            if proj_root is None:
-                continue
-            try:
-                norm = (repo_root / rel_path).resolve().relative_to(proj_root).as_posix()
-            except ValueError:
-                continue
-            if not _NEXT_MIDDLEWARE_RE.match(norm):
-                continue
-            if not norm.startswith("src/"):
-                root_middlewares.add(proj_root)
-                next_middlewares.pop(proj_root, None)
-            elif proj_root in root_middlewares:
-                continue
-            mw = _nextjs_middleware_info(rel_path, tree.root_node, src, repo_root, nextjs_cache)
-            if mw is not None:
-                _, mw_rel, mw_sym, mw_matchers = mw
-                next_middlewares[proj_root] = (mw_rel, mw_sym, mw_matchers)
 
         for ep in entrypoints:
             if (handler := ep.pop("_next_handler", None)) is not None:

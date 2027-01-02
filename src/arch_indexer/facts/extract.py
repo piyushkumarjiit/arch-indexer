@@ -970,7 +970,20 @@ class _Extractor:
                                     found.append((pname, member.start_point[0], ptype))
                     break
                 cur = self._parent(cur)
-        stack = list(reversed(owner.children))
+        stack = [
+            c
+            for c in reversed(owner.named_children)
+            if c.named_child_count > 0
+            or c.type
+            in (
+                "assignment",
+                "expression_statement",
+                "variable_declaration",
+                "lexical_declaration",
+                "short_var_declaration",
+                "let_declaration",
+            )
+        ]
         barrier = _FUNCTION_NODES[self.language] | _CLASS_NODES[self.language]
         if self.language == "python":
             barrier = barrier | {"lambda"}
@@ -979,7 +992,10 @@ class _Extractor:
             if node.type in barrier:
                 continue
             self._collect_alias(node, found)
-            stack.extend(reversed(node.children))
+            if node.named_child_count > 0 and node.type not in ("string", "comment"):
+                for child in reversed(node.named_children):
+                    if child.named_child_count > 0:
+                        stack.append(child)
         found.sort(key=lambda item: item[1])
         self._aliases[owner.id] = found
         return found
