@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from collections.abc import Set as AbstractSet
 from functools import cached_property
 
 from tree_sitter import Node
@@ -732,20 +733,37 @@ def _middleware_spec(f: Fn) -> tuple[str, Node, set[str], str] | None:
 
     if f.raw.get("http") == "net/http" and ret_t in (
         "http.Handler",
+        "http.HandlerFunc",
         "func(http.Handler)http.Handler",
+        "func(http.HandlerFunc)http.HandlerFunc",
         "mux.MiddlewareFunc",
     ):
         mid = f.decl
-        next_nm = ps[0][0] if len(ps) == 1 and ps[0][1] == "http.Handler" else ""
-        if ret_t in ("func(http.Handler)http.Handler", "mux.MiddlewareFunc"):
+        handler_ps = [
+            (nm, t)
+            for nm, t in ps
+            if t in ("http.Handler", "http.HandlerFunc") and nm not in ("", "_")
+        ]
+        has_req_or_w = any(t in ("http.ResponseWriter", "*http.Request") for _, t in ps)
+        next_nm = handler_ps[0][0] if len(handler_ps) == 1 and not has_req_or_w else ""
+        if ret_t in (
+            "func(http.Handler)http.Handler",
+            "func(http.HandlerFunc)http.HandlerFunc",
+            "mux.MiddlewareFunc",
+        ):
             mid = _single_return(f.decl)
             if mid is not None and mid.type == "func_literal":
                 mp = _param_pairs(mid.child_by_field_name("parameters"), f.src)
-                next_nm = mp[0][0] if len(mp) == 1 and mp[0][1] == "http.Handler" else ""
+                next_nm = (
+                    mp[0][0]
+                    if len(mp) == 1 and mp[0][1] in ("http.Handler", "http.HandlerFunc")
+                    else ""
+                )
             else:
                 mid = None
         if mid is not None and next_nm not in ("", "_"):
             ret = _single_return(mid)
+            func_lit: Node | None = None
             if (
                 ret is not None
                 and ret.type == "call_expression"
@@ -753,28 +771,45 @@ def _middleware_spec(f: Fn) -> tuple[str, Node, set[str], str] | None:
             ):
                 rargs = _args(ret)
                 if len(rargs) == 1 and rargs[0].type == "func_literal":
-                    lp = _param_pairs(rargs[0].child_by_field_name("parameters"), f.src)
-                    lb = rargs[0].child_by_field_name("body")
-                    if (
-                        len(lp) == 2
-                        and lp[0][1] == "http.ResponseWriter"
-                        and lp[1][1] == "*http.Request"
-                        and lb is not None
-                        and lp[0][0] not in ("", "_")
-                        and lp[1][0] not in ("", "_")
-                    ):
-                        return ("net_http", lb, {lp[0][0]}, next_nm)
+                    func_lit = rargs[0]
+            elif (
+                ret is not None
+                and ret.type == "func_literal"
+                and ret_t in ("http.HandlerFunc", "func(http.HandlerFunc)http.HandlerFunc")
+            ):
+                func_lit = ret
+            if func_lit is not None:
+                lp = _param_pairs(func_lit.child_by_field_name("parameters"), f.src)
+                lb = func_lit.child_by_field_name("body")
+                if (
+                    len(lp) == 2
+                    and lp[0][1] == "http.ResponseWriter"
+                    and lp[1][1] == "*http.Request"
+                    and lb is not None
+                    and lp[0][0] not in ("", "_")
+                    and lp[1][0] not in ("", "_")
+                ):
+                    return ("net_http", lb, {lp[0][0]}, next_nm)
     return None
 
 
-def _is_next_call(call: Node, src: bytes, fw: str, ctx_names: set[str], next_name: str) -> bool:
+def _is_next_call(
+    call: Node,
+    src: bytes,
+    fw: str,
+    ctx_names: set[str],
+    next_name: str,
+    dispatch_calls: AbstractSet[str] = frozenset(),
+) -> bool:
     fn = txt(call.child_by_field_name("function"), src)
+    if dispatch_calls and fn in dispatch_calls:
+        return True
     if fw in ("gin", "fiber", "pocketbase"):
         return fn in {f"{c}.Next" for c in ctx_names}
     if fw == "echo" and next_name:
         return fn == next_name
     if fw == "net_http" and next_name:
-        return fn == f"{next_name}.ServeHTTP"
+        return fn in (f"{next_name}.ServeHTTP", next_name)
     return False
 
 
@@ -785,6 +820,7 @@ def _is_refusal_expr(
     ctx_names: set[str],
     http_ok: bool = True,
     gin_abort_follows: bool = False,
+    refused_vars: AbstractSet[str] = frozenset(),
 ) -> bool:
     t = txt(node, src)
     if fw == "fiber" and t in ("fiber.ErrUnauthorized", "fiber.ErrForbidden"):
@@ -794,7 +830,9 @@ def _is_refusal_expr(
     fn = txt(node.child_by_field_name("function"), src)
     args = _args(node)
     arg_txts = [txt(a, src) for a in args]
-    valid_refused = {c for c in _REFUSED_CODES if http_ok or not c.startswith("http.")}
+    valid_refused = {c for c in _REFUSED_CODES if http_ok or not c.startswith("http.")} | set(
+        refused_vars
+    )
     valid_redirect = {c for c in _REDIRECT_CODES if http_ok or not c.startswith("http.")}
     has_refused = any(a in valid_refused for a in arg_txts)
     has_redirect = any(a in valid_redirect for a in arg_txts)
@@ -937,6 +975,48 @@ def _is_aborting_helper_call(cond: Node | None, f: Fn, ctx_names: set[str], prog
     )
 
 
+def _collect_auth_bool_vars(body: Node, f: Fn) -> set[str]:
+    """Return local bool-like variable names exclusively assigned from one auth-hint call."""
+    candidates: set[str] = set()
+    assign_counts: dict[str, int] = {}
+    for n in walk(body, skip_types=("func_literal",)):
+        if n.type in ("short_var_declaration", "assignment_statement"):
+            lhs = n.child_by_field_name("left")
+            rhs = n.child_by_field_name("right")
+            if lhs is None or rhs is None:
+                continue
+            lhs_items = kids(lhs)
+            for ident in lhs_items:
+                if ident.type == "identifier":
+                    nm = txt(ident, f.src)
+                    if nm and nm != "_":
+                        assign_counts[nm] = assign_counts.get(nm, 0) + 1
+            rhs_items = kids(rhs)
+            if len(rhs_items) != 1 or rhs_items[0].type != "call_expression":
+                continue
+            fn_t = txt(rhs_items[0].child_by_field_name("function"), f.src)
+            if not (_AUTH_HINT.search(fn_t) and not _NON_AUTH_HINT.search(fn_t)):
+                continue
+            valid_lhs = (len(lhs_items) == 1 and lhs_items[0].type == "identifier") or (
+                len(lhs_items) == 2
+                and lhs_items[0].type == "identifier"
+                and lhs_items[1].type == "identifier"
+                and txt(lhs_items[1], f.src) in ("err", "ok", "_")
+            )
+            if not valid_lhs:
+                continue
+            nm = txt(lhs_items[0], f.src)
+            if nm and nm != "_" and not re.search(r"disabl|bypass|skip|config|cfg", nm, re.I):
+                candidates.add(nm)
+        elif n.type == "var_spec" and n.child_by_field_name("value") is not None:
+            for ident in kids(n):
+                if ident.type == "identifier":
+                    nm = txt(ident, f.src)
+                    if nm and nm != "_":
+                        assign_counts[nm] = assign_counts.get(nm, 0) + 1
+    return {nm for nm in candidates if assign_counts.get(nm, 0) == 1}
+
+
 def _analyze_guard_body(
     body: Node,
     f: Fn,
@@ -945,6 +1025,7 @@ def _analyze_guard_body(
     next_name: str,
     prog: Program,
     max_depth: int,
+    dispatch_calls: AbstractSet[str] = frozenset(),
 ) -> bool:
     """Verify that a Go middleware body checks auth and refuses unauthenticated callers."""
     protected = ctx_names | ({next_name} if next_name else set())
@@ -955,7 +1036,12 @@ def _analyze_guard_body(
     refusal_count = 0
     saw_auth = False
     saw_bad_next = False
+    saw_good_dispatch = False
     saw_suspicious_after_refusal = False
+    top_level_refused = False
+    saw_positive_auth_return = False
+    fallthrough_unconditional_refused = False
+    auth_bool_vars = _collect_auth_bool_vars(body, f)
 
     def _http_ok(cur_fn: Fn) -> bool:
         pkg_http = ".".join(p for p in (cur_fn.mod, "http") if p)
@@ -975,13 +1061,18 @@ def _analyze_guard_body(
         seen: set[str],
         if_depth: int,
         after_refusal: bool,
+        refused_vars: AbstractSet[str] = frozenset(),
     ) -> None:
         nonlocal \
             saw_jwt_verifier, \
             refusal_count, \
             saw_auth, \
             saw_bad_next, \
-            saw_suspicious_after_refusal
+            saw_good_dispatch, \
+            saw_suspicious_after_refusal, \
+            top_level_refused, \
+            saw_positive_auth_return, \
+            fallthrough_unconditional_refused
         if cur_node.type == "func_literal":
             return
         if _has_auth_evidence(cur_node, cur_fn):
@@ -1009,13 +1100,96 @@ def _analyze_guard_body(
                 ):
                     # `if helper(c) { return }`: the helper itself accepted or aborted.
                     continue
+                if (
+                    depth == 0
+                    and not in_conditional
+                    and not local_refused
+                    and alt is None
+                    and cq is not None
+                    and cond_node is not None
+                    and cond_node.type == "identifier"
+                    and txt(cond_node, cur_fn.src) in auth_bool_vars
+                ):
+                    cq_steps = _steps(cq)
+                    if (
+                        cq_steps
+                        and cq_steps[-1].type == "return_statement"
+                        and not _returned(cq_steps[-1])
+                    ):
+                        # Positive-auth early return (`if isLoggedIn { next(); return }`)
+                        # followed by mandatory refusal on the fallthrough path.
+                        saw_positive_auth_return = True
+                        continue
+                if (
+                    depth < max_depth
+                    and not local_refused
+                    and alt is None
+                    and cq is not None
+                    and [s.type for s in _steps(cq)] == ["return_statement"]
+                    and not _returned(_steps(cq)[0])
+                    and cond_node is not None
+                ):
+                    inner_cond = (
+                        cond_node.child_by_field_name("operand")
+                        if cond_node.type == "unary_expression"
+                        and txt(cond_node.child_by_field_name("operator"), cur_fn.src) == "!"
+                        else cond_node
+                    )
+                    if inner_cond is not None and inner_cond.type == "call_expression":
+                        g = prog.callee(inner_cond.child_by_field_name("function"), cur_fn)
+                        if g is not None and g.body is not None and g.fq not in seen:
+                            g_ctx = {
+                                g.params[a_idx]
+                                for a_idx, a in enumerate(_args(inner_cond))
+                                if txt(a, cur_fn.src) in cur_ctx
+                                and a_idx < len(g.params)
+                                and g.params[a_idx]
+                            }
+                            if g_ctx & set(g.params):
+                                g_ref_vars = {
+                                    g.params[a_idx]
+                                    for a_idx, a in enumerate(_args(inner_cond))
+                                    if txt(a, cur_fn.src) in _REFUSED_CODES
+                                    and a_idx < len(g.params)
+                                    and g.params[a_idx]
+                                }
+                                ref_before = refusal_count
+                                scan_node(
+                                    g.body,
+                                    g,
+                                    g_ctx,
+                                    "",
+                                    depth + 1,
+                                    seen | {g.fq},
+                                    if_depth,
+                                    local_refused,
+                                    g_ref_vars,
+                                )
+                                if refusal_count > ref_before:
+                                    local_refused = True
+                                    if not in_conditional:
+                                        top_level_refused = True
+                                    continue
                 ref_count_before = refusal_count
                 if cq is not None:
                     scan_node(
-                        cq, cur_fn, cur_ctx, cur_next, depth, seen, if_depth + 1, local_refused
+                        cq,
+                        cur_fn,
+                        cur_ctx,
+                        cur_next,
+                        depth,
+                        seen,
+                        if_depth + 1,
+                        local_refused,
+                        refused_vars,
                     )
                 cq_refused = refusal_count > ref_count_before
-                if cq_refused and depth == 0 and _is_bad_refusal_cond(cond_node, cur_fn.src):
+                if (
+                    cq_refused
+                    and depth == 0
+                    and not local_refused
+                    and _is_bad_refusal_cond(cond_node, cur_fn.src)
+                ):
                     saw_bad_next = True
                 alt_ref_before = refusal_count
                 if alt is not None:
@@ -1028,6 +1202,7 @@ def _analyze_guard_body(
                         seen,
                         if_depth + 1,
                         local_refused or cq_refused,
+                        refused_vars,
                     )
                 alt_refused = refusal_count > alt_ref_before
                 if alt_refused and not cq_refused and not local_refused:
@@ -1044,11 +1219,26 @@ def _analyze_guard_body(
                     ):
                         saw_suspicious_after_refusal = True
                     local_refused = True
+                    if (
+                        not in_conditional
+                        and alt is None
+                        and cq is not None
+                        and _steps(cq)
+                        and _steps(cq)[-1].type == "return_statement"
+                    ):
+                        top_level_refused = True
                 elif local_refused and not in_conditional:
                     if cq is not None and _has_suspicious_blank_call(cq, cur_fn.src):
                         saw_suspicious_after_refusal = True
                     if not cq_refused and not alt_refused:
-                        saw_suspicious_after_refusal = True
+                        is_dispatch_ret = bool(
+                            dispatch_calls
+                            and cq is not None
+                            and _steps(cq)
+                            and _steps(cq)[-1].type == "return_statement"
+                        )
+                        if not (top_level_refused and is_dispatch_ret):
+                            saw_suspicious_after_refusal = True
                 continue
 
             if st.type in ("expression_switch_statement", "type_switch_statement"):
@@ -1064,19 +1254,71 @@ def _analyze_guard_body(
                             seen,
                             if_depth + 1,
                             local_refused,
+                            refused_vars,
                         )
                 if local_refused and not in_conditional and refusal_count == sw_ref_before:
                     saw_suspicious_after_refusal = True
                 continue
 
             if st.type == "block":
-                scan_node(st, cur_fn, cur_ctx, cur_next, depth, seen, if_depth, local_refused)
+                scan_node(
+                    st,
+                    cur_fn,
+                    cur_ctx,
+                    cur_next,
+                    depth,
+                    seen,
+                    if_depth,
+                    local_refused,
+                    refused_vars,
+                )
                 continue
 
-            if st.type in ("for_statement", "select_statement", "defer_statement", "go_statement"):
+            if st.type == "for_statement":
+                if dispatch_calls:
+                    for sub in walk(st, skip_types=("func_literal",)):
+                        if sub.type != "call_expression":
+                            continue
+                        if _is_next_call(sub, cur_fn.src, fw, cur_ctx, cur_next, dispatch_calls):
+                            if (
+                                not local_refused
+                                or saw_positive_auth_return
+                                or (depth == 0 and in_conditional and not top_level_refused)
+                            ):
+                                saw_bad_next = True
+                            elif depth == 0 and local_refused and top_level_refused:
+                                saw_good_dispatch = True
+                        elif not (local_refused and top_level_refused) and any(
+                            txt(a, cur_fn.src) in cur_ctx for a in _args(sub)
+                        ):
+                            saw_bad_next = True
                 continue
 
-            if local_refused and not in_conditional and _has_suspicious_blank_call(st, cur_fn.src):
+            if st.type in ("select_statement", "defer_statement", "go_statement"):
+                if dispatch_calls:
+                    for sub in walk(st, skip_types=("func_literal",)):
+                        if sub.type != "call_expression":
+                            continue
+                        if _is_next_call(
+                            sub, cur_fn.src, fw, cur_ctx, cur_next, dispatch_calls
+                        ) or (
+                            not (local_refused and top_level_refused)
+                            and any(txt(a, cur_fn.src) in cur_ctx for a in _args(sub))
+                        ):
+                            saw_bad_next = True
+                continue
+
+            if (
+                local_refused
+                and not in_conditional
+                and _has_suspicious_blank_call(st, cur_fn.src)
+                and not any(
+                    n.type == "call_expression"
+                    and txt(n.child_by_field_name("function"), cur_fn.src)
+                    in {f"{c}.Write" for c in cur_ctx}
+                    for n in walk(st, skip_types=("func_literal",))
+                )
+            ):
                 saw_suspicious_after_refusal = True
 
             if st.type == "return_statement" and fw == "gin" and depth == 0 and not local_refused:
@@ -1106,9 +1348,15 @@ def _analyze_guard_body(
                     outside = cur_fn.outside(sub.child_by_field_name("function"))
                     if VERIFIER.fullmatch(outside):
                         saw_jwt_verifier = True
-                    if _is_next_call(sub, cur_fn.src, fw, cur_ctx, cur_next):
-                        if not local_refused or (depth == 0 and in_conditional):
+                    if _is_next_call(sub, cur_fn.src, fw, cur_ctx, cur_next, dispatch_calls):
+                        if (
+                            not local_refused
+                            or saw_positive_auth_return
+                            or (depth == 0 and in_conditional and not top_level_refused)
+                        ):
                             saw_bad_next = True
+                        elif dispatch_calls and depth == 0 and local_refused and top_level_refused:
+                            saw_good_dispatch = True
                     elif _is_refusal_expr(
                         sub,
                         cur_fn.src,
@@ -1116,6 +1364,7 @@ def _analyze_guard_body(
                         cur_ctx,
                         http_ok=http_ok,
                         gin_abort_follows=has_gin_abort,
+                        refused_vars=refused_vars,
                     ):
                         needs_ret = depth == 0 and in_conditional
                         if (
@@ -1123,6 +1372,10 @@ def _analyze_guard_body(
                         ) and if_depth < 2:
                             refusal_count += 1
                             local_refused = True
+                            if not in_conditional:
+                                top_level_refused = True
+                                if depth == 0 and saw_positive_auth_return:
+                                    fallthrough_unconditional_refused = True
                     elif depth < max_depth:
                         g = prog.callee(sub.child_by_field_name("function"), cur_fn)
                         if g is not None and g.body is not None and g.fq not in seen:
@@ -1136,6 +1389,13 @@ def _analyze_guard_body(
                                 ):
                                     g_ctx.add(g.params[a_idx])
                             if g_ctx & set(g.params):
+                                g_ref_vars = {
+                                    g.params[a_idx]
+                                    for a_idx, a in enumerate(args)
+                                    if txt(a, cur_fn.src) in _REFUSED_CODES
+                                    and a_idx < len(g.params)
+                                    and g.params[a_idx]
+                                }
                                 ref_before = refusal_count
                                 scan_node(
                                     g.body,
@@ -1146,6 +1406,7 @@ def _analyze_guard_body(
                                     seen | {g.fq},
                                     if_depth,
                                     local_refused,
+                                    g_ref_vars,
                                 )
                                 if refusal_count > ref_before:
                                     if (
@@ -1157,20 +1418,69 @@ def _analyze_guard_body(
                                         refusal_count = ref_before
                                     else:
                                         local_refused = True
+                                        if not in_conditional:
+                                            top_level_refused = True
+                                            if depth == 0 and saw_positive_auth_return:
+                                                fallthrough_unconditional_refused = True
                 elif sub.type == "return_statement":
                     for rv in _returned(sub):
                         if if_depth < 2 and _is_refusal_expr(
-                            rv, cur_fn.src, fw, cur_ctx, http_ok=http_ok
+                            rv, cur_fn.src, fw, cur_ctx, http_ok=http_ok, refused_vars=refused_vars
                         ):
                             refusal_count += 1
                             local_refused = True
+                            if not in_conditional:
+                                top_level_refused = True
+                                if depth == 0 and saw_positive_auth_return:
+                                    fallthrough_unconditional_refused = True
 
     scan_node(body, f, ctx_names, next_name, 0, {f.fq}, 0, False)
     if fw == "gin" and saw_jwt_verifier:
         return False
     if saw_bad_next or saw_suspicious_after_refusal:
         return False
+    if saw_positive_auth_return and not fallthrough_unconditional_refused:
+        return False
+    if dispatch_calls and not saw_good_dispatch:
+        return False
     return refusal_count > 0 and saw_auth
+
+
+def is_go_dispatcher_guard(
+    files: list[FileItem],
+    dispatcher_fq: str,
+    dispatch_calls: AbstractSet[str],
+    max_depth: int = 3,
+) -> bool:
+    """Return True if ``dispatcher_fq(w, r)`` provably refuses unauthenticated requests."""
+    if not dispatch_calls:
+        return False
+    prog = Program(files)
+    fns = prog.fns.get(dispatcher_fq, [])
+    if len(fns) != 1:
+        return False
+    f = fns[0]
+    if f.body is None or f.raw.get("http") != "net/http":
+        return False
+    ps = _param_pairs(f.decl.child_by_field_name("parameters"), f.src)
+    if (
+        len(ps) != 2
+        or ps[0][1] != "http.ResponseWriter"
+        or ps[1][1] != "*http.Request"
+        or ps[0][0] in ("", "_")
+        or ps[1][0] in ("", "_")
+    ):
+        return False
+    return _analyze_guard_body(
+        f.body,
+        f,
+        "net_http",
+        {ps[0][0]},
+        "",
+        prog,
+        max_depth,
+        dispatch_calls=dispatch_calls,
+    )
 
 
 def find_go_login_guards(files: list[FileItem], max_depth: int = 3) -> set[str]:

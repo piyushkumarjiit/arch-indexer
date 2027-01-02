@@ -1,0 +1,3 @@
+type: added
+
+Go `net/http` handlers that dispatch through a package-level route table (a map, slice or array of structs with path, method and handler fields) now report one route per table entry under the handler's mount path, and such routes read `protected` only when the dispatcher itself refuses a request without login before serving any entry. Go login checks are now also recognised in struct-method route wrappers such as `mw.Wrap(h)`, in wrappers that take extra literal arguments such as `requireLogin(h, false)`, and in middleware that lets a logged-in request through early and refuses every other request.

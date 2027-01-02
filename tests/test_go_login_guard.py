@@ -973,3 +973,207 @@ def test_refusal_through_project_responders(
 ) -> None:
     statuses = _index_gin_guard(tmp_path, name, _refusal_app(respond_next, guard_var))
     assert statuses["/x"] == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "bypass_snippet", "expected"),
+    [
+        ("unconditional_static", "", AUTH_STATUS_PROTECTED),
+        (
+            "conditional_config_disabled",
+            "\t\tif m.cfg.Disabled {\n\t\t\tnext.ServeHTTP(w, r)\n\t\t\treturn\n\t\t}\n",
+            AUTH_STATUS_NOT_DETERMINED,
+        ),
+        (
+            "conditional_env_bypass",
+            '\t\tif os.Getenv("AUTH_DISABLED") == "1" {\n'
+            "\t\t\tnext.ServeHTTP(w, r)\n\t\t\treturn\n\t\t}\n",
+            AUTH_STATUS_NOT_DETERMINED,
+        ),
+    ],
+)
+def test_struct_method_wrapper_unconditional_and_conditional_negative_cases(
+    tmp_path: Path, name: str, bypass_snippet: str, expected: str
+) -> None:
+    """1-hop struct-method wrappers prove protected only when unconditional."""
+    files = {
+        "go.mod": "module example.com/wrapapp\n\ngo 1.22\n",
+        "auth/middleware.go": (
+            'package auth\nimport (\n\t"net/http"\n\t"os"\n)\n'
+            "type Config struct{ Disabled bool }\n"
+            "type Middleware struct{ cfg Config }\n"
+            "func NewMiddleware(cfg Config) *Middleware { return &Middleware{cfg: cfg} }\n"
+            "func (m *Middleware) reject(w http.ResponseWriter) {\n"
+            '\thttp.Error(w, "unauthorized", http.StatusUnauthorized)\n'
+            "}\n"
+            "func (m *Middleware) Wrap(next http.Handler) http.Handler {\n"
+            "\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n"
+            f"{bypass_snippet}"
+            '\t\tif r.Header.Get("Authorization") == "" {\n'
+            "\t\t\tm.reject(w)\n"
+            "\t\t\treturn\n"
+            "\t\t}\n"
+            "\t\t_ = os.Getenv\n"
+            "\t\tnext.ServeHTTP(w, r)\n"
+            "\t})\n"
+            "}\n"
+        ),
+        "main.go": (
+            'package main\nimport (\n\t"net/http"\n\t"example.com/wrapapp/auth"\n)\n'
+            "func secretHandler(w http.ResponseWriter, r *http.Request) {}\n"
+            "func main() {\n"
+            "\tmw := auth.NewMiddleware(auth.Config{})\n"
+            "\tmux := http.NewServeMux()\n"
+            '\tmux.Handle("/secret", mw.Wrap(http.HandlerFunc(secretHandler)))\n'
+            '\thttp.ListenAndServe(":8080", mux)\n'
+            "}\n"
+        ),
+    }
+    statuses = _index_gin_guard(tmp_path, f"wrap_{name}", files)
+    assert statuses["/secret"] == expected
+
+
+def test_handlerfunc_multiarg_positive_auth_wrapper_protected(tmp_path: Path) -> None:
+    """Multi-arg http.HandlerFunc wrapper with positive-auth early return is protected."""
+    files = {
+        "go.mod": "module example.com/hfwrap\n\ngo 1.22\n",
+        "main.go": (
+            'package main\nimport "net/http"\n'
+            "func isAuthenticated(r *http.Request) bool {\n"
+            '\treturn r.Header.Get("X-Token") != ""\n'
+            "}\n"
+            "func requireLogin(next http.HandlerFunc, isUi bool) http.HandlerFunc {\n"
+            "\treturn func(w http.ResponseWriter, r *http.Request) {\n"
+            "\t\tok := isAuthenticated(r)\n"
+            "\t\tif ok {\n"
+            "\t\t\tnext.ServeHTTP(w, r)\n"
+            "\t\t\treturn\n"
+            "\t\t}\n"
+            "\t\tif !isUi {\n"
+            "\t\t\tw.WriteHeader(http.StatusUnauthorized)\n"
+            "\t\t\treturn\n"
+            "\t\t}\n"
+            '\t\thttp.Redirect(w, r, "/login", http.StatusSeeOther)\n'
+            "\t}\n"
+            "}\n"
+            "func adminHandler(w http.ResponseWriter, r *http.Request) {}\n"
+            "func main() {\n"
+            "\tmux := http.NewServeMux()\n"
+            '\tmux.HandleFunc("/admin", requireLogin(adminHandler, false))\n'
+            '\thttp.ListenAndServe(":8080", mux)\n'
+            "}\n"
+        ),
+    }
+    statuses = _index_gin_guard(tmp_path, "hf_multiarg", files)
+    assert statuses["/admin"] == AUTH_STATUS_PROTECTED
+
+
+def test_top_level_non_refusal_call_does_not_mask_conditional_next_bypass(tmp_path: Path) -> None:
+    """A harmless call before an auth check must not suppress flagging next() inside the refusal."""
+    files = {
+        "go.mod": "module example.com/precall\n\ngo 1.22\n",
+        "main.go": (
+            'package main\nimport "net/http"\n'
+            "func isAuth(r *http.Request) bool {\n"
+            '\treturn r.Header.Get("Authorization") != ""\n'
+            "}\n"
+            "func Require(next http.Handler) http.Handler {\n"
+            "\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n"
+            "\t\t_ = r.URL.Query()\n"
+            "\t\tif !isAuth(r) {\n"
+            '\t\t\thttp.Error(w, "no", http.StatusUnauthorized)\n'
+            "\t\t\tnext.ServeHTTP(w, r)\n"
+            "\t\t\treturn\n"
+            "\t\t}\n"
+            "\t\tnext.ServeHTTP(w, r)\n"
+            "\t})\n"
+            "}\n"
+            "func secretHandler(w http.ResponseWriter, r *http.Request) {}\n"
+            "func main() {\n"
+            "\tmux := http.NewServeMux()\n"
+            '\tmux.Handle("/secret", Require(http.HandlerFunc(secretHandler)))\n'
+            '\thttp.ListenAndServe(":8080", mux)\n'
+            "}\n"
+        ),
+    }
+    statuses = _index_gin_guard(tmp_path, "precall_bypass", files)
+    assert statuses["/secret"] == AUTH_STATUS_NOT_DETERMINED
+
+
+@pytest.mark.parametrize(
+    ("name", "body"),
+    [
+        (
+            "fallthrough_next_after_conditional_refusal",
+            "\t\tok := isAuthenticated(r)\n"
+            "\t\tif ok {\n"
+            "\t\t\tnext.ServeHTTP(w, r)\n"
+            "\t\t\treturn\n"
+            "\t\t}\n"
+            "\t\tif !isUi {\n"
+            "\t\t\tw.WriteHeader(http.StatusUnauthorized)\n"
+            "\t\t\treturn\n"
+            "\t\t}\n"
+            "\t\tnext.ServeHTTP(w, r)\n",
+        ),
+        (
+            "conditional_refusal_only_fallthrough",
+            "\t\tok := isAuthenticated(r)\n"
+            "\t\tif ok {\n"
+            "\t\t\tnext.ServeHTTP(w, r)\n"
+            "\t\t\treturn\n"
+            "\t\t}\n"
+            "\t\tif !isUi {\n"
+            "\t\t\tw.WriteHeader(http.StatusUnauthorized)\n"
+            "\t\t\treturn\n"
+            "\t\t}\n",
+        ),
+        (
+            "compound_or_auth_bool",
+            '\t\tok := isAuthenticated(r) || r.Header.Get("X-Dev") == "1"\n'
+            "\t\tif ok {\n"
+            "\t\t\tnext.ServeHTTP(w, r)\n"
+            "\t\t\treturn\n"
+            "\t\t}\n"
+            "\t\tw.WriteHeader(http.StatusUnauthorized)\n",
+        ),
+        (
+            "reassigned_auth_bool",
+            "\t\tok := isAuthenticated(r)\n"
+            "\t\tif !isUi {\n"
+            "\t\t\tok = true\n"
+            "\t\t}\n"
+            "\t\tif ok {\n"
+            "\t\t\tnext.ServeHTTP(w, r)\n"
+            "\t\t\treturn\n"
+            "\t\t}\n"
+            "\t\tw.WriteHeader(http.StatusUnauthorized)\n",
+        ),
+    ],
+)
+def test_positive_auth_early_return_bypasses_not_determined(
+    tmp_path: Path, name: str, body: str
+) -> None:
+    """Bypassable positive-auth early-return guards must not be marked protected."""
+    files = {
+        "go.mod": "module example.com/posbypass\n\ngo 1.22\n",
+        "main.go": (
+            'package main\nimport "net/http"\n'
+            "func isAuthenticated(r *http.Request) bool {\n"
+            '\treturn r.Header.Get("X-Token") != ""\n'
+            "}\n"
+            "func requireLogin(next http.HandlerFunc, isUi bool) http.HandlerFunc {\n"
+            "\treturn func(w http.ResponseWriter, r *http.Request) {\n"
+            f"{body}"
+            "\t}\n"
+            "}\n"
+            "func adminHandler(w http.ResponseWriter, r *http.Request) {}\n"
+            "func main() {\n"
+            "\tmux := http.NewServeMux()\n"
+            '\tmux.HandleFunc("/admin", requireLogin(adminHandler, false))\n'
+            '\thttp.ListenAndServe(":8080", mux)\n'
+            "}\n"
+        ),
+    }
+    statuses = _index_gin_guard(tmp_path, f"pos_bypass_{name}", files)
+    assert statuses["/admin"] == AUTH_STATUS_NOT_DETERMINED
