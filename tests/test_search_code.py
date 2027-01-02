@@ -260,9 +260,8 @@ def test_v2_upgrade_without_fts_table_rebuilds_fts_on_incremental_index(tmp_path
     )
 
     db_path = RepoCachePaths.from_repo(repo, cache_dir).index_db
-    with IndexStore(db_path) as store:
-        with store.conn:
-            store.conn.execute("DROP TABLE code_search_fts")
+    with IndexStore(db_path) as store, store.conn:
+        store.conn.execute("DROP TABLE code_search_fts")
 
     assert run_index(repo, cache_dir=cache_dir, docs_dir=docs_dir, tier2_only=True) in (
         EXIT_OK,
