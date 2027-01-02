@@ -750,8 +750,17 @@ def render_compact_reach(
             if str(n.get("fqname") or "") and str(n.get("fqname") or "") not in seed_set
         ]
         if caller_nodes:
-            callers_in_edges = {str(e.get("caller") or "") for e in edges if e.get("caller")}
-            callees_in_edges = {str(e.get("callee") or "") for e in edges if e.get("callee")}
+            caller_node_set = {fq for _, fq in caller_nodes}
+            edge_scope = caller_node_set | seed_set if direction == "both" else caller_node_set
+            scoped_edges = [
+                (caller, callee)
+                for e in edges
+                for caller in (str(e.get("caller") or ""),)
+                for callee in (str(e.get("callee") or ""),)
+                if caller in edge_scope and callee in edge_scope and caller != callee
+            ]
+            callers_in_edges = {c for c, _ in scoped_edges}
+            callees_in_edges = {e for _, e in scoped_edges}
             if direction == "forward":
                 frontier = [(d, fq) for d, fq in caller_nodes if fq not in callers_in_edges]
             elif direction == "both":
@@ -762,9 +771,24 @@ def render_compact_reach(
                 ]
             else:
                 frontier = [(d, fq) for d, fq in caller_nodes if fq not in callees_in_edges]
-            for depth, fq in sorted(frontier or caller_nodes, key=lambda item: (-item[0], item[1])):
-                handler = _short_handler(fq)
+
+            chains_by_fq: dict[str, list[str]] = {}
+            covered: set[str] = set()
+            for _depth, fq in frontier:
                 chain = _shortest_call_chain(fq, seed_set, edges, direction)
+                chains_by_fq[fq] = chain
+                covered.update(chain if chain else (fq,))
+
+            selected = list(frontier)
+            for depth, fq in caller_nodes:
+                if fq not in covered:
+                    selected.append((depth, fq))
+                    chains_by_fq[fq] = _shortest_call_chain(fq, seed_set, edges, direction)
+                    covered.add(fq)
+
+            for depth, fq in sorted(selected, key=lambda item: (-item[0], item[1])):
+                handler = _short_handler(fq)
+                chain = chains_by_fq[fq]
                 if len(chain) >= 2 and chain[0] == fq:
                     row = f"{handler} -> {' -> '.join(_short_handler(c) for c in chain[1:])}"
                 elif len(chain) >= 2 and chain[-1] == fq:

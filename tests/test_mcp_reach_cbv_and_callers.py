@@ -597,3 +597,120 @@ def test_render_compact_reach_caller_frontier_cycle_forward_and_truncation() -> 
     assert "# callers (no mapped HTTP route):" in trunc_text
     assert "items omitted to fit max_tokens=200" in trunc_text
     assert "# non_http:" not in trunc_text
+
+
+def test_render_compact_reach_preserves_cyclic_and_boundary_branches_alongside_frontier() -> None:
+    backward_payload = {
+        "target": "target_fn",
+        "found": True,
+        "direction": "backward",
+        "max_depth": 4,
+        "seeds": ["app.svc.target_fn"],
+        "nodes": [
+            {"fqname": "app.svc.target_fn", "depth": 0, "entrypoints": []},
+            {"fqname": "app.svc.clean_caller", "depth": 1, "entrypoints": []},
+            {"fqname": "app.svc.self_loop", "depth": 1, "entrypoints": []},
+            {"fqname": "app.svc.cycle_a", "depth": 1, "entrypoints": []},
+            {"fqname": "app.svc.cycle_b", "depth": 2, "entrypoints": []},
+            {"fqname": "app.svc.seed_callee", "depth": 1, "entrypoints": []},
+            {"fqname": "app.svc.limit_edge", "depth": 1, "entrypoints": []},
+        ],
+        "edges": [
+            {"caller": "app.svc.clean_caller", "callee": "app.svc.target_fn"},
+            {"caller": "app.svc.self_loop", "callee": "app.svc.target_fn"},
+            {"caller": "app.svc.self_loop", "callee": "app.svc.self_loop"},
+            {"caller": "app.svc.cycle_a", "callee": "app.svc.target_fn"},
+            {"caller": "app.svc.cycle_b", "callee": "app.svc.cycle_a"},
+            {"caller": "app.svc.cycle_a", "callee": "app.svc.cycle_b"},
+            {"caller": "app.svc.seed_callee", "callee": "app.svc.target_fn"},
+            {"caller": "app.svc.target_fn", "callee": "app.svc.seed_callee"},
+            {"caller": "app.svc.limit_edge", "callee": "app.svc.target_fn"},
+            {"caller": "app.svc.omitted_caller", "callee": "app.svc.limit_edge"},
+        ],
+    }
+    backward_text = render_compact_reach(backward_payload)["text"]
+    for name in ("clean_caller", "self_loop", "cycle_a", "cycle_b", "seed_callee", "limit_edge"):
+        assert f"svc.{name}" in backward_text
+
+    forward_payload = {
+        "target": "entry_fn",
+        "found": True,
+        "direction": "forward",
+        "max_depth": 4,
+        "seeds": ["app.api.entry_fn"],
+        "nodes": [
+            {"fqname": "app.api.entry_fn", "depth": 0, "entrypoints": []},
+            {"fqname": "app.svc.clean_leaf", "depth": 1, "entrypoints": []},
+            {"fqname": "app.svc.self_loop", "depth": 1, "entrypoints": []},
+            {"fqname": "app.svc.cycle_a", "depth": 1, "entrypoints": []},
+            {"fqname": "app.svc.cycle_b", "depth": 2, "entrypoints": []},
+            {"fqname": "app.svc.seed_caller", "depth": 1, "entrypoints": []},
+            {"fqname": "app.svc.limit_edge", "depth": 1, "entrypoints": []},
+        ],
+        "edges": [
+            {"caller": "app.api.entry_fn", "callee": "app.svc.clean_leaf"},
+            {"caller": "app.api.entry_fn", "callee": "app.svc.self_loop"},
+            {"caller": "app.svc.self_loop", "callee": "app.svc.self_loop"},
+            {"caller": "app.api.entry_fn", "callee": "app.svc.cycle_a"},
+            {"caller": "app.svc.cycle_a", "callee": "app.svc.cycle_b"},
+            {"caller": "app.svc.cycle_b", "callee": "app.svc.cycle_a"},
+            {"caller": "app.api.entry_fn", "callee": "app.svc.seed_caller"},
+            {"caller": "app.svc.seed_caller", "callee": "app.api.entry_fn"},
+            {"caller": "app.api.entry_fn", "callee": "app.svc.limit_edge"},
+            {"caller": "app.svc.limit_edge", "callee": "app.svc.omitted_callee"},
+        ],
+    }
+    forward_text = render_compact_reach(forward_payload)["text"]
+    for name in ("clean_leaf", "self_loop", "cycle_a", "cycle_b", "seed_caller", "limit_edge"):
+        assert f"svc.{name}" in forward_text
+
+    both_payload = {
+        "target": "mid_fn",
+        "found": True,
+        "direction": "both",
+        "max_depth": 4,
+        "seeds": ["app.svc.mid_fn"],
+        "nodes": [
+            {"fqname": "app.svc.mid_fn", "depth": 0, "entrypoints": []},
+            {"fqname": "app.svc.up_mid", "depth": 1, "entrypoints": []},
+            {"fqname": "app.svc.up_leaf", "depth": 2, "entrypoints": []},
+            {"fqname": "app.svc.down_mid", "depth": 1, "entrypoints": []},
+            {"fqname": "app.svc.down_leaf", "depth": 2, "entrypoints": []},
+            {"fqname": "app.svc.self_loop", "depth": 1, "entrypoints": []},
+            {"fqname": "app.svc.cycle_a", "depth": 1, "entrypoints": []},
+            {"fqname": "app.svc.cycle_b", "depth": 2, "entrypoints": []},
+            {"fqname": "app.svc.bidir_seed", "depth": 1, "entrypoints": []},
+            {"fqname": "app.svc.limit_edge", "depth": 1, "entrypoints": []},
+        ],
+        "edges": [
+            {"caller": "app.svc.up_leaf", "callee": "app.svc.up_mid"},
+            {"caller": "app.svc.up_mid", "callee": "app.svc.mid_fn"},
+            {"caller": "app.svc.mid_fn", "callee": "app.svc.down_mid"},
+            {"caller": "app.svc.down_mid", "callee": "app.svc.down_leaf"},
+            {"caller": "app.svc.mid_fn", "callee": "app.svc.self_loop"},
+            {"caller": "app.svc.self_loop", "callee": "app.svc.self_loop"},
+            {"caller": "app.svc.mid_fn", "callee": "app.svc.cycle_a"},
+            {"caller": "app.svc.cycle_a", "callee": "app.svc.cycle_b"},
+            {"caller": "app.svc.cycle_b", "callee": "app.svc.cycle_a"},
+            {"caller": "app.svc.mid_fn", "callee": "app.svc.bidir_seed"},
+            {"caller": "app.svc.bidir_seed", "callee": "app.svc.mid_fn"},
+            {"caller": "app.svc.mid_fn", "callee": "app.svc.limit_edge"},
+            {"caller": "app.svc.limit_edge", "callee": "app.svc.omitted_node"},
+        ],
+    }
+    both_text = render_compact_reach(both_payload)["text"]
+    for name in (
+        "up_leaf",
+        "up_mid",
+        "down_mid",
+        "down_leaf",
+        "self_loop",
+        "cycle_a",
+        "cycle_b",
+        "bidir_seed",
+        "limit_edge",
+    ):
+        assert f"svc.{name}" in both_text
+    assert "svc.up_mid -> svc.mid_fn" in both_text
+    assert not any(line.startswith("svc.up_mid ->") for line in both_text.splitlines())
+    assert not any(line.startswith("svc.down_mid <-") for line in both_text.splitlines())
