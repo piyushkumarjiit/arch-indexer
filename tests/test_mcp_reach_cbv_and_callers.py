@@ -714,3 +714,191 @@ def test_render_compact_reach_preserves_cyclic_and_boundary_branches_alongside_f
     assert "svc.up_mid -> svc.mid_fn" in both_text
     assert not any(line.startswith("svc.up_mid ->") for line in both_text.splitlines())
     assert not any(line.startswith("svc.down_mid <-") for line in both_text.splitlines())
+
+
+def test_reach_joins_inherited_base_method_to_subclass_drf_router_entrypoint(
+    tmp_path: Path,
+) -> None:
+    from arch_indexer.cli import run_index
+
+    repo = tmp_path / "repo"
+    cache_dir = tmp_path / "cache"
+    files = {
+        "users/__init__.py": "",
+        "users/services/__init__.py": "",
+        "users/services/account_deletion.py": (
+            "def cancel_stripe_billing(user_id):\n"
+            "    return {'cancelled': user_id}\n\n"
+            "def delete_user_account(user_id):\n"
+            "    return cancel_stripe_billing(user_id)\n"
+        ),
+        "users/views/__init__.py": "",
+        "users/views/account.py": (
+            "from rest_framework import viewsets\n"
+            "from users.services.account_deletion import delete_user_account\n\n"
+            "class AccountViewSet(viewsets.GenericViewSet):\n"
+            "    def destroy(self, request, *args, **kwargs):\n"
+            "        return delete_user_account(request.user.id)\n"
+        ),
+        "cloud/__init__.py": "",
+        "cloud/views.py": (
+            "from users.views.account import AccountViewSet as BaseAccountViewSet\n\n"
+            "class AccountViewSet(BaseAccountViewSet):\n"
+            "    def retrieve(self, request, *args, **kwargs):\n"
+            "        return {'ok': True}\n"
+        ),
+        "other/__init__.py": "",
+        "other/views.py": (
+            "from rest_framework import viewsets\n\n"
+            "class AccountViewSet(viewsets.GenericViewSet):\n"
+            "    def destroy(self, request, *args, **kwargs):\n"
+            "        return {'unrelated': True}\n"
+        ),
+        "main/__init__.py": "",
+        "main/urls.py": (
+            "from django.urls import include, path\n"
+            "from rest_framework.routers import DefaultRouter\n"
+            "from cloud.views import AccountViewSet\n"
+            "from other.views import AccountViewSet as OtherAccountViewSet\n\n"
+            "router = DefaultRouter()\n"
+            'router.register(r"account", AccountViewSet, basename="account")\n'
+            'router.register(r"other-account", OtherAccountViewSet, basename="other-account")\n'
+            'urlpatterns = [path("api/", include(router.urls))]\n'
+        ),
+    }
+    for rel, content in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    run_index(repo, offline=True, tier2_only=True, cache_dir=cache_dir)
+
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        compact = handlers.dispatch(
+            "reach",
+            {
+                "target": "cancel_stripe_billing",
+                "direction": "backward",
+                "max_depth": 8,
+                "format": "compact",
+            },
+        )
+        assert compact["route_count"] > 0
+        assert "DELETE /api/account/" in compact["text"]
+        assert "/api/other-account/" not in compact["text"]
+    finally:
+        handlers.close()
+
+
+def test_reach_does_not_join_unrelated_same_named_class(tmp_path: Path) -> None:
+    repo, cache_dir = _seed_store(
+        tmp_path,
+        symbols=[
+            _sym("users.views.AccountViewSet", "class", "users/views.py", 10),
+            _sym("users.views.AccountViewSet.destroy", "method", "users/views.py", 15),
+            _sym("users.services.cancel_stripe_billing", "function", "users/services.py", 30),
+            _sym("other.views.AccountViewSet", "class", "other/views.py", 10),
+        ],
+        entrypoints=[
+            {
+                "kind": "http",
+                "name": "AccountViewSet",
+                "method": "DELETE",
+                "route_or_trigger": "/api/other-account/",
+                "file_path": "other/views.py",
+                "line": 10,
+                "symbol_fqname": "other.views.AccountViewSet",
+                "auth_status": "protected",
+            }
+        ],
+        call_edges=[
+            {
+                "caller_fqname": "users.views.AccountViewSet.destroy",
+                "callee_fqname": "users.services.cancel_stripe_billing",
+                "file_path": "users/views.py",
+                "line": 18,
+                "edge_kind": "direct",
+            }
+        ],
+    )
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        compact = handlers.dispatch(
+            "reach",
+            {
+                "target": "cancel_stripe_billing",
+                "direction": "backward",
+                "max_depth": 8,
+                "format": "compact",
+            },
+        )
+        assert compact["route_count"] == 0
+        assert "/api/other-account/" not in compact["text"]
+    finally:
+        handlers.close()
+
+
+def test_reach_skips_inherited_join_when_subclass_overrides_method(tmp_path: Path) -> None:
+    repo, cache_dir = _seed_store(
+        tmp_path,
+        symbols=[
+            _sym("base.views.BaseViewSet", "class", "base/views.py", 10),
+            _sym("base.views.BaseViewSet.destroy", "method", "base/views.py", 15),
+            _sym("sub.views.SubViewSet", "class", "sub/views.py", 10),
+            _sym("sub.views.SubViewSet.destroy", "method", "sub/views.py", 15),
+            _sym("base.services.base_cleanup", "function", "base/services.py", 30),
+        ],
+        entrypoints=[
+            {
+                "kind": "http",
+                "name": "SubViewSet",
+                "method": "DELETE",
+                "route_or_trigger": "/api/sub/",
+                "file_path": "sub/views.py",
+                "line": 10,
+                "symbol_fqname": "sub.views.SubViewSet",
+                "auth_status": "protected",
+            }
+        ],
+        call_edges=[
+            {
+                "caller_fqname": "base.views.BaseViewSet.destroy",
+                "callee_fqname": "base.services.base_cleanup",
+                "file_path": "base/views.py",
+                "line": 18,
+                "edge_kind": "direct",
+            }
+        ],
+    )
+    store = IndexStore(cache_dir / "repos" / get_repo_cache_id(repo) / "index.db")
+    try:
+        store.insert_symbol_relations(
+            [
+                {
+                    "source_fqname": "sub.views.SubViewSet",
+                    "target_fqname": "base.views.BaseViewSet",
+                    "kind": "extends",
+                    "file_path": "sub/views.py",
+                    "line": 10,
+                    "tier": "tree-sitter",
+                }
+            ]
+        )
+    finally:
+        store.close()
+
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir)
+    try:
+        compact = handlers.dispatch(
+            "reach",
+            {
+                "target": "base_cleanup",
+                "direction": "backward",
+                "max_depth": 8,
+                "format": "compact",
+            },
+        )
+        assert compact["route_count"] == 0
+    finally:
+        handlers.close()
