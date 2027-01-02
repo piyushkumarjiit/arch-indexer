@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for JDK HttpServer.createContext entrypoint extraction (P2-05)."""
 
 from __future__ import annotations

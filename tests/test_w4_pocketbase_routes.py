@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for PocketBase (Go) HTTP route extraction and catalog promotion (W4-2a)."""
 
 from __future__ import annotations

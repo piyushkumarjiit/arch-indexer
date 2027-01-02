@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for deterministic token-budgeted arch_map (CLI and MCP)."""
 
 from __future__ import annotations

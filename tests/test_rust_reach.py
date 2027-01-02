@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for A-6b2: Rust reach closure (trait/router/CLI/reexport/return-type chains)."""
 
 from __future__ import annotations

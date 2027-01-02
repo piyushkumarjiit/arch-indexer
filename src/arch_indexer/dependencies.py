@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Build ``docs/arch/dependencies.json`` (schema_version ``1.0``, spec §6.4)."""
 
 from __future__ import annotations

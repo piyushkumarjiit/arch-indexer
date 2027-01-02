@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for shared SARIF 2.1.0 export across check-arch, pr-check, and dataflow."""
 
 from __future__ import annotations

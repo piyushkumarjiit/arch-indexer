@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Concise, parser-checked cheat sheet for coding agents (``arch-indexer agent-guide``)."""
 
 from __future__ import annotations

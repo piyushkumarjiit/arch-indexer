@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Generated-input (property-based) tests for delta, route, URL, SCIP and Mermaid code.
 
 Sample shapes come from benchmarks/keys/*.json, tests/fixtures/**/index.scip and

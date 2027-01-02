@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for PR-3: action-first reach schema, compact reach, and initialize.instructions."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for P2-04a: infra ${ENV_VAR:} URL config keys, _is_owned_name, and Compose topology."""
 
 from __future__ import annotations

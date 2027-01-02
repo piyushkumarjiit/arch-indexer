@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for Python ``__main__ -> <module>`` boot edges across all edge builders (PR 4b)."""
 
 from __future__ import annotations

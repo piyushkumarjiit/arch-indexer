@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Which Litestar ``guards=[...]`` and ``opt`` rules refuse a caller who sends no login."""
 
 from __future__ import annotations

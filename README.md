@@ -361,8 +361,9 @@ In development. Implemented slices include: toolchain management (`toolchain sta
 
 ## License
 
-arch-indexer is licensed under the Functional Source License, Version 1.1, ALv2 Future License (FSL-1.1-ALv2). See [LICENSE](LICENSE).
+`arch-indexer` is licensed under the Business Source License 1.1 (`BUSL-1.1`), Copyright (c) 2026-2027 Caldvik LLC. See [LICENSE](LICENSE).
 
-- **Permitted:** using, copying, modifying, creating derivative works, and redistributing the software for any purpose other than a Competing Use, including internal use, non-commercial education and research, and professional services delivered to a licensee under these terms.
-- **Not permitted:** making the software available to others in a commercial product or service that substitutes for it, substitutes for another product or service the licensor already offers using it, or offers the same or substantially similar functionality.
-- **Future license:** each release converts to the Apache License, Version 2.0 two years after the date the licensor makes that release available. From that date, that release may be used under Apache-2.0.
+- **Free production use:** permitted for organizations with less than US$10,000,000 total annual revenue (with a 90-day grace period after crossing that threshold).
+- **Commercial licence required:** required for organizations at or above US$10,000,000 annual revenue, or for offering `arch-indexer` to third parties as a hosted, managed, or commercial code-indexing or code-intelligence service.
+- **No AI/LLM training:** using any part of the Licensed Work (source code, documentation, or comments) to train, fine-tune, distill, or evaluate any ML model or AI agent, or to build a dataset for such use, is prohibited (see [ai.txt](ai.txt) and [LICENSE](LICENSE)).
+- **Change license:** each release converts to Apache License, Version 2.0 on the third anniversary of its first public distribution.

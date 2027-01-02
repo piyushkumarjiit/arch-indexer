@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Regression tests for very long binary expressions (3,000+ terms)."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for A-4: Litestar DI service hooks, litestar_queues @task, and aiohttp/socketio."""
 
 from __future__ import annotations

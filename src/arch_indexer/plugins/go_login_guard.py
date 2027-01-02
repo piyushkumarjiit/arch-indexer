@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Prove that gin login middleware refuses both a missing and a wrong login.
 
 A wrong login counts as refused only when every path, replayed with golang-jwt ``Parse`` or

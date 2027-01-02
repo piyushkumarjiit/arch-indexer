@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for [viewer] editor_url URL-scheme validation in rule_engine and CLI."""
 
 from __future__ import annotations

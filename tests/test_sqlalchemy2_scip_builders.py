@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for SQLAlchemy 2.0 lowercase builder exclusions and Sequence.create DDL edges."""
 
 from __future__ import annotations

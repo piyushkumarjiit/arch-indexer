@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Regression tests for Step 2c strict handler-file attribution and <5-route diagnostics."""
 
 from __future__ import annotations

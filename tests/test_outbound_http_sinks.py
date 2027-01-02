@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for PR-W2-9: server-side outbound HTTP ext:host:* sinks and api_call filtering."""
 
 from __future__ import annotations

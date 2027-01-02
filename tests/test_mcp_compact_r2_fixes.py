@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for Step 5a round-2 PR-2 compact api_inventory fixes and format=json guard."""
 
 from __future__ import annotations

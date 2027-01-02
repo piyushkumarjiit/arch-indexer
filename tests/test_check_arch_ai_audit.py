@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Integration tests for ``arch-indexer check-arch --ai-audit`` (P3-08b)."""
 
 from __future__ import annotations

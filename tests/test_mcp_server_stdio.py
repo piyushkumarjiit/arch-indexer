@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for local stdio MCP server and CLI wiring (P3-07)."""
 
 from __future__ import annotations

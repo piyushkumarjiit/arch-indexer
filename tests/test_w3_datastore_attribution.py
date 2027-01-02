@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for W3-3: stdlib filesystem and embedded SQLite datastore attribution."""
 
 from __future__ import annotations

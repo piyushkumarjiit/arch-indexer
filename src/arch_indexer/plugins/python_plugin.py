@@ -38,6 +38,9 @@ from arch_indexer.core.auth_resolver import (
     resolve_guards,
 )
 from arch_indexer.core.auth_status import (
+    AUTH_REASON_FRAMEWORK_NOT_READ,
+    AUTH_REASON_NO_GUARD_DECORATOR,
+    AUTH_REASON_SETTING_DEPENDENT,
     AUTH_REASON_UNRESOLVED_GUARD,
     AUTH_STATUS_NOT_DETERMINED,
     AUTH_STATUS_PROTECTED,
@@ -56,6 +59,7 @@ from arch_indexer.core.drf_views import PATCHES, Cls, Given
 from arch_indexer.core.fastapi_login import FastApiLogins
 from arch_indexer.core.flask_hooks import HookReader
 from arch_indexer.core.outer_decorators import OuterReader
+from arch_indexer.core.python_middleware import MiddlewareReg, evaluate_middleware_reg
 from arch_indexer.core.receiver_types import python_target_names, unwrap_python_type
 from arch_indexer.core.source_scope import in_scope, is_test_path
 from arch_indexer.core.toolchain import check_tool_status, get_repo_files
@@ -1936,6 +1940,10 @@ class _ModuleFacts:
     admin_registrations: list[tuple[str, str]] = field(default_factory=list)
     # 1-based definition line for module-level functions/classes and ``Class.method``
     symbol_lines: dict[str, int] = field(default_factory=dict)
+    # ``(receiver_name, func_scope, kind, target_text, line)`` for app middlewares & hooks
+    middleware_registrations: list[tuple[str, str | None, str, str, int]] = field(
+        default_factory=list
+    )
 
 
 def _unwrap_return_type(node: Node, source: bytes) -> tuple[bool, str] | None:
@@ -2169,6 +2177,20 @@ def _record_router_init_facts(
         ]
         if deps:
             deps_map.setdefault(key, deps)
+    mw_val = _get_call_kwarg(right, source_bytes, ("middleware",))
+    if mw_val is not None and mw_val.type in ("list", "tuple"):
+        recv_name = key[1] if isinstance(key, tuple) else key
+        mw_scope = key[0] if isinstance(key, tuple) else None
+        for elem in mw_val.named_children:
+            if elem.type != "call":
+                continue
+            cls_node = _get_call_kwarg(elem, source_bytes, ("cls",)) or _nth_positional_arg(elem, 0)
+            if cls_node is not None and cls_node.type in ("identifier", "attribute"):
+                cls_txt = re.sub(r"\s+", "", _get_node_text(cls_node, source_bytes))
+                if cls_txt:
+                    facts.middleware_registrations.append(
+                        (recv_name, mw_scope, "init_middleware", cls_txt, elem.start_point[0] + 1)
+                    )
 
 
 def _gather_module_facts(
@@ -2298,7 +2320,7 @@ def _gather_module_facts(
                     if calls:
                         _add_django_pattern_calls(facts, var_name, calls, source_bytes)
                 _record_django_url_link(facts, var_name, right, source_bytes)
-        elif node.type == "call" and module_level:
+        elif node.type == "call" and class_scope is None:
             fn_node = node.child_by_field_name("function")
             if fn_node is not None and fn_node.type == "attribute":
                 obj_node = fn_node.child_by_field_name("object")
@@ -2306,7 +2328,8 @@ def _gather_module_facts(
                 if obj_node is not None and attr_node is not None:
                     attr_txt = _get_node_text(attr_node, source_bytes)
                     if (
-                        obj_node.type == "identifier"
+                        module_level
+                        and obj_node.type == "identifier"
                         and attr_txt in ("append", "extend", "insert")
                         and _has_django_url_imports(facts.bindings)
                     ):
@@ -2316,7 +2339,7 @@ def _gather_module_facts(
                             if calls:
                                 var_name = _get_node_text(obj_node, source_bytes)
                                 _add_django_pattern_calls(facts, var_name, calls, source_bytes)
-                    elif attr_txt == "register":
+                    elif module_level and attr_txt == "register":
                         prefix_node = _get_call_kwarg(
                             node, source_bytes, ("prefix",)
                         ) or _nth_positional_arg(node, 0)
@@ -2358,6 +2381,91 @@ def _gather_module_facts(
                                         re.sub(r"\s+", "", _get_node_text(a1, source_bytes)),
                                     )
                                 )
+                    elif attr_txt == "add_middleware" and (
+                        node.parent is None or node.parent.type != "decorator"
+                    ):
+                        cls_node = _get_call_kwarg(
+                            node, source_bytes, ("middleware_class",)
+                        ) or _nth_positional_arg(node, 0)
+                        if (
+                            obj_node.type in ("identifier", "attribute")
+                            and cls_node is not None
+                            and cls_node.type in ("identifier", "attribute")
+                        ):
+                            facts.middleware_registrations.append(
+                                (
+                                    re.sub(r"\s+", "", _get_node_text(obj_node, source_bytes)),
+                                    func_scope,
+                                    "add_middleware",
+                                    re.sub(r"\s+", "", _get_node_text(cls_node, source_bytes)),
+                                    node.start_point[0] + 1,
+                                )
+                            )
+                    elif attr_txt == "before_request" and (
+                        node.parent is None or node.parent.type != "decorator"
+                    ):
+                        fn_arg = _get_call_kwarg(node, source_bytes, ("f",)) or _nth_positional_arg(
+                            node, 0
+                        )
+                        if (
+                            obj_node.type in ("identifier", "attribute")
+                            and fn_arg is not None
+                            and fn_arg.type in ("identifier", "attribute")
+                        ):
+                            facts.middleware_registrations.append(
+                                (
+                                    re.sub(r"\s+", "", _get_node_text(obj_node, source_bytes)),
+                                    func_scope,
+                                    "before_request",
+                                    re.sub(r"\s+", "", _get_node_text(fn_arg, source_bytes)),
+                                    node.start_point[0] + 1,
+                                )
+                            )
+        elif node.type == "function_definition" and class_scope is None and not module_level:
+            parent = node.parent
+            name_node = node.child_by_field_name("name")
+            if (
+                parent is not None
+                and parent.type == "decorated_definition"
+                and name_node is not None
+                and func_scope is not None
+            ):
+                inner_name = _get_node_text(name_node, source_bytes)
+                for dec in parent.children:
+                    if dec.type != "decorator":
+                        continue
+                    split = _split_decorator(dec, source_bytes)
+                    if split is None:
+                        continue
+                    recv_txt, attr_txt, *_ = split
+                    if attr_txt == "middleware":
+                        dec_call = next((c for c in dec.named_children if c.type == "call"), None)
+                        mw_arg = (
+                            _get_call_kwarg(dec_call, source_bytes, ("middleware_type",))
+                            or _nth_positional_arg(dec_call, 0)
+                            if dec_call is not None
+                            else None
+                        )
+                        if _extract_string_literal(mw_arg, source_bytes) == "http":
+                            facts.middleware_registrations.append(
+                                (
+                                    recv_txt,
+                                    func_scope,
+                                    "http_middleware",
+                                    f"{func_scope}::{inner_name}",
+                                    dec.start_point[0] + 1,
+                                )
+                            )
+                    elif attr_txt == "before_request":
+                        facts.middleware_registrations.append(
+                            (
+                                recv_txt,
+                                func_scope,
+                                "before_request",
+                                f"{func_scope}::{inner_name}",
+                                dec.start_point[0] + 1,
+                            )
+                        )
         elif node.type == "function_definition" and (module_level or class_scope is not None):
             name_node = node.child_by_field_name("name")
             if name_node is not None:
@@ -2437,6 +2545,41 @@ def _gather_module_facts(
                                     if dec_expr is not None and dec_expr.type == "identifier":
                                         ffacts.decorators.append(
                                             ("", _get_node_text(dec_expr, source_bytes))
+                                        )
+                                if class_scope is None and split is not None:
+                                    recv_txt, attr_txt, *_ = split
+                                    if attr_txt == "middleware":
+                                        dec_call = next(
+                                            (c for c in dec.named_children if c.type == "call"),
+                                            None,
+                                        )
+                                        mw_arg = (
+                                            _get_call_kwarg(
+                                                dec_call, source_bytes, ("middleware_type",)
+                                            )
+                                            or _nth_positional_arg(dec_call, 0)
+                                            if dec_call is not None
+                                            else None
+                                        )
+                                        if _extract_string_literal(mw_arg, source_bytes) == "http":
+                                            facts.middleware_registrations.append(
+                                                (
+                                                    recv_txt,
+                                                    None,
+                                                    "http_middleware",
+                                                    fn_name,
+                                                    dec.start_point[0] + 1,
+                                                )
+                                            )
+                                    elif attr_txt == "before_request":
+                                        facts.middleware_registrations.append(
+                                            (
+                                                recv_txt,
+                                                None,
+                                                "before_request",
+                                                fn_name,
+                                                dec.start_point[0] + 1,
+                                            )
                                         )
                     ffacts.dependencies, ffacts.annotations = _function_dependencies(
                         node, source_bytes
@@ -3774,6 +3917,50 @@ class _Resolver:
                 variants.append((prefixes, parent_deps + mount_deps + def_deps))
 
         return variants
+
+    @cached_property
+    def app_middlewares(self) -> dict[_Target, list[MiddlewareReg]]:
+        """Map resolved app/router targets to their registered middlewares/hooks."""
+        out: dict[_Target, list[MiddlewareReg]] = {}
+        for mod, path in self.paths.items():
+            if is_test_path(path):
+                continue
+            facts = self.facts(mod)
+            if facts is None or not facts.middleware_registrations:
+                continue
+            for recv_name, fscope, kind, target_text, line in facts.middleware_registrations:
+                target = self.resolve_mount_target(mod, recv_name, func_scope=fscope)
+                if target is None or target[0] != "internal":
+                    continue
+                out.setdefault(target, []).append(
+                    MiddlewareReg(mod, kind, target_text, line, func_scope=fscope)
+                )
+        return out
+
+    def mount_chain_middlewares(
+        self, module: str, receiver: str, func_scope: str | None = None
+    ) -> list[MiddlewareReg]:
+        """Collect all middlewares/``before_request`` hooks along ``receiver``'s mount chain."""
+        target = self.resolve_mount_target(module, receiver, func_scope=func_scope)
+        if target is None or target[0] != "internal":
+            return []
+        found: list[MiddlewareReg] = []
+        seen_regs: set[MiddlewareReg] = set()
+        stack = [target]
+        visited: set[_Target] = set()
+        while stack:
+            cur = stack.pop()
+            if cur in visited or cur[0] != "internal":
+                continue
+            visited.add(cur)
+            for reg in self.app_middlewares.get(cur, ()):
+                if reg not in seen_regs:
+                    seen_regs.add(reg)
+                    found.append(reg)
+            for parent_target, _, _, _ in self.mounts.get(cur, []):
+                if parent_target is not None and parent_target[0] == "internal":
+                    stack.append(parent_target)
+        return found
 
     def mount_chain_deps_mutated(
         self, module: str, receiver: str, func_scope: str | None = None
@@ -5557,6 +5744,31 @@ class PythonPlugin(LanguagePlugin):
                     if ok_dep:
                         auth_pairs.append((text, dep_ev))
 
+            mw_unresolved_reason: str | None = None
+            if recv_kind in ("fastapi", "starlette", "flask", "flask_restx_api", "flask_restx_ns"):
+                bad_exc = recv_kind == "fastapi" and resolver.fastapi.bad_exception_handler
+                for reg in resolver.mount_chain_middlewares(
+                    module_name, receiver, func_scope=func_scope
+                ):
+                    outcome = evaluate_middleware_reg(
+                        resolver,
+                        reg,
+                        route_path,
+                        method_name,
+                        bad_exception_handler=bad_exc,
+                    )
+                    if outcome.verdict == "protected":
+                        ev = (
+                            _map_evidence(outcome.evidence, resolver.paths)
+                            or f"{rel_path}:{reg.line}"
+                        )
+                        if all(s != outcome.symbol for s, _ in auth_pairs):
+                            auth_pairs.append((outcome.symbol, ev))
+                    elif outcome.verdict == "setting_dependent":
+                        mw_unresolved_reason = AUTH_REASON_SETTING_DEPENDENT
+                    elif outcome.verdict == "unresolved" and mw_unresolved_reason is None:
+                        mw_unresolved_reason = outcome.reason or AUTH_REASON_UNRESOLVED_GUARD
+
             auth_symbols, auth_evidence = _merge_auth_pairs(auth_pairs)
             route_key = (route_path, tuple(auth_symbols))
             if route_key in seen_routes:
@@ -5581,6 +5793,9 @@ class PythonPlugin(LanguagePlugin):
             elif signed_in:
                 auth_status = AUTH_STATUS_NOT_DETERMINED
                 auth_status_reason = AUTH_REASON_UNRESOLVED_GUARD
+            elif mw_unresolved_reason is not None:
+                auth_status = AUTH_STATUS_NOT_DETERMINED
+                auth_status_reason = mw_unresolved_reason
             elif recv_kind == "fastapi":
                 handler_facts = resolver.facts(module_name)
                 rel_fn = (
@@ -5622,6 +5837,14 @@ class PythonPlugin(LanguagePlugin):
                     auth_status_reason = reason
                 else:
                     auth_status = AUTH_STATUS_PUBLIC
+            else:
+                auth_status = AUTH_STATUS_NOT_DETERMINED
+                if guards:
+                    auth_status_reason = AUTH_REASON_UNRESOLVED_GUARD
+                elif flask:
+                    auth_status_reason = AUTH_REASON_NO_GUARD_DECORATOR
+                else:
+                    auth_status_reason = AUTH_REASON_FRAMEWORK_NOT_READ
             entries.append(
                 {
                     "kind": "http",

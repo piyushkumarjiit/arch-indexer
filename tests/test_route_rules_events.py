@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for declarative event_listener packs (Socket.IO + Python/JS/Rust/Go job roots)."""
 
 from __future__ import annotations

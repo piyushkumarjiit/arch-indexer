@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: FSL-1.1-ALv2
+// SPDX-License-Identifier: BUSL-1.1
 import { createServer } from "node:http";
 
 function handle(req: any, res: any, path: string, method: string) {

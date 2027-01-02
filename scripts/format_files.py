@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Format only ``.py`` file arguments with ``ruff format``."""
 
 from __future__ import annotations

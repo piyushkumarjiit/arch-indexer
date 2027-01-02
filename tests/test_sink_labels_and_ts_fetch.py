@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for dual-property store/queue labels, svc: scoring, TS fetch(var), and inline Express."""
 
 from __future__ import annotations

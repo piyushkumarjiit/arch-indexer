@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """End-to-end smoke suite: index -> check-arch --ai-audit -> mcp stdio (P3-10)."""
 
 from __future__ import annotations

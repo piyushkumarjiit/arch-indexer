@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Normalise Opengrep SARIF (and Joern flow JSON) into ``dataflow_edges`` rows."""
 
 from __future__ import annotations

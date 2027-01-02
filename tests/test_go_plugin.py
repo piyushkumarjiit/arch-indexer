@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for the Go language plugin (Tier 1 scip-go, Tier 2 tree-sitter-go, routers)."""
 
 from __future__ import annotations

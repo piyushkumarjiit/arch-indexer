@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for Go dispatch tables, http.HandleFunc wrappers, and honest unknown paths."""
 
 from __future__ import annotations

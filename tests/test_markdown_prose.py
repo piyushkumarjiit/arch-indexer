@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for shared Markdown prose parser, word counter, and splitter parity (PR S1)."""
 
 from __future__ import annotations

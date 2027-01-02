@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for plain-language naming helpers and jargon lint (spec §8.4)."""
 
 from __future__ import annotations

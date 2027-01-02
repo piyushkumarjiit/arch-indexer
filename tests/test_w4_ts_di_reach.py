@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for PR-W4-5a: TypeScript constructor-DI, abstract_method_signature, and IIFE reach."""
 
 from __future__ import annotations

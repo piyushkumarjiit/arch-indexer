@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Headless Chromium file:// end-to-end test for flow-viewer.html (spec §6.3, §10.1)."""
 
 from __future__ import annotations

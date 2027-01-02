@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Chained TS receivers (``root.member.method()``) are typed by their root only for
 client/connection handles, real method calls, and non-generic methods.
 

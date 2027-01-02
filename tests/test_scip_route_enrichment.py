@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for deterministic Tier-1 SCIP route enrichment (scip_routes.py)."""
 
 from __future__ import annotations

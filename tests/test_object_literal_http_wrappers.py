@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for core/http_wrappers.py and 2-hop object-literal FE HTTP wrappers."""
 
 from __future__ import annotations

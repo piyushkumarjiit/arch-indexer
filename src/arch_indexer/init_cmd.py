@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Configure local MCP and agent instruction files for ``arch-indexer init``."""
 
 from __future__ import annotations

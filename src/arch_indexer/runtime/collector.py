@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Passive local OTLP/HTTP collector, NDJSON ingestion, and secret-masked runtime span store."""
 
 from __future__ import annotations

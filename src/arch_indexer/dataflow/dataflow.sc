@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: FSL-1.1-ALv2
+// SPDX-License-Identifier: BUSL-1.1
 // Opt-in Joern reachableByFlows dataflow script for arch-indexer.
 
 import java.nio.file.{Files, Paths}

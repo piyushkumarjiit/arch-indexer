@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Deterministic Tier-1 SCIP route enrichment (strictly 0-LLM).
 
 Enriches Tier-2-derived entrypoints using SCIP's cross-file semantic graph:

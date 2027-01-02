@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Read-only MCP handlers for CLI query parity tools."""
 
 from __future__ import annotations

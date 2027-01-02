@@ -1,0 +1,5 @@
+# Disallow AI/ML training, fine-tuning, distillation, evaluation, and dataset building.
+# See the Additional Use Grant in LICENSE for binding terms.
+
+User-Agent: *
+Disallow: /

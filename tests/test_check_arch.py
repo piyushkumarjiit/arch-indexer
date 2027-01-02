@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for the deterministic ``arch-indexer check-arch`` architecture linter (spec §8.6)."""
 
 from __future__ import annotations

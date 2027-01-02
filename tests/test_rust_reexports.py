@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Behavioural tests for Rust ``pub use`` / ``pub extern crate`` re-export resolution."""
 
 from __future__ import annotations

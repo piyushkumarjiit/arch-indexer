@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for W3-1 TS/Express cross-file router mounts, barrels, chains, and const prefixes."""
 
 from __future__ import annotations

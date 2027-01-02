@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Read-only Runtime MCP handlers over locally recorded secret-masked OTLP spans."""
 
 from __future__ import annotations

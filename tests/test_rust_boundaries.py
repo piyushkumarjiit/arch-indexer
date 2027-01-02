@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for PR-R3: Rust Cargo boundary rules (data stores and external sinks)."""
 
 from __future__ import annotations

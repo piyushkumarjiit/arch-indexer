@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for Tier-2 ref_role population and SQLAlchemy boundary precision."""
 
 from __future__ import annotations

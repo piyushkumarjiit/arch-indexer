@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 # Portions adapted from floorplan (https://github.com/haydenschmitty/floorplan)
 # commit 94f81b4, skills/floorplan/scripts/lib/routes.mjs:372-471.
 # Copyright (c) 2026 Hayden Smith. MIT License.

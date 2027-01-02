@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for check-arch SCC summaries, registers noise suppression, and --fail-on."""
 
 from __future__ import annotations

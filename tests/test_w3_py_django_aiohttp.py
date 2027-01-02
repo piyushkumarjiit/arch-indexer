@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for W3-2: Django recursive include(), CBV/DRF/Ninja verbs, and aiohttp routes."""
 
 from __future__ import annotations

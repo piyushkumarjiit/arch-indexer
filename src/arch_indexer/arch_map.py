@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Deterministic, zero-LLM, token-budgeted architecture map generator."""
 
 from __future__ import annotations

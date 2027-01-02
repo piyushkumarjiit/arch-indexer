@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for C# (scip-dotnet) and Rust (rust-analyzer) Tier-1 SCIP & Tier-2 capability."""
 
 from __future__ import annotations

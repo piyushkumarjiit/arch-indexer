@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for server-scoped route-literal-compare entrypoint rule (spec §4.5, §6.1)."""
 
 from __future__ import annotations

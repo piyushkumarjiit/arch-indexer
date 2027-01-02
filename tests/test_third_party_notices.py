@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Verify THIRD_PARTY_NOTICES.md covers JS production deps and toolchain."""
 
 from __future__ import annotations

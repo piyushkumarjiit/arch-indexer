@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for PR-R2: Rust entrypoints & HTTP routes (CLI main, Axum, Actix-web)."""
 
 from __future__ import annotations

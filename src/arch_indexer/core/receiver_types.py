@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Intra-file receiver-type propagation for unmatched Tree-sitter call facts."""
 
 from __future__ import annotations

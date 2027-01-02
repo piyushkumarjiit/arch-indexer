@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for ``arch_indexer.checks.pr_check``, ``[pr_check]`` config, and replay harness."""
 
 from __future__ import annotations

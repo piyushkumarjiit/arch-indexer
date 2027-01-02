@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Behavioral tests ensuring SQLAlchemy Column(...) schema declarations emit no datastore edge."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Read-only <50 ms MCP core query handlers over persisted index.db and graph.json."""
 
 from __future__ import annotations

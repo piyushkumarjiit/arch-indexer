@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for Gradle Java (Groovy & Kotlin DSL) detection, indexing, parts, deps, and toolchain."""
 
 from __future__ import annotations
