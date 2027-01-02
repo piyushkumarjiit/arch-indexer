@@ -2704,9 +2704,12 @@ class GoPlugin(LanguagePlugin):
         fn_list: list[tuple[str, str, str, Node, bytes, str, dict[str, str]]] = []
         fn_by_fq: dict[str, tuple[str, str, Node, bytes, str, dict[str, str]]] = {}
 
+        has_login_set = False
         for rel, src, root, mod in parsed_files:
             if not include_tests and (rel.endswith("_test.go") or is_test_path(rel)):
                 continue
+            if not (rel.endswith("_test.go") or is_test_path(rel)) and _GO_LOGIN_SET.search(src):
+                has_login_set = True
             struct_field_order: dict[str, list[str]] = {}
             for top in root.named_children:
                 if top.type == "type_declaration":
@@ -2853,7 +2856,10 @@ class GoPlugin(LanguagePlugin):
                             dispatch_calls.add(fn_txt)
 
             guard_fq = (
-                fq if is_go_dispatcher_guard(eval_files, fq, dispatch_calls, max_depth=3) else None
+                fq
+                if not has_login_set
+                and is_go_dispatcher_guard(eval_files, fq, dispatch_calls, max_depth=3)
+                else None
             )
             parsed_entries: list[tuple[str, str, str, str, str, int, int]] = []
             for k_node, v_item in tbl_entries:
