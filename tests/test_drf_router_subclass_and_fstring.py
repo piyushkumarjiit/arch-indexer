@@ -374,7 +374,6 @@ class SharedEnvVariablesViewSet(ModelViewSet):
     )
     (api / "urls.py").write_text(
         """\
-from django.urls import re_path
 from rest_framework import routers
 from api import views
 
@@ -411,3 +410,73 @@ urlpatterns = [
     assert ("PUT", "/api/projects/{project_slug}/{env_slug}/variables/{pk}/") in http
     assert ("PATCH", "/api/projects/{project_slug}/{env_slug}/variables/{pk}/") in http
     assert ("DELETE", "/api/projects/{project_slug}/{env_slug}/variables/{pk}/") in http
+
+
+def test_drf_positional_dynamic_route_detail_true(tmp_path: Path) -> None:
+    """Positional DynamicRoute(..., True, {}) parses detail=True and mounts detail actions."""
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "__init__.py").write_text("", encoding="utf-8")
+
+    (app / "routers.py").write_text(
+        """\
+from rest_framework.routers import DynamicRoute, Route, SimpleRouter
+
+
+class PositionalRouter(SimpleRouter):
+    routes = [
+        Route(
+            r"^{prefix}{trailing_slash}$",
+            {"get": "list"},
+            "{basename}-list",
+            False,
+            {},
+        ),
+        DynamicRoute(
+            r"^{prefix}/{lookup}/{url_path}{trailing_slash}$",
+            "{basename}-{url_name}",
+            True,
+            {},
+        ),
+    ]
+""",
+        encoding="utf-8",
+    )
+    (app / "views.py").write_text(
+        """\
+from rest_framework.decorators import action
+from rest_framework.viewsets import GenericViewSet
+
+
+class ItemViewSet(GenericViewSet):
+    def list(self, request):
+        return None
+
+    @action(detail=True, methods=["post"], url_path="archive")
+    def archive(self, request, pk=None):
+        return None
+
+    @action(detail=False, methods=["post"], url_path="bulk")
+    def bulk(self, request):
+        return None
+""",
+        encoding="utf-8",
+    )
+    (app / "urls.py").write_text(
+        """\
+from app.routers import PositionalRouter
+from app.views import ItemViewSet
+
+router = PositionalRouter()
+router.register(r"items", ItemViewSet, basename="item")
+urlpatterns = router.urls
+""",
+        encoding="utf-8",
+    )
+
+    eps = _index_files(tmp_path, list(app.glob("*.py")))
+    http = {(e["method"], e["route_or_trigger"]) for e in eps if e["kind"] == "http"}
+
+    assert ("GET", "/items/") in http
+    assert ("POST", "/items/{pk}/archive/") in http
+    assert ("POST", "/items/bulk/") not in http

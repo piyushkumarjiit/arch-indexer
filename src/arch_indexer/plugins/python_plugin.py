@@ -956,9 +956,9 @@ def _parse_drf_router_routes(
         if fn_node is None:
             return None
         fn_short = _get_node_text(fn_node, source_bytes).rsplit(".", 1)[-1]
-        url_tpl = _get_call_kwarg_string(elem, source_bytes, ("url",)) or _extract_string_literal(
-            _nth_positional_arg(elem, 0), source_bytes
-        )
+        url_tpl = _get_call_kwarg_string(elem, source_bytes, ("url",))
+        if url_tpl is None:
+            url_tpl = _extract_string_literal(_nth_positional_arg(elem, 0), source_bytes)
         if url_tpl is None:
             return None
         if fn_short == "Route":
@@ -980,6 +980,8 @@ def _parse_drf_router_routes(
             static_routes.append((url_tpl, mapping))
         elif fn_short == "DynamicRoute":
             det_node = _get_call_kwarg(elem, source_bytes, ("detail",))
+            if det_node is None:
+                det_node = _nth_positional_arg(elem, 2)
             is_det = (
                 det_node is not None and _get_node_text(det_node, source_bytes).strip() == "True"
             )
@@ -2286,18 +2288,15 @@ def _gather_module_facts(
                                 _add_django_pattern_calls(facts, var_name, calls, source_bytes)
                         # Track ``urls = api.urls`` / ``urlpatterns = urls[0]`` / ``api.urls[0]``
                         _record_django_url_link(facts, var_name, right, source_bytes)
-        elif (
-            node.type == "augmented_assignment"
-            and module_level
-            and _has_django_url_imports(facts.bindings)
-        ):
+        elif node.type == "augmented_assignment" and module_level:
             left = node.child_by_field_name("left")
             right = node.child_by_field_name("right")
             if left is not None and left.type == "identifier" and right is not None:
                 var_name = _get_node_text(left, source_bytes)
-                calls = _collect_django_pattern_calls(right)
-                if calls:
-                    _add_django_pattern_calls(facts, var_name, calls, source_bytes)
+                if _has_django_url_imports(facts.bindings):
+                    calls = _collect_django_pattern_calls(right)
+                    if calls:
+                        _add_django_pattern_calls(facts, var_name, calls, source_bytes)
                 _record_django_url_link(facts, var_name, right, source_bytes)
         elif node.type == "call" and module_level:
             fn_node = node.child_by_field_name("function")
