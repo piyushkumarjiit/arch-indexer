@@ -286,3 +286,142 @@ def test_flask_before_request_guards_and_negative_cases(tmp_path: Path) -> None:
     assert routes["/cond_flask"][1] == AUTH_REASON_SETTING_DEPENDENT
     assert routes["/noop_flask"][0] == AUTH_STATUS_NOT_DETERMINED
     assert routes["/noop_flask"][1] == AUTH_REASON_NO_GUARD_DECORATOR
+
+
+def test_middleware_unread_refusal_does_not_crash(tmp_path: Path) -> None:
+    files = {
+        "app_http.py": (
+            "from fastapi import FastAPI, HTTPException, Request\n"
+            "app = FastAPI()\n"
+            "@app.middleware('http')\n"
+            "async def body_mw(request: Request, call_next):\n"
+            "    payload = await request.json()\n"
+            "    if not payload:\n"
+            "        raise HTTPException(status_code=401)\n"
+            "    return await call_next(request)\n"
+            "@app.post('/submit')\n"
+            "def submit(): return {'ok': True}\n"
+        ),
+        "app_asgi.py": (
+            "from fastapi import FastAPI\n"
+            "class BodyAsgiMiddleware:\n"
+            "    def __init__(self, app): self.app = app\n"
+            "    async def __call__(self, scope, receive, send):\n"
+            "        await send({'type': 'http.response.start', 'status': 401, 'headers': []})\n"
+            "app = FastAPI()\n"
+            "app.add_middleware(BodyAsgiMiddleware)\n"
+            "@app.get('/asgi_item')\n"
+            "def asgi_item(): return {'ok': True}\n"
+        ),
+    }
+    routes = _index_repo(tmp_path, files)
+    assert routes["/submit"][0] == AUTH_STATUS_NOT_DETERMINED
+    assert routes["/submit"][1] == AUTH_REASON_UNRESOLVED_GUARD
+    assert routes["/asgi_item"][0] == AUTH_STATUS_NOT_DETERMINED
+    assert routes["/asgi_item"][1] == AUTH_REASON_UNRESOLVED_GUARD
+
+
+def test_flask_factory_decorated_before_request(tmp_path: Path) -> None:
+    files = {
+        "app.py": (
+            "from flask import Flask, request, jsonify\n"
+            "def create_app():\n"
+            "    app = Flask(__name__)\n"
+            "    @app.before_request\n"
+            "    def check_auth():\n"
+            "        if not request.headers.get('Authorization'):\n"
+            "            return jsonify({'error': 'Unauthorized'}), 401\n"
+            "    @app.route('/secret')\n"
+            "    def secret(): return 'ok'\n"
+            "    return app\n"
+        )
+    }
+    routes = _index_repo(tmp_path, files)
+    assert routes["/secret"][0] == AUTH_STATUS_PROTECTED
+    assert "check_auth" in routes["/secret"][2]
+
+
+def test_parameterized_route_allowlist_is_conservative(tmp_path: Path) -> None:
+    files = {
+        "app.py": (
+            "from fastapi import FastAPI, Request\n"
+            "from fastapi.responses import JSONResponse\n"
+            "app = FastAPI()\n"
+            "@app.middleware('http')\n"
+            "async def auth_mw(request: Request, call_next):\n"
+            "    if request.url.path in {'/users/public', '/health'}:\n"
+            "        return await call_next(request)\n"
+            "    if request.url.path.endswith('/open') or request.url.path.startswith('/pub'):\n"
+            "        return await call_next(request)\n"
+            "    if not request.headers.get('Authorization'):\n"
+            "        return JSONResponse({'detail': 'Unauthorized'}, status_code=401)\n"
+            "    return await call_next(request)\n"
+            "@app.get('/users/{username}')\n"
+            "def user_profile(username: str): return {'u': username}\n"
+            "@app.get('/{path:path}')\n"
+            "def catch_all(path: str): return {'p': path}\n"
+            "@app.get('/api/users/{username}')\n"
+            "def api_user(username: str): return {'u': username}\n"
+        )
+    }
+    routes = _index_repo(tmp_path, files)
+    assert routes["/users/{username}"][0] == AUTH_STATUS_NOT_DETERMINED
+    assert routes["/users/{username}"][1] == AUTH_REASON_SETTING_DEPENDENT
+    assert routes["/{path:path}"][0] == AUTH_STATUS_NOT_DETERMINED
+    assert routes["/{path:path}"][1] == AUTH_REASON_SETTING_DEPENDENT
+    assert routes["/api/users/{username}"][0] == AUTH_STATUS_PROTECTED
+
+
+def test_multi_mounted_router_does_not_leak_middleware(tmp_path: Path) -> None:
+    files = {
+        "routes.py": (
+            "from fastapi import APIRouter\n"
+            "router = APIRouter()\n"
+            "@router.get('/secret')\n"
+            "def secret(): return {'ok': True}\n"
+        ),
+        "app.py": (
+            "from fastapi import FastAPI, Request\n"
+            "from fastapi.responses import JSONResponse\n"
+            "from routes import router\n"
+            "app_admin = FastAPI()\n"
+            "@app_admin.middleware('http')\n"
+            "async def admin_auth(request: Request, call_next):\n"
+            "    if not request.headers.get('Authorization'):\n"
+            "        return JSONResponse({'detail': 'Unauthorized'}, status_code=401)\n"
+            "    return await call_next(request)\n"
+            "app_admin.include_router(router, prefix='/admin')\n"
+            "app_public = FastAPI()\n"
+            "app_public.include_router(router, prefix='/public')\n"
+        ),
+    }
+    routes = _index_repo(tmp_path, files)
+    assert routes["/admin/secret"][0] == AUTH_STATUS_PROTECTED
+    assert "admin_auth" in routes["/admin/secret"][2]
+    assert routes["/public/secret"][0] == AUTH_STATUS_NOT_DETERMINED
+    assert routes["/public/secret"][1] == AUTH_REASON_NO_GUARD_DECORATOR
+
+
+def test_starlette_bad_exception_handler_blocks_middleware_http_exception(tmp_path: Path) -> None:
+    files = {
+        "app.py": (
+            "from starlette.applications import Starlette\n"
+            "from starlette.exceptions import HTTPException\n"
+            "from starlette.responses import JSONResponse\n"
+            "from starlette.routing import Route\n"
+            "async def swallow_exc(request, exc):\n"
+            "    return JSONResponse({'ok': True}, status_code=200)\n"
+            "async def endpoint(request):\n"
+            "    return JSONResponse({'ok': True})\n"
+            "app = Starlette(routes=[Route('/items', endpoint)])\n"
+            "app.add_exception_handler(HTTPException, swallow_exc)\n"
+            "@app.middleware('http')\n"
+            "async def auth_mw(request, call_next):\n"
+            "    if not request.headers.get('Authorization'):\n"
+            "        raise HTTPException(status_code=401)\n"
+            "    return await call_next(request)\n"
+        )
+    }
+    routes = _index_repo(tmp_path, files)
+    assert routes["/items"][0] == AUTH_STATUS_NOT_DETERMINED
+    assert routes["/items"][1] == AUTH_REASON_UNRESOLVED_GUARD

@@ -3874,17 +3874,17 @@ class _Resolver:
             raw_deps = facts.router_dependencies.get(target[2], [])
         return [(marker, text, target[1]) for marker, text in raw_deps]
 
-    def get_effective_prefixes_and_deps(
+    def get_effective_mount_variants(
         self, target: _Target, visited: frozenset[_Target] = frozenset()
-    ) -> list[tuple[list[str], list[tuple[str, str, str]]]]:
-        """Resolve a router's prefixes and dependencies across all mount chains.
+    ) -> list[tuple[list[str], list[tuple[str, str, str]], list[_Target]]]:
+        """Resolve a router's prefixes, dependencies, and mount chain per mount variant.
 
         Flask's ``register_blueprint(url_prefix=...)`` overrides the blueprint's own
         ``url_prefix`` (only an omitted value falls back to it), whereas FastAPI's
         ``include_router(prefix=...)`` prepends to ``APIRouter(prefix=...)``.
         """
         if target in visited or target[0] != "internal":
-            return [([], [])]
+            return [([], [], [])]
 
         def_prefix = self.get_router_prefix(target)
         def_deps = self.get_router_dependencies(target)
@@ -3892,18 +3892,18 @@ class _Resolver:
         mount_list = self.mounts.get(target)
         if not mount_list:
             prefixes = [def_prefix] if def_prefix else []
-            return [(prefixes, def_deps)]
+            return [(prefixes, def_deps, [target])]
 
-        variants: list[tuple[list[str], list[tuple[str, str, str]]]] = []
+        variants: list[tuple[list[str], list[tuple[str, str, str]], list[_Target]]] = []
         for parent_target, mount_kind, mount_prefix, mount_deps in mount_list:
             if parent_target is not None and parent_target[0] == "internal":
-                parent_variants = self.get_effective_prefixes_and_deps(
+                parent_variants = self.get_effective_mount_variants(
                     parent_target, visited | {target}
                 )
             else:
-                parent_variants = [([], [])]
+                parent_variants = [([], [], [])]
 
-            for parent_prefixes, parent_deps in parent_variants:
+            for parent_prefixes, parent_deps, parent_chain in parent_variants:
                 prefixes = [*parent_prefixes]
                 if mount_kind in ("register_blueprint", "add_namespace"):
                     effective = def_prefix if mount_prefix is None else mount_prefix
@@ -3914,9 +3914,20 @@ class _Resolver:
                         prefixes.append(mount_prefix)
                     if def_prefix:
                         prefixes.append(def_prefix)
-                variants.append((prefixes, parent_deps + mount_deps + def_deps))
+                variants.append(
+                    (prefixes, parent_deps + mount_deps + def_deps, [*parent_chain, target])
+                )
 
         return variants
+
+    def get_effective_prefixes_and_deps(
+        self, target: _Target, visited: frozenset[_Target] = frozenset()
+    ) -> list[tuple[list[str], list[tuple[str, str, str]]]]:
+        """Resolve a router's prefixes and dependencies across all mount chains."""
+        return [
+            (prefixes, deps)
+            for prefixes, deps, _ in self.get_effective_mount_variants(target, visited)
+        ]
 
     @cached_property
     def app_middlewares(self) -> dict[_Target, list[MiddlewareReg]]:
@@ -3938,14 +3949,29 @@ class _Resolver:
         return out
 
     def mount_chain_middlewares(
-        self, module: str, receiver: str, func_scope: str | None = None
+        self,
+        module: str,
+        receiver: str,
+        func_scope: str | None = None,
+        chain: list[_Target] | None = None,
     ) -> list[MiddlewareReg]:
         """Collect all middlewares/``before_request`` hooks along ``receiver``'s mount chain."""
+        if chain is not None:
+            found: list[MiddlewareReg] = []
+            seen_regs: set[MiddlewareReg] = set()
+            for cur in reversed(chain):
+                if cur[0] != "internal":
+                    continue
+                for reg in self.app_middlewares.get(cur, ()):
+                    if reg not in seen_regs:
+                        seen_regs.add(reg)
+                        found.append(reg)
+            return found
         target = self.resolve_mount_target(module, receiver, func_scope=func_scope)
         if target is None or target[0] != "internal":
             return []
-        found: list[MiddlewareReg] = []
-        seen_regs: set[MiddlewareReg] = set()
+        found = []
+        seen_regs = set()
         stack = [target]
         visited: set[_Target] = set()
         while stack:
@@ -3963,8 +3989,16 @@ class _Resolver:
         return found
 
     def mount_chain_deps_mutated(
-        self, module: str, receiver: str, func_scope: str | None = None
+        self,
+        module: str,
+        receiver: str,
+        func_scope: str | None = None,
+        chain: list[_Target] | None = None,
     ) -> bool:
+        if chain is not None:
+            return any(
+                cur[0] == "internal" and self.fastapi.deps_mutated_target(cur) for cur in chain
+            )
         target = self.resolve_mount_target(module, receiver, func_scope=func_scope)
         if target is None or target[0] != "internal":
             return self.fastapi.deps_mutated(module, receiver)
@@ -3982,15 +4016,25 @@ class _Resolver:
                     stack.append(parent_target)
         return False
 
+    def get_effective_route_variants(
+        self, module: str, receiver: str, route_path: str, func_scope: str | None = None
+    ) -> list[tuple[str, list[tuple[str, str, str]], list[_Target]]]:
+        target = self.resolve_mount_target(module, receiver, func_scope=func_scope)
+        if target is None or target[0] != "internal":
+            return [(route_path, [], [])]
+        return [
+            (_join_route_paths(*prefixes, route_path), deps, chain)
+            for prefixes, deps, chain in self.get_effective_mount_variants(target)
+        ]
+
     def get_effective_route_paths_and_deps(
         self, module: str, receiver: str, route_path: str, func_scope: str | None = None
     ) -> list[tuple[str, list[tuple[str, str, str]]]]:
-        target = self.resolve_mount_target(module, receiver, func_scope=func_scope)
-        if target is None or target[0] != "internal":
-            return [(route_path, [])]
         return [
-            (_join_route_paths(*prefixes, route_path), deps)
-            for prefixes, deps in self.get_effective_prefixes_and_deps(target)
+            (full_path, deps)
+            for full_path, deps, _ in self.get_effective_route_variants(
+                module, receiver, route_path, func_scope=func_scope
+            )
         ]
 
     def is_django_command_class(
@@ -5621,7 +5665,7 @@ class PythonPlugin(LanguagePlugin):
         ):
             method_name = "GET"
 
-        route_variants = resolver.get_effective_route_paths_and_deps(
+        route_variants = resolver.get_effective_route_variants(
             module_name, receiver, raw_route_path, func_scope=func_scope
         )
 
@@ -5732,10 +5776,10 @@ class PythonPlugin(LanguagePlugin):
 
         entries: list[dict[str, Any]] = []
         seen_routes: set[tuple[str, tuple[str, ...]]] = set()
-        for route_path, router_deps in route_variants:
+        for route_path, router_deps, mount_chain in route_variants:
             auth_pairs = list(base_auth_pairs)
             deps_cancelled = recv_kind == "fastapi" and resolver.mount_chain_deps_mutated(
-                module_name, receiver, func_scope=func_scope
+                module_name, receiver, func_scope=func_scope, chain=mount_chain
             )
             effective_router_deps = [] if deps_cancelled else router_deps
             for marker, text, where in effective_router_deps:
@@ -5746,9 +5790,12 @@ class PythonPlugin(LanguagePlugin):
 
             mw_unresolved_reason: str | None = None
             if recv_kind in ("fastapi", "starlette", "flask", "flask_restx_api", "flask_restx_ns"):
-                bad_exc = recv_kind == "fastapi" and resolver.fastapi.bad_exception_handler
+                bad_exc = (
+                    recv_kind in ("fastapi", "starlette")
+                    and resolver.fastapi.bad_exception_handler
+                )
                 for reg in resolver.mount_chain_middlewares(
-                    module_name, receiver, func_scope=func_scope
+                    module_name, receiver, func_scope=func_scope, chain=mount_chain
                 ):
                     outcome = evaluate_middleware_reg(
                         resolver,

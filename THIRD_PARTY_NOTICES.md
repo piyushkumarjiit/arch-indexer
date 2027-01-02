@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This project (`arch-indexer`) is licensed under `FSL-1.1-ALv2` (see [LICENSE](LICENSE)). It incorporates or invokes the following third-party open-source components.
+This project (`arch-indexer`) is licensed under `BUSL-1.1` (see [LICENSE](LICENSE)). It incorporates or invokes the following third-party open-source components.
 
 ## Distributed Frontend Dependencies (`viewer-app/package-lock.json`)
 

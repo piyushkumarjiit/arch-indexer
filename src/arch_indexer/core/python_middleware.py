@@ -112,6 +112,28 @@ def _find_middleware_fn(root: Node | None, sym: str) -> Node | None:
     return _find_fn_in_block(root, sym)
 
 
+def _route_path_test(route: str, how: str, text: Any) -> Val:
+    """Evaluate path checks conservatively when ``route`` contains ``{...}`` or ``<...>`` params."""
+    if not isinstance(text, str) or how not in {"is", "startsWith", "endsWith", "includes"}:
+        return UNKNOWN
+    fixed = re.split(r"[<{]", route, maxsplit=1)[0]
+    if fixed == route:
+        tests = {
+            "is": route == text,
+            "startsWith": route.startswith(text),
+            "endsWith": route.endswith(text),
+            "includes": text in route,
+        }
+        return Val("lit", tests[how])
+    if how == "startsWith" and fixed.startswith(text):
+        return Val("lit", True)
+    if how == "includes" and text in fixed:
+        return Val("lit", True)
+    if how in {"is", "startsWith"} and not (text.startswith(fixed) or fixed.startswith(text)):
+        return Val("lit", False)
+    return Val("lit", False) if how == "is" and len(text) < len(fixed) else UNKNOWN
+
+
 class MiddlewareReader(PythonReader):
     """Simulates a middleware or ``before_request`` hook for a caller without credentials."""
 
@@ -145,6 +167,13 @@ class MiddlewareReader(PythonReader):
             return Val("seq", tuple(items))
         return super().ev(n)
 
+    def _path_val(self) -> Val:
+        if not self.route_path:
+            return UNKNOWN
+        if "{" in self.route_path or "<" in self.route_path:
+            return Val("route_path", self.route_path)
+        return Val("lit", self.route_path)
+
     def compare(self, n: Node) -> Val:
         kids = [c for c in n.children if c.type != "comment"]
         if len(kids) == 3:
@@ -157,16 +186,41 @@ class MiddlewareReader(PythonReader):
                     except TypeError:
                         return UNKNOWN
                     return Val("lit", hit is (op == "in"))
+                if a.kind == "route_path" and b.kind == "seq":
+                    results = [
+                        _route_path_test(a.data, "is", item)
+                        if isinstance(item, str)
+                        else Val("lit", False)
+                        for item in b.data
+                    ]
+                    if any(r.kind == "lit" and r.data is True for r in results):
+                        return Val("lit", op == "in")
+                    if all(r.kind == "lit" and r.data is False for r in results):
+                        return Val("lit", op == "not in")
+                    return UNKNOWN
+                if a.kind == "lit" and b.kind == "route_path":
+                    res = _route_path_test(b.data, "includes", a.data)
+                    if res.kind == "lit":
+                        return Val("lit", res.data is (op == "in"))
+                    return UNKNOWN
+            if op in {"==", "!=", "is", "is not"}:
+                a, b = self.ev(kids[0]), self.ev(kids[2])
+                if {a.kind, b.kind} == {"route_path", "lit"}:
+                    rp, lit = (a, b) if a.kind == "route_path" else (b, a)
+                    res = _route_path_test(rp.data, "is", lit.data)
+                    if res.kind == "lit":
+                        return Val("lit", res.data is (op in {"==", "is"}))
+                    return UNKNOWN
         return super().compare(n)
 
     def member(self, v: Val, key: str) -> Val:
         if v.kind == "req":
             if v.data == "" and key == "path" and self.route_path:
-                return Val("lit", self.route_path)
+                return self._path_val()
             if v.data == "" and key == "url":
                 return Val("req", "url")
             if v.data == "url" and key == "path" and self.route_path:
-                return Val("lit", self.route_path)
+                return self._path_val()
             if v.data == "" and key == "method":
                 if (
                     self.route_method
@@ -244,6 +298,18 @@ class MiddlewareReader(PythonReader):
                     return Val("lit", getattr(obj.data, short)(arg.data))
                 if arg.kind == "seq" and all(isinstance(x, str) for x in arg.data):
                     return Val("lit", getattr(obj.data, short)(arg.data))
+            if obj.kind == "route_path" and len(args) == 1:
+                how = "startsWith" if short == "startswith" else "endsWith"
+                arg = args[0]
+                if arg.kind == "lit" and isinstance(arg.data, str):
+                    return _route_path_test(obj.data, how, arg.data)
+                if arg.kind == "seq" and all(isinstance(x, str) for x in arg.data):
+                    results = [_route_path_test(obj.data, how, x) for x in arg.data]
+                    if any(r.kind == "lit" and r.data is True for r in results):
+                        return Val("lit", True)
+                    if all(r.kind == "lit" and r.data is False for r in results):
+                        return Val("lit", False)
+                    return UNKNOWN
         if name in {"set", "frozenset", "tuple", "list"}:
             args = self.args(_f(n, "arguments"))
             if len(args) == 1 and args[0].kind == "seq":
@@ -316,7 +382,7 @@ class MiddlewareReader(PythonReader):
                     "obj",
                     {
                         "type": Val("lit", "http"),
-                        "path": Val("lit", self.route_path),
+                        "path": self._path_val() if self.route_path else Val("lit", ""),
                         "headers": Val("req", "headers"),
                         "...": UNKNOWN,
                     },
@@ -346,13 +412,19 @@ class MiddlewareReader(PythonReader):
                 if self.mode == "before_request" and val.kind == "lit" and val.data is None:
                     return "continue"
                 if val.kind == "resp":
-                    out = self.refuse(val.data)
+                    try:
+                        out = self.refuse(val.data)
+                    except _Exit:
+                        return "unresolved"
                     if out == "refused_auth":
                         self.refusal_at = val.at
                     return out
                 return "stopped_non_auth"
             if how == "throw":
-                out = self.refuse(bool(val.data))
+                try:
+                    out = self.refuse(bool(val.data))
+                except _Exit:
+                    return "unresolved"
                 if out == "refused_auth":
                     self.refusal_at = val.at
                 return out
@@ -362,6 +434,8 @@ class MiddlewareReader(PythonReader):
 def _resolve_middleware_callable(resolver: Any, reg: MiddlewareReg) -> tuple[str, str, str] | None:
     """Resolve ``reg`` to ``(module, symbol, reader_mode)``, or ``None`` if harmless/external."""
     if reg.kind == "before_request":
+        if "::" in reg.target_text:
+            return reg.module, reg.target_text, "before_request"
         target = resolver.resolve(reg.module, reg.target_text)
         if target is None and reg.func_scope and "." not in reg.target_text:
             return reg.module, f"{reg.func_scope}::{reg.target_text}", "before_request"
