@@ -418,8 +418,9 @@ def test_multi_mounted_router_does_not_leak_middleware(tmp_path: Path) -> None:
     routes = _index_repo(tmp_path, files)
     assert routes["/admin/secret"][0] == AUTH_STATUS_PROTECTED
     assert "admin_auth" in routes["/admin/secret"][2]
-    assert routes["/public/secret"][0] == AUTH_STATUS_NOT_DETERMINED
-    assert routes["/public/secret"][1] == AUTH_REASON_NO_GUARD_DECORATOR
+    assert routes["/public/secret"][0] == AUTH_STATUS_PUBLIC
+    assert routes["/public/secret"][1] is None
+    assert "admin_auth" not in routes["/public/secret"][2]
 
 
 def test_starlette_bad_exception_handler_blocks_middleware_http_exception(tmp_path: Path) -> None:
