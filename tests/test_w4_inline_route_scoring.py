@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for PR-W4-1: inline-handler exact-line route scoring, store canonical aliases,
 and layered path-guard LHS tightening.
 """

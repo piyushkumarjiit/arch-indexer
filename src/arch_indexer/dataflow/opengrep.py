@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Subprocess runner for Opengrep taint analysis (LGPL-2.1, never linked/bundled)."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for repository store propagation and type/import reference evidence (spec §6.1)."""
 
 from __future__ import annotations

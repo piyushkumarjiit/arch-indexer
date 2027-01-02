@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Closed-allowlist guards in front of external subprocess calls."""
 
 from __future__ import annotations

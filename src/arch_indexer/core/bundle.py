@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Summary-plus-detail bundle exporter (``docs/arch/overview.json`` + ``chunks/*.js``)."""
 
 from __future__ import annotations

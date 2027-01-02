@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for PR-10: declarative auth extraction and Python/TS HTTP route packs."""
 
 from __future__ import annotations

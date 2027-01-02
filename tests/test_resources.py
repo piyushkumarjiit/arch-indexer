@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for shared res:<kind>:<value> resource discovery (spec §6.1)."""
 
 from __future__ import annotations

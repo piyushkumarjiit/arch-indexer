@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Deterministic rationale-level scorer for the FQD c373aec claims accuracy benchmark.
 
 The checked-in verdict fixtures are scorer self-tests, not a judge run. M-B4 part 2 is

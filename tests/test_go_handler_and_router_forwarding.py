@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for Go handler symbol resolution, router-param forwarding, path.Join, and http.Method*."""
 
 from __future__ import annotations

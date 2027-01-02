@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Reverse reachability from a target symbol back to entrypoints (WP-09)."""
 
 from __future__ import annotations

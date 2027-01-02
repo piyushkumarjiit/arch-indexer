@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for PR-W4-8a: datastore rules, GORM precedence, config_binding -> ds:* emission,
 Python settings/config literal scanner, and manifest concrete SQL drivers.
 """

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Deterministic OpenAPI 3.1.0 specification exporter from indexed routes."""
 
 from __future__ import annotations

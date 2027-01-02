@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Unit tests for Step 5a PR-1b compact, token-budgeted entrypoints and Option C framing."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """AI-code audit diagnostics.
 
 Covers noise-filtered violations, dead FE routes, unwired BE handlers,

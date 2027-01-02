@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Parity tests for Tier-1 SCIP route-linking, fqname alignment, reach merge, and timeouts."""
 
 from __future__ import annotations

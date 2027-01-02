@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for Express/TypeScript login-error class, absent-cookie, and reason closure."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for TS/JS fluent-builder inline handler spans and reachability."""
 
 from __future__ import annotations

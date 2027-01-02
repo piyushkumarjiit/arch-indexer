@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for Next.js App Router API routes and Pages API routes."""
 
 from __future__ import annotations

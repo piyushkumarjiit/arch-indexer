@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for closure-aware XMLHttpRequest.open and member-call URL helper unwrapping."""
 
 from __future__ import annotations

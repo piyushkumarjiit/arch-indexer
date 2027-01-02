@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Stage 0 C# tests: [ApiVersion] route expansion and EF migrations evidence check."""
 
 from __future__ import annotations

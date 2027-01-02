@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for DRF router subclasses with custom routes and f-string register prefixes."""
 
 from __future__ import annotations

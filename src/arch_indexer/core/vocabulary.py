@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Loader and validator for built-in ``rules/vocabulary.toml``."""
 
 from __future__ import annotations

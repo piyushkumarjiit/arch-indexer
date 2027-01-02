@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Spring @EventListener, async job-ID dispatch, and polyglot HTTP sidecar linking."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for global --config <path> CLI override and ARCH_INDEXER_CONFIG."""
 
 from __future__ import annotations

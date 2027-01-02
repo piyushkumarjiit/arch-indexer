@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Data-driven TOML rule loader, validator, and fact/relation rule evaluator."""
 
 from __future__ import annotations

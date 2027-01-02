@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Read-only MCP flow_trace handler over persisted index.db and graph.json."""
 
 from __future__ import annotations

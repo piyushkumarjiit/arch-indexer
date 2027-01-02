@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Ranked OTLP span joiner producing ``docs/arch/runtime-overlay.v1.{json,js}``."""
 
 from __future__ import annotations

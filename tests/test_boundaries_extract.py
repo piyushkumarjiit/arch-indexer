@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Golden unit tests for the ``arch_indexer.core.boundaries`` extraction."""
 
 from __future__ import annotations

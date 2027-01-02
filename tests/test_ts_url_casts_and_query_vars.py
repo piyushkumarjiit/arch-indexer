@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for TypeScript as/satisfies/! URL cast unwrapping and hoisted query-string vars."""
 
 from __future__ import annotations

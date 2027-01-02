@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for NestJS argument-driven decorators, route metadata, and Reflector-aware guards."""
 
 from __future__ import annotations

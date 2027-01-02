@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """End-to-end and rule-level tests for ``call_arg`` boundary rules and measured sinks."""
 
 from __future__ import annotations

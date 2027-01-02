@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Opt-in subprocess runner for Joern CPG dataflow analysis (Apache-2.0, requires JDK)."""
 
 from __future__ import annotations

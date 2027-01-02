@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for the claims scorer self-test fixtures and the verify-claims gate."""
 
 from __future__ import annotations

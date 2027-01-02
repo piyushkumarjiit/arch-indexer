@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for Express/TS jwt.verify throw-to-catch bare-next() and fallthrough shapes."""
 # ruff: noqa: E501
 

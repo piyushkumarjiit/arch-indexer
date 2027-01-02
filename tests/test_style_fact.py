@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for FACT-01 phantom-identifier check in check-style (PR S5)."""
 
 from __future__ import annotations

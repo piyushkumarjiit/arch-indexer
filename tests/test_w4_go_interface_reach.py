@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for Go structural interface satisfaction, embeds contract, and chained calls (W4-6a)."""
 
 from __future__ import annotations

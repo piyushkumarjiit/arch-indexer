@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for ``arch-indexer agent-guide`` and ``skills/arch-indexer-coding/SKILL.md`` (WP-17)."""
 
 from __future__ import annotations

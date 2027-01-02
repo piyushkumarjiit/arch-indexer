@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for lexical style rules (STYLE-04..12, 14), vocabulary.toml, and inline suppressions."""
 
 from __future__ import annotations

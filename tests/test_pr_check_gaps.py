@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for PR-4 gaps: C#/.csproj/.proto/OpenAPI diff detection and coverage diagnostics."""
 
 from __future__ import annotations

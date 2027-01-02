@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for TS path-alias object-wrapper matching and function-local URL const/let resolution."""
 
 from __future__ import annotations

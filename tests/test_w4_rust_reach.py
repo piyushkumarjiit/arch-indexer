@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for PR-W4-7a: Rust crate/super/self resolution, wrapper & dyn Trait unwrapping."""
 
 from __future__ import annotations

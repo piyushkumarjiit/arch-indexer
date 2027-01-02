@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Deterministic Opengrep taint rule generator aligned with graph boundary rules."""
 
 from __future__ import annotations
@@ -148,7 +148,7 @@ def build_rule_pack(
 
     payload = {"rules": rules}
     dumped = yaml.dump(payload, Dumper=_NoAliasDumper, sort_keys=False, allow_unicode=True)
-    return "# SPDX-License-Identifier: FSL-1.1-ALv2\n" + dumped
+    return "# SPDX-License-Identifier: BUSL-1.1\n" + dumped
 
 
 def build_python_dispatch_rule() -> str:
@@ -177,7 +177,7 @@ def build_python_dispatch_rule() -> str:
     dumped = yaml.dump(
         {"rules": [rule]}, Dumper=_NoAliasDumper, sort_keys=False, allow_unicode=True
     )
-    return "# SPDX-License-Identifier: FSL-1.1-ALv2\n" + dumped
+    return "# SPDX-License-Identifier: BUSL-1.1\n" + dumped
 
 
 def write_rule_pack(

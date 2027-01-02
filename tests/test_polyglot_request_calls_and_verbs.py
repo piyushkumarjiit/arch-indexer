@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: FSL-1.1-ALv2
+# SPDX-License-Identifier: BUSL-1.1
 """Tests for polyglot request_calls allowlists and token-boundary write-verb matching."""
 
 from __future__ import annotations
