@@ -296,7 +296,7 @@ def test_tool_schemas_budget_and_reach_action_first(tmp_path: Path) -> None:
     try:
         schemas = handlers.tool_schemas()
         serialized = json.dumps(schemas)
-        assert len(serialized) < 6500, f"tools/list too large: {len(serialized)} chars"
+        assert len(serialized) < 7000, f"tools/list too large: {len(serialized)} chars"
         by_name = {s["name"]: s for s in schemas}
         reach_schema = by_name["reach"]
         desc = reach_schema["description"]

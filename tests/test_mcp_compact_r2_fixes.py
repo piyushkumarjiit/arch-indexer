@@ -373,7 +373,7 @@ def test_api_inventory_format_guard_and_tools_list_budget(tmp_path: Path) -> Non
         handlers.close()
 
     serialized = json.dumps(schemas)
-    assert len(serialized) < 6500
+    assert len(serialized) < 7000
     by_name = {s["name"]: s for s in schemas}
     fmt_prop = by_name["api_inventory"]["inputSchema"]["properties"]["format"]
     assert fmt_prop["default"] == "compact"

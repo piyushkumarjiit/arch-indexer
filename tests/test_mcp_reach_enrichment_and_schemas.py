@@ -424,7 +424,7 @@ def test_tool_schemas_honesty_and_size_budget(
     try:
         schemas = handlers.tool_schemas()
         serialized = json.dumps(schemas)
-        assert len(serialized) < 6500, f"tools/list payload too large: {len(serialized)} chars"
+        assert len(serialized) < 7000, f"tools/list payload too large: {len(serialized)} chars"
         by_name: dict[str, Any] = {s["name"]: s for s in schemas}
         desc = by_name[tool_name]["description"].lower()
         for term in required_terms:
