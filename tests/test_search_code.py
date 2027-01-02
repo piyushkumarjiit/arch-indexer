@@ -639,7 +639,9 @@ def test_search_masks_multiline_docstrings_and_normalizes_snippets(tmp_path: Pat
 def test_search_masks_split_pem_comments_across_blocks_and_empty_lines(
     tmp_path: Path, capsys
 ) -> None:
-    pem_lines = [f"MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC{i:02d}XYZ" for i in range(25)]
+    pem_lines = [
+        f"MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC{i:02d}XYZ" for i in range(25)
+    ]
     assert sum(len(line) for line in pem_lines) > DOCSTRING_LIMIT * 2
     empty_split_body = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA9988776655"
     repo = tmp_path / "repo"
