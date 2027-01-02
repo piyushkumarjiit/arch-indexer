@@ -416,7 +416,7 @@ def _load_previous_index(
         return True, False, {}, {}, {}, False
 
     with IndexStore(db_path, read_only=True) as store:
-        if store.needs_full_rebuild:
+        if store.needs_full_rebuild or "code_search_fts" not in store._existing_tables():
             return True, False, {}, {}, {}, False
         stored_scope = store.get_meta("include_tests")
         if stored_scope != ("true" if include_tests else "false"):

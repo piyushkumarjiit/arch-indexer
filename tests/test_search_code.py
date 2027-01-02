@@ -12,7 +12,7 @@ from arch_indexer.core.store import IndexStore
 from arch_indexer.indexer import run_index
 from arch_indexer.mcp.handlers import McpToolError, ReadOnlyMcpHandlers
 from arch_indexer.mcp.server import McpStdioServer
-from arch_indexer.search import search_code
+from arch_indexer.search import search_code, split_identifier
 
 
 def _make_fixture_repo(root: Path) -> Path:
@@ -248,3 +248,99 @@ def test_cli_and_mcp_search_code(tmp_path: Path, capsys) -> None:
         assert rpc_payload["results"][0]["location"] == "app/auth/notes.ts:2"
     finally:
         handlers.close()
+
+
+def test_v2_upgrade_without_fts_table_rebuilds_fts_on_incremental_index(tmp_path: Path) -> None:
+    repo = _make_fixture_repo(tmp_path / "repo")
+    cache_dir = tmp_path / "cache"
+    docs_dir = str(tmp_path / "docs")
+    assert run_index(repo, cache_dir=cache_dir, docs_dir=docs_dir, tier2_only=True) in (
+        EXIT_OK,
+        EXIT_DELTA_DETECTED,
+    )
+
+    db_path = RepoCachePaths.from_repo(repo, cache_dir).index_db
+    with IndexStore(db_path) as store:
+        with store.conn:
+            store.conn.execute("DROP TABLE code_search_fts")
+
+    assert run_index(repo, cache_dir=cache_dir, docs_dir=docs_dir, tier2_only=True) in (
+        EXIT_OK,
+        EXIT_DELTA_DETECTED,
+    )
+
+    with IndexStore(db_path, read_only=True) as store:
+        res = search_code(store.conn, "webhook signature")
+        assert res["count"] >= 1
+        assert res["results"][0]["symbol"] == "verify_webhook_signature"
+
+
+def test_camel_case_acronym_splitting_and_search(tmp_path: Path) -> None:
+    assert split_identifier("getHTTPResponse") == "getHTTPResponse get HTTP Response"
+    assert split_identifier("parseJSONString") == "parseJSONString parse JSON String"
+
+    repo = tmp_path / "repo"
+    (repo / "app").mkdir(parents=True)
+    (repo / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "app" / "http_client.py").write_text(
+        "def getHTTPResponse(url: str) -> str:\n"
+        "    return url\n\n"
+        "def parseJSONString(raw: str) -> dict:\n"
+        "    return {}\n",
+        encoding="utf-8",
+    )
+    cache_dir = tmp_path / "cache"
+    docs_dir = str(tmp_path / "docs")
+    assert run_index(repo, cache_dir=cache_dir, docs_dir=docs_dir, tier2_only=True) in (
+        EXIT_OK,
+        EXIT_DELTA_DETECTED,
+    )
+
+    with IndexStore(RepoCachePaths.from_repo(repo, cache_dir).index_db, read_only=True) as store:
+        http_res = search_code(store.conn, "http response")
+        assert http_res["count"] >= 1
+        assert http_res["results"][0]["symbol"] == "getHTTPResponse"
+
+        json_res = search_code(store.conn, "json string")
+        assert json_res["count"] >= 1
+        assert json_res["results"][0]["symbol"] == "parseJSONString"
+
+
+def test_search_does_not_truncate_behind_many_filtered_rows(tmp_path: Path) -> None:
+    db_path = tmp_path / "index.db"
+    with IndexStore(db_path) as store:
+        fts_rows = [
+            (
+                f"tests/test_mod_{i}.py",
+                "common_helper",
+                "common helper",
+                "function",
+                f"tests.test_mod_{i}.common_helper",
+                i + 1,
+            )
+            for i in range(150)
+        ]
+        fts_rows.append(
+            (
+                "app/common_router.py",
+                "common_router.py common",
+                "common",
+                "file",
+                "",
+                1,
+            )
+        )
+        with store.conn:
+            store.conn.executemany(
+                "INSERT INTO code_search_fts (file_path, symbol, text, kind, fqname, line) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                fts_rows,
+            )
+
+        res_file = search_code(store.conn, "common", kind="file", include_tests=False, limit=5)
+        assert res_file["count"] == 1
+        assert res_file["results"][0]["file_path"] == "app/common_router.py"
+
+        res_no_tests = search_code(store.conn, "common", include_tests=False, limit=5)
+        assert res_no_tests["count"] == 1
+        assert res_no_tests["results"][0]["file_path"] == "app/common_router.py"

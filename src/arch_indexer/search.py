@@ -17,7 +17,7 @@ from arch_indexer.storage.state import _parser_for_suffix
 
 DEFAULT_SEARCH_LIMIT = 20
 _COMMENT_NODE_TYPES = frozenset({"comment", "line_comment", "block_comment"})
-_CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])|([A-Z]+)([A-Z][a-z])")
+_CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 _NOISE_COMMENT_RE = re.compile(r"^[\W_]+$")
 
@@ -26,10 +26,7 @@ def split_identifier(text: str) -> str:
     """Return ``text`` plus camelCase-split tokens when splitting adds new terms."""
     if not text:
         return ""
-    expanded = _CAMEL_RE.sub(
-        lambda m: f"{m.group(1) or m.group(3)} {m.group(2) or m.group(4)}",
-        text,
-    )
+    expanded = _CAMEL_RE.sub(" ", text)
     if expanded == text:
         return text
     return f"{text} {expanded}"
@@ -195,44 +192,54 @@ def _run_fts_query(
     *,
     kinds: set[str] | None,
     include_tests: bool,
-    fetch_limit: int,
+    limit: int,
 ) -> list[dict[str, Any]]:
+    where_clauses = ["code_search_fts MATCH ?"]
+    params: list[Any] = [match_expr]
+    if kinds is not None:
+        sorted_kinds = sorted(kinds)
+        placeholders = ", ".join("?" for _ in sorted_kinds)
+        where_clauses.append(f"LOWER(kind) IN ({placeholders})")
+        params.extend(sorted_kinds)
+
     sql = (
         "SELECT file_path, symbol, text, kind, fqname, line, "
         "bm25(code_search_fts, 2.0, 5.0, 1.0) AS rank "
         "FROM code_search_fts "
-        "WHERE code_search_fts MATCH ? "
-        "ORDER BY rank ASC, file_path ASC, CAST(line AS INTEGER) ASC, kind ASC, fqname ASC "
-        "LIMIT ?"
+        f"WHERE {' AND '.join(where_clauses)} "
+        "ORDER BY rank ASC, file_path ASC, CAST(line AS INTEGER) ASC, kind ASC, fqname ASC"
     )
-    rows = conn.execute(sql, (match_expr, fetch_limit)).fetchall()
+    cursor = conn.execute(sql, params)
     results: list[dict[str, Any]] = []
-    for row in rows:
-        file_path = str(row["file_path"] or "")
-        if not in_scope(file_path, include_tests):
-            continue
-        row_kind = str(row["kind"] or "")
-        if kinds is not None and row_kind.lower() not in kinds:
-            continue
-        raw_symbol = str(row["symbol"] or "")
-        clean_symbol = raw_symbol.split(" ", 1)[0] if raw_symbol else ""
-        line = int(row["line"] or 1)
-        fqname = str(row["fqname"] or "")
-        text = str(row["text"] or "")
-        snippet = _clip_text(text, 160) if text else ""
-        rank = float(row["rank"] or 0.0)
-        results.append(
-            {
-                "file_path": file_path,
-                "line": line,
-                "location": f"{file_path}:{line}",
-                "kind": row_kind,
-                "symbol": clean_symbol,
-                "fqname": fqname,
-                "snippet": snippet,
-                "score": round(-rank, 6),
-            }
-        )
+    try:
+        for row in cursor:
+            file_path = str(row["file_path"] or "")
+            if not in_scope(file_path, include_tests):
+                continue
+            row_kind = str(row["kind"] or "")
+            raw_symbol = str(row["symbol"] or "")
+            clean_symbol = raw_symbol.split(" ", 1)[0] if raw_symbol else ""
+            line = int(row["line"] or 1)
+            fqname = str(row["fqname"] or "")
+            text = str(row["text"] or "")
+            snippet = _clip_text(text, 160) if text else ""
+            rank = float(row["rank"] or 0.0)
+            results.append(
+                {
+                    "file_path": file_path,
+                    "line": line,
+                    "location": f"{file_path}:{line}",
+                    "kind": row_kind,
+                    "symbol": clean_symbol,
+                    "fqname": fqname,
+                    "snippet": snippet,
+                    "score": round(-rank, 6),
+                }
+            )
+            if len(results) >= limit:
+                break
+    finally:
+        cursor.close()
     return results
 
 
@@ -269,38 +276,28 @@ def search_code(
             "results": [],
         }
 
-    # Fetch extra rows to allow post-filtering by include_tests / kind.
-    fetch_limit = max(limit * 4, 100)
     and_expr = _fts_expr(tokens, joiner="AND")
     results = _run_fts_query(
         conn,
         and_expr,
         kinds=kinds,
         include_tests=include_tests,
-        fetch_limit=fetch_limit,
+        limit=limit,
     )
 
     if not results and len(tokens) > 1:
-        seen_keys = {(r["file_path"], r["line"], r["kind"], r["fqname"]) for r in results}
         or_expr = _fts_expr(tokens, joiner="OR")
-        for item in _run_fts_query(
+        results = _run_fts_query(
             conn,
             or_expr,
             kinds=kinds,
             include_tests=include_tests,
-            fetch_limit=fetch_limit,
-        ):
-            key = (item["file_path"], item["line"], item["kind"], item["fqname"])
-            if key not in seen_keys:
-                seen_keys.add(key)
-                results.append(item)
-                if len(results) >= limit:
-                    break
+            limit=limit,
+        )
 
-    capped = results[:limit]
     return {
         "query": query,
-        "count": len(capped),
+        "count": len(results),
         "limit": limit,
-        "results": capped,
+        "results": results,
     }
