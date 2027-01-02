@@ -426,15 +426,15 @@ def test_multi_mounted_router_does_not_leak_middleware(tmp_path: Path) -> None:
 def test_starlette_bad_exception_handler_blocks_middleware_http_exception(tmp_path: Path) -> None:
     files = {
         "app.py": (
-            "from starlette.applications import Starlette\n"
+            "from fastapi import FastAPI\n"
             "from starlette.exceptions import HTTPException\n"
             "from starlette.responses import JSONResponse\n"
             "async def swallow_exc(request, exc):\n"
             "    return JSONResponse({'ok': True}, status_code=200)\n"
-            "app = Starlette()\n"
+            "app = FastAPI()\n"
             "app.add_exception_handler(HTTPException, swallow_exc)\n"
-            "@app.route('/items')\n"
-            "async def endpoint(request):\n"
+            "@app.get('/items')\n"
+            "async def endpoint():\n"
             "    return JSONResponse({'ok': True})\n"
             "@app.middleware('http')\n"
             "async def auth_mw(request, call_next):\n"
