@@ -1153,11 +1153,8 @@ def query_reach(
 
     ep_rows = list_entrypoints(conn, order_by="id")
     entrypoints_by_fq: dict[str, list[dict[str, Any]]] = {}
-    exact_ep_fqs: set[str] = set()
     for row in ep_rows:
         fq = row["symbol_fqname"]
-        if fq:
-            exact_ep_fqs.add(fq)
         file_path = row["file_path"]
         if not fq or not in_scope(file_path, include_tests):
             continue
@@ -1221,7 +1218,7 @@ def query_reach(
         )
 
     for target_fq, ep_row in load_cbv_reach_entrypoints(
-        conn, sorted(parent), exact_fqs=exact_ep_fqs
+        conn, sorted(parent), exact_fqs=all_entrypoint_fqnames
     ):
         file_path = str(ep_row.get("file_path") or "")
         if not in_scope(file_path, include_tests):
@@ -1239,6 +1236,7 @@ def query_reach(
         )
 
     chains: list[dict[str, Any]] = []
+    seen_chains: set[tuple[Any, tuple[tuple[str, str, str, int, str], ...]]] = set()
     for fq, eps in entrypoints_by_fq.items():
         if fq not in parent:
             continue
@@ -1258,9 +1256,16 @@ def query_reach(
             )
             node = edge.callee
 
+        edge_signature = tuple(
+            (e["caller"], e["callee"], e["file"], e["line"], e["kind"]) for e in chain_edges
+        )
         for ep in eps:
             if kind_filter is not None and (ep["kind"] or "").lower() not in kind_filter:
                 continue
+            chain_key = (ep["id"], edge_signature)
+            if chain_key in seen_chains:
+                continue
+            seen_chains.add(chain_key)
             chains.append(
                 {
                     "entrypoint": ep,

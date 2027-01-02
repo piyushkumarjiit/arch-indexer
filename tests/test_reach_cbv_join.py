@@ -261,3 +261,119 @@ def test_query_reach_skips_inherited_join_when_subclass_overrides_method(
         assert res["count"] == 0
     finally:
         conn.close()
+
+
+def test_query_reach_deduplicates_cbv_class_and_inherited_any_chains(tmp_path: Path) -> None:
+    repo, db_path = _seed_store(
+        tmp_path,
+        symbols=[
+            _sym("billing.views.BaseView", "class", "billing/views.py", 5),
+            _sym("billing.views.BaseView.get", "method", "billing/views.py", 7),
+            _sym("billing.views.BaseView.post", "method", "billing/views.py", 9),
+            _sym("billing.views.SubView", "class", "billing/views.py", 15),
+            _sym("billing.views.StripeWebhookView", "class", "billing/views.py", 25),
+            _sym("billing.views.StripeWebhookView.post", "method", "billing/views.py", 27),
+            _sym("billing.views.StripeWebhookView.get", "method", "billing/views.py", 29),
+        ],
+        entrypoints=[
+            {
+                "kind": "http",
+                "name": "StripeWebhookView",
+                "method": "POST",
+                "route_or_trigger": "/api/billing/webhooks/stripe/",
+                "file_path": "billing/views.py",
+                "line": 25,
+                "symbol_fqname": "billing.views.StripeWebhookView",
+            },
+            {
+                "kind": "http",
+                "name": "StripeWebhookView",
+                "method": "GET",
+                "route_or_trigger": "/api/billing/webhooks/stripe/",
+                "file_path": "billing/views.py",
+                "line": 25,
+                "symbol_fqname": "billing.views.StripeWebhookView",
+            },
+            {
+                "kind": "http",
+                "name": "SubView",
+                "method": "ANY",
+                "route_or_trigger": "/api/sub-any/",
+                "file_path": "billing/views.py",
+                "line": 15,
+                "symbol_fqname": "billing.views.SubView",
+            },
+        ],
+        call_edges=[],
+        relations=[
+            {
+                "source_fqname": "billing.views.SubView",
+                "target_fqname": "billing.views.BaseView",
+                "kind": "extends",
+                "file_path": "billing/views.py",
+                "line": 15,
+                "tier": "tree-sitter",
+            }
+        ],
+    )
+    conn = sqlite3.connect(str(db_path))
+    try:
+        webhook_res = query_reach(conn, "StripeWebhookView", repo=repo)
+        assert webhook_res["count"] == 2
+        assert {(c["entrypoint"]["method"], len(c["edges"])) for c in webhook_res["chains"]} == {
+            ("POST", 0),
+            ("GET", 0),
+        }
+
+        base_res = query_reach(conn, "BaseView", repo=repo)
+        assert base_res["count"] == 1
+        assert base_res["chains"][0]["entrypoint"]["route_or_trigger"] == "/api/sub-any/"
+    finally:
+        conn.close()
+
+
+def test_query_reach_ignores_out_of_scope_exact_ep_when_joining_cbv(tmp_path: Path) -> None:
+    repo, db_path = _seed_store(
+        tmp_path,
+        symbols=[
+            _sym("billing.views.WebhookView", "class", "billing/views.py", 10),
+            _sym("billing.views.WebhookView.post", "method", "billing/views.py", 12),
+            _sym("billing.views.process_hook", "function", "billing/views.py", 20),
+        ],
+        entrypoints=[
+            {
+                "kind": "http",
+                "name": "WebhookView",
+                "method": "POST",
+                "route_or_trigger": "/api/hook/",
+                "file_path": "billing/views.py",
+                "line": 10,
+                "symbol_fqname": "billing.views.WebhookView",
+            },
+            {
+                "kind": "http",
+                "name": "WebhookView.post",
+                "method": "POST",
+                "route_or_trigger": "/test/hook/",
+                "file_path": "tests/test_views.py",
+                "line": 5,
+                "symbol_fqname": "billing.views.WebhookView.post",
+            },
+        ],
+        call_edges=[
+            {
+                "caller_fqname": "billing.views.WebhookView.post",
+                "callee_fqname": "billing.views.process_hook",
+                "file_path": "billing/views.py",
+                "line": 14,
+                "edge_kind": "direct",
+            }
+        ],
+    )
+    conn = sqlite3.connect(str(db_path))
+    try:
+        res = query_reach(conn, "process_hook", include_tests=False, repo=repo)
+        assert res["count"] == 1
+        assert res["chains"][0]["entrypoint"]["route_or_trigger"] == "/api/hook/"
+    finally:
+        conn.close()
