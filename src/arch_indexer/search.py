@@ -54,11 +54,30 @@ def _clean_comment_text(raw: str) -> list[str]:
     return lines
 
 
+def _normalize_whitespace(text: str) -> str:
+    """Collapse internal newlines, tabs, and runs of whitespace to single spaces."""
+    return " ".join(text.split())
+
+
 def _clip_text(text: str, limit: int = DOCSTRING_LIMIT) -> str:
     text = text.strip()
     if len(text) <= limit:
         return text
     return text[: limit - 1].rstrip() + "…"
+
+
+def _mask_merge_and_clip(
+    lines: Sequence[str], *, file_path: str, limit: int = DOCSTRING_LIMIT
+) -> str:
+    """Mask each line before merging whitespace and clipping, then run a final mask pass."""
+    if not lines:
+        return ""
+    masked_multiline = mask_secrets("\n".join(lines), file_path=file_path)
+    merged = _normalize_whitespace(masked_multiline)
+    if not merged:
+        return ""
+    clipped = _clip_text(merged, limit)
+    return mask_secrets(clipped, file_path=file_path)
 
 
 def extract_file_comments(
@@ -91,11 +110,7 @@ def extract_file_comments(
     cur_lines: list[str] = []
 
     for start_line, end_line, raw in raw_nodes:
-        cleaned = [
-            masked
-            for line in _clean_comment_text(raw)
-            if (masked := mask_secrets(line, file_path=rel_path))
-        ]
+        cleaned = _clean_comment_text(raw)
         if not cleaned:
             continue
         is_block = raw.lstrip().startswith("/*")
@@ -109,7 +124,7 @@ def extract_file_comments(
             cur_lines.extend(cleaned)
         else:
             if cur_start is not None and cur_lines:
-                merged = mask_secrets(_clip_text(" ".join(cur_lines)), file_path=rel_path)
+                merged = _mask_merge_and_clip(cur_lines, file_path=rel_path)
                 if len(merged) >= 4:
                     blocks.append({"file_path": rel_path, "line": cur_start, "text": merged})
             cur_start = start_line
@@ -117,7 +132,7 @@ def extract_file_comments(
             cur_lines = list(cleaned)
 
     if cur_start is not None and cur_lines:
-        merged = mask_secrets(_clip_text(" ".join(cur_lines)), file_path=rel_path)
+        merged = _mask_merge_and_clip(cur_lines, file_path=rel_path)
         if len(merged) >= 4:
             blocks.append({"file_path": rel_path, "line": cur_start, "text": merged})
 
@@ -172,7 +187,11 @@ def build_fts_rows_for_unit(
         kind = str(sym.get("kind") or "symbol")
         line = int(sym.get("start_line") or 1)
         raw_docstring = str(sym.get("docstring") or "").strip()
-        docstring = mask_secrets(raw_docstring, file_path=rel_path) if raw_docstring else ""
+        docstring = (
+            _mask_merge_and_clip(raw_docstring.splitlines(), file_path=rel_path)
+            if raw_docstring
+            else ""
+        )
         if not rel_path or not name:
             continue
         rows.append((rel_path, split_identifier(name), docstring, kind, fqname, line))
@@ -241,8 +260,11 @@ def _run_fts_query(
             line = int(row["line"] or 1)
             fqname = str(row["fqname"] or "")
             text = str(row["text"] or "")
-            masked_text = mask_secrets(text, file_path=file_path) if text else ""
-            snippet = _clip_text(masked_text, 160) if masked_text else ""
+            snippet = (
+                _mask_merge_and_clip(text.splitlines(), file_path=file_path, limit=160)
+                if text
+                else ""
+            )
             rank = float(row["rank"] or 0.0)
             results.append(
                 {

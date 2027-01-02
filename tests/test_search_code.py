@@ -9,10 +9,11 @@ from pathlib import Path
 from arch_indexer.cli import EXIT_DELTA_DETECTED, EXIT_OK, main
 from arch_indexer.config import RepoCachePaths
 from arch_indexer.core.store import IndexStore
+from arch_indexer.facts.definitions import DOCSTRING_LIMIT
 from arch_indexer.indexer import run_index
 from arch_indexer.mcp.handlers import McpToolError, ReadOnlyMcpHandlers
 from arch_indexer.mcp.server import McpStdioServer
-from arch_indexer.search import search_code, split_identifier
+from arch_indexer.search import build_fts_rows_for_unit, search_code, split_identifier
 
 
 def _make_fixture_repo(root: Path) -> Path:
@@ -396,12 +397,15 @@ def test_search_masks_secrets_in_cli_and_mcp_snippets(tmp_path: Path, capsys) ->
         handlers.close()
 
 
-def test_search_masks_multiline_env_secret_and_clip_boundary_secret(
-    tmp_path: Path, capsys
-) -> None:
+def test_search_masks_multiline_env_secret_and_clip_boundary_secret(tmp_path: Path, capsys) -> None:
     db_pass = "hunter2secret"
     boundary_tok = "ghp_" + "9876543210abcdefghij987654"
-    pad = "word " * 46  # 230 chars so the token straddles DOCSTRING_LIMIT (240)
+    marker = "boundary_marker "
+    # Position the token so it truly straddles DOCSTRING_LIMIT before clipping.
+    pad_len = DOCSTRING_LIMIT - len(marker) - 10
+    pad = ("word " * ((pad_len // 5) + 1))[:pad_len].rstrip()
+    assert len(f"{marker}{pad}") < DOCSTRING_LIMIT
+    assert len(f"{marker}{pad} {boundary_tok}") > DOCSTRING_LIMIT
     repo = tmp_path / "repo"
     (repo / "app").mkdir(parents=True)
     (repo / "app" / "__init__.py").write_text("", encoding="utf-8")
@@ -411,7 +415,7 @@ def test_search_masks_multiline_env_secret_and_clip_boundary_secret(
         "def load_dev_creds() -> None:\n"
         "    return None\n"
         "\n"
-        f"# boundary_marker {pad}\n"
+        f"# {marker}{pad}\n"
         f"# {boundary_tok}\n"
         "def boundary_helper() -> None:\n"
         "    return None\n",
@@ -434,6 +438,8 @@ def test_search_masks_multiline_env_secret_and_clip_boundary_secret(
     stored_boundary = str(rows[1]["text"])
     assert db_pass not in stored_env
     assert "[REDACTED]" in stored_env
+    assert len(stored_boundary) == DOCSTRING_LIMIT
+    assert stored_boundary.endswith("…")
     assert "ghp_" not in stored_boundary
     assert boundary_tok not in stored_boundary
 
@@ -456,6 +462,24 @@ def test_search_masks_multiline_env_secret_and_clip_boundary_secret(
     assert db_pass not in cli_snip
     assert "[REDACTED]" in cli_snip
 
+    rc_boundary = main(
+        [
+            "query",
+            str(repo),
+            "search",
+            "boundary_marker",
+            "--json",
+            "--cache-dir",
+            str(cache_dir),
+        ]
+    )
+    assert rc_boundary == EXIT_OK
+    boundary_payload = json.loads(capsys.readouterr().out)
+    assert boundary_payload["count"] >= 1
+    boundary_snip = boundary_payload["results"][0]["snippet"]
+    assert "ghp_" not in boundary_snip
+    assert boundary_tok not in boundary_snip
+
     handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir, docs_dir=str(docs_dir))
     try:
         mcp_res = handlers.dispatch("search_code", {"query": "local dev creds"})
@@ -463,5 +487,150 @@ def test_search_masks_multiline_env_secret_and_clip_boundary_secret(
         mcp_snip = mcp_res["results"][0]["snippet"]
         assert db_pass not in mcp_snip
         assert "[REDACTED]" in mcp_snip
+
+        mcp_boundary = handlers.dispatch("search_code", {"query": "boundary_marker"})
+        assert mcp_boundary["found"] is True
+        mcp_boundary_snip = mcp_boundary["results"][0]["snippet"]
+        assert "ghp_" not in mcp_boundary_snip
+        assert boundary_tok not in mcp_boundary_snip
     finally:
         handlers.close()
+
+
+def test_search_masks_multiline_docstrings_and_normalizes_snippets(tmp_path: Path, capsys) -> None:
+    db_pass = "superSecretDocPass99"
+    boundary_tok = "ghp_" + "1122334455abcdefghij667788"
+    pem_body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC"
+    repo = tmp_path / "repo"
+    (repo / "app").mkdir(parents=True)
+    (repo / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "app" / "docstrings.py").write_text(
+        "def sync_billing_ledger() -> None:\n"
+        '    """Sync billing ledger entries.\n'
+        "\n"
+        f"    DB_PASSWORD={db_pass}\n"
+        "\tRetries transient failures.\n"
+        '    """\n'
+        "    return None\n"
+        "\n"
+        "# pem_marker key note\n"
+        "# -----BEGIN PRIVATE KEY-----\n"
+        f"# {pem_body}\n"
+        "# -----END PRIVATE KEY-----\n"
+        "def load_signing_pem() -> None:\n"
+        "    return None\n",
+        encoding="utf-8",
+    )
+    cache_dir = tmp_path / "cache"
+    docs_dir = str(tmp_path / "docs")
+    assert run_index(repo, cache_dir=cache_dir, docs_dir=docs_dir, tier2_only=True) in (
+        EXIT_OK,
+        EXIT_DELTA_DETECTED,
+    )
+
+    with IndexStore(RepoCachePaths.from_repo(repo, cache_dir).index_db, read_only=True) as store:
+        doc_row = store.conn.execute(
+            "SELECT text FROM code_search_fts "
+            "WHERE file_path = 'app/docstrings.py' AND symbol LIKE 'sync_billing_ledger%'"
+        ).fetchone()
+        pem_row = store.conn.execute(
+            "SELECT text FROM code_search_fts "
+            "WHERE file_path = 'app/docstrings.py' AND kind = 'comment'"
+        ).fetchone()
+    assert doc_row is not None
+    stored_doc = str(doc_row["text"])
+    assert db_pass not in stored_doc
+    assert "[REDACTED]" in stored_doc
+    assert "\n" not in stored_doc
+    assert "\t" not in stored_doc
+
+    assert pem_row is not None
+    stored_pem = str(pem_row["text"])
+    assert pem_body not in stored_pem
+    assert "[REDACTED]" in stored_pem
+
+    # CLI text mode must emit exactly one line per hit with no inner newlines/tabs in snippet.
+    capsys.readouterr()
+    rc_txt = main(
+        [
+            "query",
+            str(repo),
+            "search",
+            "Sync billing ledger",
+            "--cache-dir",
+            str(cache_dir),
+        ]
+    )
+    assert rc_txt == EXIT_OK
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert len(lines) == 1
+    parts = lines[0].split("\t")
+    assert len(parts) == 4
+    assert db_pass not in parts[3]
+    assert "[REDACTED]" in parts[3]
+    assert "Retries transient failures." in parts[3]
+
+    # MCP search_code returns normalized single-line masked snippet.
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir, docs_dir=str(docs_dir))
+    try:
+        mcp_res = handlers.dispatch("search_code", {"query": "Sync billing ledger"})
+        assert mcp_res["found"] is True
+        snip = mcp_res["results"][0]["snippet"]
+        assert "\n" not in snip
+        assert "\r" not in snip
+        assert "\t" not in snip
+        assert db_pass not in snip
+        assert "[REDACTED]" in snip
+    finally:
+        handlers.close()
+
+    # Direct build_fts_rows_for_unit with a docstring straddling DOCSTRING_LIMIT masks before clip.
+    prefix = "billing_doc_boundary "
+    pad_len = DOCSTRING_LIMIT - len(prefix) - 10
+    pad = ("word " * ((pad_len // 5) + 1))[:pad_len].rstrip()
+    raw_doc = f"{prefix}{pad}\n{boundary_tok}"
+    assert len(raw_doc) > DOCSTRING_LIMIT
+    rows = build_fts_rows_for_unit(
+        repo,
+        files=[],
+        symbols=[
+            {
+                "file_path": "app/docstrings.py",
+                "name": "clip_doc_fn",
+                "fqname": "app.docstrings.clip_doc_fn",
+                "kind": "function",
+                "start_line": 1,
+                "docstring": raw_doc,
+            }
+        ],
+    )
+    assert len(rows) == 1
+    fts_doc = rows[0][2]
+    assert len(fts_doc) == DOCSTRING_LIMIT
+    assert "ghp_" not in fts_doc
+    assert boundary_tok not in fts_doc
+
+    # Direct _run_fts_query / search_code normalizes multi-line text already stored in FTS.
+    db_path = tmp_path / "legacy_multiline.db"
+    with IndexStore(db_path) as store:
+        with store.conn:
+            store.conn.execute(
+                "INSERT INTO code_search_fts (file_path, symbol, text, kind, fqname, line) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    "app/legacy.py",
+                    "legacy_fn",
+                    f"Legacy summary line\nDB_PASSWORD={db_pass}\n\tSecond\tline",
+                    "function",
+                    "app.legacy.legacy_fn",
+                    5,
+                ),
+            )
+        legacy_res = search_code(store.conn, "Legacy summary")
+        assert legacy_res["count"] == 1
+        legacy_snip = legacy_res["results"][0]["snippet"]
+        assert "\n" not in legacy_snip
+        assert "\t" not in legacy_snip
+        assert db_pass not in legacy_snip
+        assert "[REDACTED]" in legacy_snip
+        assert "Second line" in legacy_snip
