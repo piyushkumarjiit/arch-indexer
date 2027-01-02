@@ -7,7 +7,7 @@ from pathlib import Path
 
 from arch_indexer.config import RepoCachePaths
 from arch_indexer.core.auth_status import (
-    AUTH_REASON_UNRESOLVED_GUARD,
+    AUTH_REASON_FRAMEWORK_NOT_READ,
     AUTH_STATUS_NOT_DETERMINED,
     AUTH_STATUS_PROTECTED,
     AUTH_STATUS_PUBLIC,
@@ -66,10 +66,10 @@ def test_starlette_decorator_routes_with_and_without_methods(tmp_path: Path) -> 
     assert set(routes) == {"/ping", "/items"}
     assert routes["/ping"]["name"] == "ping"
     assert routes["/ping"]["method"] == "GET"
-    assert routes["/ping"]["auth_status"] == AUTH_STATUS_PUBLIC
+    assert routes["/ping"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
     assert routes["/items"]["name"] == "items"
     assert routes["/items"]["method"] == "GET,POST"
-    assert routes["/items"]["auth_status"] == AUTH_STATUS_PUBLIC
+    assert routes["/items"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
 
 
 def test_starlette_middleware_guarded_and_handler_signals(tmp_path: Path) -> None:
@@ -102,9 +102,35 @@ def test_starlette_middleware_guarded_and_handler_signals(tmp_path: Path) -> Non
     }
     routes = _index_starlette_routes(tmp_path, files)
     assert set(routes) == {"/health", "/private", "/manual"}
-    assert routes["/health"]["auth_status"] == AUTH_STATUS_PUBLIC
+    assert routes["/health"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
     assert routes["/private"]["auth_status"] == AUTH_STATUS_PROTECTED
     assert "AuthMiddleware" in str(routes["/private"]["auth_symbols_json"])
     assert routes["/private"]["auth_evidence"] is not None
     assert routes["/manual"]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
-    assert routes["/manual"]["auth_status_reason"] == AUTH_REASON_UNRESOLVED_GUARD
+    assert routes["/manual"]["auth_status_reason"] == AUTH_REASON_FRAMEWORK_NOT_READ
+
+
+def test_starlette_requires_and_request_user_not_public(tmp_path: Path) -> None:
+    files = {
+        "app.py": (
+            "from starlette.applications import Starlette\n"
+            "from starlette.authentication import requires\n"
+            "from starlette.responses import JSONResponse, RedirectResponse\n"
+            "app = Starlette()\n"
+            "@app.route('/admin')\n"
+            "@requires('authenticated')\n"
+            "async def admin(request):\n"
+            "    return JSONResponse({'admin': True})\n"
+            "@app.route('/profile')\n"
+            "async def profile(request):\n"
+            "    if not request.user.is_authenticated:\n"
+            "        return RedirectResponse('/login')\n"
+            "    return JSONResponse({'user': request.user.display_name})\n"
+        )
+    }
+    routes = _index_starlette_routes(tmp_path, files)
+    assert set(routes) == {"/admin", "/profile"}
+    for path in ("/admin", "/profile"):
+        assert routes[path]["auth_status"] != AUTH_STATUS_PUBLIC
+        assert routes[path]["auth_status"] == AUTH_STATUS_NOT_DETERMINED
+        assert routes[path]["auth_status_reason"] == AUTH_REASON_FRAMEWORK_NOT_READ

@@ -5843,7 +5843,7 @@ class PythonPlugin(LanguagePlugin):
             elif mw_unresolved_reason is not None:
                 auth_status = AUTH_STATUS_NOT_DETERMINED
                 auth_status_reason = mw_unresolved_reason
-            elif recv_kind in ("fastapi", "starlette"):
+            elif recv_kind == "fastapi":
                 handler_facts = resolver.facts(module_name)
                 rel_fn = (
                     func_fqname[len(module_name) + 1 :]
