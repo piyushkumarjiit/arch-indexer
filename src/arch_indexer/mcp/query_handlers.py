@@ -38,8 +38,8 @@ _SQLITE_IN_BATCH = 500
 ENTRYPOINTS_SCHEMA: dict[str, Any] = {
     "name": "entrypoints",
     "description": (
-        "List indexed entrypoints (HTTP, CLI, jobs) with method, route, file:line, "
-        "confidence, rule_id. Use api_inventory for login_status and not_determined."
+        "Indexed entrypoints with method, route, file:line, rule_id. "
+        "Use api_inventory for login_status and not_determined."
     ),
     "inputSchema": {
         "type": "object",
@@ -110,10 +110,7 @@ COVERAGE_SCHEMA: dict[str, Any] = {
 
 ARCH_MAP_SCHEMA: dict[str, Any] = {
     "name": "arch_map",
-    "description": (
-        "Token-budgeted module map ranked by entrypoints, boundaries, and call degree, "
-        "with staleness, degraded-unit, and coverage warnings."
-    ),
+    "description": "Token-budgeted module map with staleness and coverage warnings.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -129,29 +126,18 @@ ARCH_MAP_SCHEMA: dict[str, Any] = {
 API_INVENTORY_SCHEMA: dict[str, Any] = {
     "name": "api_inventory",
     "description": (
-        "Pre-indexed HTTP routes with method, file:line, login_status "
-        "('protected'|'optional'|'public'|'not_determined(<reason>)'), stores/sinks, taint. "
-        "Compact default; inspect not_determined files."
+        "HTTP routes with method, file:line, login_status, not_determined, sinks, taint; "
+        "compact default."
     ),
     "inputSchema": {
         "type": "object",
         "properties": {
             "kind": {"type": ["string", "array"]},
-            "unauthenticated_only": {
-                "type": "boolean",
-                "default": False,
-                "description": "Include public/optional routes and not_determined unknowns.",
-            },
+            "unauthenticated_only": {"type": "boolean", "default": False},
             "mutating_only": {"type": "boolean", "default": False},
             "datastore": {"type": "string"},
-            "path_prefix": {
-                "type": "string",
-                "description": "Route prefix filter (e.g. '/api/v1').",
-            },
-            "auth_status": {
-                "type": ["string", "array"],
-                "description": "Filter: protected, optional, public, not_determined.",
-            },
+            "path_prefix": {"type": "string"},
+            "auth_status": {"type": ["string", "array"]},
             "max_depth": {"type": "integer", "default": 6},
             "limit": {
                 "type": "integer",
@@ -166,8 +152,8 @@ API_INVENTORY_SCHEMA: dict[str, Any] = {
                 "enum": ["compact", "json"],
                 "default": "json",
                 "description": (
-                    "Default 'compact' fits inline (~4x smaller). "
-                    "Use 'json' only with narrow filters, never for full inventories."
+                    "Compact default (~4x smaller); json only with narrow filters, "
+                    "never for full inventories."
                 ),
             },
             "max_tokens": {
@@ -178,6 +164,23 @@ API_INVENTORY_SCHEMA: dict[str, Any] = {
             },
         },
         "required": [],
+    },
+}
+
+SEARCH_CODE_SCHEMA: dict[str, Any] = {
+    "name": "search_code",
+    "description": (
+        "BM25 search over symbols, docstrings, comments, and file paths citing file:line."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string"},
+            "limit": {"type": "integer", "default": 20, "minimum": 1, "maximum": 200},
+            "kind": {"type": ["string", "array"]},
+            "include_tests": {"type": "boolean", "default": False},
+        },
+        "required": ["query"],
     },
 }
 
@@ -535,6 +538,39 @@ def handle_api_inventory(
             stale_warn=stale_warn,
         )
     out: dict[str, Any] = {"found": bool(payload["items"]), **payload}
+    if stale_warn is not None:
+        out["staleness_warning"] = stale_warn
+    return out
+
+
+def handle_search_code(
+    handlers: ReadOnlyMcpHandlers, arguments: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Run local BM25 FTS5 search over indexed symbols, docstrings, comments, and file paths."""
+    from arch_indexer.mcp.handlers import McpToolError, _opt_bool, _opt_int, _req_str
+    from arch_indexer.search import DEFAULT_SEARCH_LIMIT, search_code
+
+    query = _req_str(arguments, "query")
+    limit = _opt_int(arguments, "limit", DEFAULT_SEARCH_LIMIT, 1, 200)
+    kind = _parse_kind_arg(arguments.get("kind"))
+    include_tests = _opt_bool(arguments, "include_tests", False)
+
+    store, resolved_root = handlers.open_store()
+    stale_warn = staleness_warning(store.conn, resolved_root)
+    try:
+        payload = search_code(
+            store.conn,
+            query,
+            limit=limit,
+            kind=kind,
+            include_tests=include_tests,
+        )
+    except ValueError as exc:
+        raise McpToolError(str(exc)) from exc
+    except RuntimeError as exc:
+        raise QueryError(str(exc)) from exc
+
+    out: dict[str, Any] = {"found": bool(payload["results"]), **payload}
     if stale_warn is not None:
         out["staleness_warning"] = stale_warn
     return out

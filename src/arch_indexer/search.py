@@ -1,0 +1,306 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Local SQLite FTS5/BM25 code search over symbols, docstrings, comments, and file paths."""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from tree_sitter import Node
+
+from arch_indexer.core.source_scope import in_scope
+from arch_indexer.facts.definitions import DOCSTRING_LIMIT
+from arch_indexer.storage.state import _parser_for_suffix
+
+DEFAULT_SEARCH_LIMIT = 20
+_COMMENT_NODE_TYPES = frozenset({"comment", "line_comment", "block_comment"})
+_CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])|([A-Z]+)([A-Z][a-z])")
+_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
+_NOISE_COMMENT_RE = re.compile(r"^[\W_]+$")
+
+
+def split_identifier(text: str) -> str:
+    """Return ``text`` plus camelCase-split tokens when splitting adds new terms."""
+    if not text:
+        return ""
+    expanded = _CAMEL_RE.sub(
+        lambda m: f"{m.group(1) or m.group(3)} {m.group(2) or m.group(4)}",
+        text,
+    )
+    if expanded == text:
+        return text
+    return f"{text} {expanded}"
+
+
+def _clean_comment_text(raw: str) -> list[str]:
+    """Strip comment delimiters from a raw tree-sitter comment node."""
+    stripped = raw.strip()
+    if stripped.startswith("/*"):
+        body = re.sub(r"^/\*+|\*+/$", "", stripped)
+        lines = [re.sub(r"^\s*\*\s?", "", line).strip() for line in body.splitlines()]
+        return [line for line in lines if line and not _NOISE_COMMENT_RE.match(line)]
+    lines = []
+    for line in stripped.splitlines():
+        s = line.strip()
+        if s.startswith("///"):
+            s = s[3:].strip()
+        elif s.startswith("//"):
+            s = s[2:].strip()
+        elif s.startswith("#"):
+            s = s.lstrip("#").strip()
+        if s and not _NOISE_COMMENT_RE.match(s):
+            lines.append(s)
+    return lines
+
+
+def _clip_text(text: str, limit: int = DOCSTRING_LIMIT) -> str:
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
+
+
+def extract_file_comments(rel_path: str, source_bytes: bytes) -> list[dict[str, Any]]:
+    """Extract merged comment blocks with 1-based start lines using tree-sitter."""
+    parser = _parser_for_suffix(Path(rel_path).suffix.lower())
+    if parser is None or not source_bytes:
+        return []
+    tree = parser.parse(source_bytes)
+    raw_nodes: list[tuple[int, int, str]] = []
+    stack: list[Node] = [tree.root_node]
+    while stack:
+        node = stack.pop()
+        if node.type in _COMMENT_NODE_TYPES:
+            text = source_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
+            raw_nodes.append((node.start_point[0] + 1, node.end_point[0] + 1, text))
+            continue
+        stack.extend(reversed(node.children))
+
+    if not raw_nodes:
+        return []
+
+    blocks: list[dict[str, Any]] = []
+    cur_start: int | None = None
+    cur_end: int = -1
+    cur_lines: list[str] = []
+
+    for start_line, end_line, raw in raw_nodes:
+        cleaned = _clean_comment_text(raw)
+        if not cleaned:
+            continue
+        is_block = raw.lstrip().startswith("/*")
+        if (
+            not is_block
+            and cur_start is not None
+            and start_line <= cur_end + 1
+            and len(" ".join(cur_lines)) < DOCSTRING_LIMIT
+        ):
+            cur_end = end_line
+            cur_lines.extend(cleaned)
+        else:
+            if cur_start is not None and cur_lines:
+                merged = _clip_text(" ".join(cur_lines))
+                if len(merged) >= 4:
+                    blocks.append({"file_path": rel_path, "line": cur_start, "text": merged})
+            cur_start = start_line
+            cur_end = end_line
+            cur_lines = list(cleaned)
+
+    if cur_start is not None and cur_lines:
+        merged = _clip_text(" ".join(cur_lines))
+        if len(merged) >= 4:
+            blocks.append({"file_path": rel_path, "line": cur_start, "text": merged})
+
+    return blocks
+
+
+def build_fts_rows_for_unit(
+    repo_root: Path,
+    files: Sequence[dict[str, Any]],
+    symbols: Sequence[dict[str, Any]],
+) -> list[tuple[str, str, str, str, str, int]]:
+    """Build deterministic FTS5 tuples ``(file_path, symbol, text, kind, fqname, line)``."""
+    rows: list[tuple[str, str, str, str, str, int]] = []
+
+    seen_files: set[str] = set()
+    for f in sorted(files, key=lambda r: str(r.get("path") or "")):
+        rel_path = str(f.get("path") or "")
+        if not rel_path or rel_path in seen_files:
+            continue
+        seen_files.add(rel_path)
+        fname = Path(rel_path).name
+        rows.append((rel_path, split_identifier(fname), "", "file", "", 1))
+
+        abs_path = repo_root / rel_path
+        try:
+            source_bytes = abs_path.read_bytes()
+        except OSError:
+            continue
+        for c in extract_file_comments(rel_path, source_bytes):
+            rows.append((rel_path, "", c["text"], "comment", "", int(c["line"])))
+
+    for sym in sorted(
+        symbols,
+        key=lambda s: (
+            str(s.get("file_path") or ""),
+            int(s.get("start_line") or 0),
+            str(s.get("fqname") or ""),
+            str(s.get("kind") or ""),
+        ),
+    ):
+        rel_path = str(sym.get("file_path") or "")
+        name = str(sym.get("name") or "")
+        fqname = str(sym.get("fqname") or "")
+        kind = str(sym.get("kind") or "symbol")
+        line = int(sym.get("start_line") or 1)
+        docstring = str(sym.get("docstring") or "").strip()
+        if not rel_path or not name:
+            continue
+        rows.append((rel_path, split_identifier(name), docstring, kind, fqname, line))
+
+    return rows
+
+
+def _tokenize_query(query: str) -> list[str]:
+    """Extract deduplicated alphanumeric search tokens (preserving order) for FTS5."""
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for raw in _TOKEN_RE.findall(query):
+        for part in split_identifier(raw).split():
+            low = part.lower()
+            if low and low not in seen:
+                seen.add(low)
+                tokens.append(low)
+    return tokens
+
+
+def _fts_expr(tokens: Sequence[str], *, joiner: str) -> str:
+    parts = [f'"{tok}"*' if len(tok) >= 3 else f'"{tok}"' for tok in tokens]
+    return f" {joiner} ".join(parts)
+
+
+def _fts_table_exists(conn: sqlite3.Connection) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='code_search_fts'"
+    ).fetchone()
+    return row is not None
+
+
+def _run_fts_query(
+    conn: sqlite3.Connection,
+    match_expr: str,
+    *,
+    kinds: set[str] | None,
+    include_tests: bool,
+    fetch_limit: int,
+) -> list[dict[str, Any]]:
+    sql = (
+        "SELECT file_path, symbol, text, kind, fqname, line, "
+        "bm25(code_search_fts, 2.0, 5.0, 1.0) AS rank "
+        "FROM code_search_fts "
+        "WHERE code_search_fts MATCH ? "
+        "ORDER BY rank ASC, file_path ASC, CAST(line AS INTEGER) ASC, kind ASC, fqname ASC "
+        "LIMIT ?"
+    )
+    rows = conn.execute(sql, (match_expr, fetch_limit)).fetchall()
+    results: list[dict[str, Any]] = []
+    for row in rows:
+        file_path = str(row["file_path"] or "")
+        if not in_scope(file_path, include_tests):
+            continue
+        row_kind = str(row["kind"] or "")
+        if kinds is not None and row_kind.lower() not in kinds:
+            continue
+        raw_symbol = str(row["symbol"] or "")
+        clean_symbol = raw_symbol.split(" ", 1)[0] if raw_symbol else ""
+        line = int(row["line"] or 1)
+        fqname = str(row["fqname"] or "")
+        text = str(row["text"] or "")
+        snippet = _clip_text(text, 160) if text else ""
+        rank = float(row["rank"] or 0.0)
+        results.append(
+            {
+                "file_path": file_path,
+                "line": line,
+                "location": f"{file_path}:{line}",
+                "kind": row_kind,
+                "symbol": clean_symbol,
+                "fqname": fqname,
+                "snippet": snippet,
+                "score": round(-rank, 6),
+            }
+        )
+    return results
+
+
+def search_code(
+    conn: sqlite3.Connection,
+    query: str,
+    *,
+    limit: int = DEFAULT_SEARCH_LIMIT,
+    kind: str | Sequence[str] | None = None,
+    include_tests: bool = False,
+) -> dict[str, Any]:
+    """Search indexed symbols, docstrings, comments, and file paths via FTS5/BM25."""
+    if limit < 1:
+        raise ValueError("limit must be a positive integer")
+    if not _fts_table_exists(conn):
+        raise RuntimeError(
+            "code_search_fts table not found in index.db; re-run 'arch-indexer index <repo>'"
+        )
+
+    kinds: set[str] | None = None
+    if kind is not None:
+        raw_parts = kind.split(",") if isinstance(kind, str) else kind
+        parsed = {str(p).strip().lower() for p in raw_parts if str(p).strip()}
+        if not parsed:
+            raise ValueError("kind requires at least one non-empty value")
+        kinds = parsed
+
+    tokens = _tokenize_query(query)
+    if not tokens:
+        return {
+            "query": query,
+            "count": 0,
+            "limit": limit,
+            "results": [],
+        }
+
+    # Fetch extra rows to allow post-filtering by include_tests / kind.
+    fetch_limit = max(limit * 4, 100)
+    and_expr = _fts_expr(tokens, joiner="AND")
+    results = _run_fts_query(
+        conn,
+        and_expr,
+        kinds=kinds,
+        include_tests=include_tests,
+        fetch_limit=fetch_limit,
+    )
+
+    if not results and len(tokens) > 1:
+        seen_keys = {(r["file_path"], r["line"], r["kind"], r["fqname"]) for r in results}
+        or_expr = _fts_expr(tokens, joiner="OR")
+        for item in _run_fts_query(
+            conn,
+            or_expr,
+            kinds=kinds,
+            include_tests=include_tests,
+            fetch_limit=fetch_limit,
+        ):
+            key = (item["file_path"], item["line"], item["kind"], item["fqname"])
+            if key not in seen_keys:
+                seen_keys.add(key)
+                results.append(item)
+                if len(results) >= limit:
+                    break
+
+    capped = results[:limit]
+    return {
+        "query": query,
+        "count": len(capped),
+        "limit": limit,
+        "results": capped,
+    }

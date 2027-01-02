@@ -32,6 +32,12 @@ def test_schema_creation_and_column_names(tmp_path: Path):
         "dataflow_edges",
         "call_edges",
         "symbol_roles",
+        "code_search_fts",
+        "code_search_fts_data",
+        "code_search_fts_idx",
+        "code_search_fts_content",
+        "code_search_fts_docsize",
+        "code_search_fts_config",
     }
 
     # Verify meta table and user_version

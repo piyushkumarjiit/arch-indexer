@@ -219,6 +219,7 @@ def test_stdio_initialize_tools_list_and_calls(tmp_path: Path) -> None:
         "coverage",
         "arch_map",
         "api_inventory",
+        "search_code",
     ]
 
     reach_res = responses[3]["result"]
@@ -351,5 +352,5 @@ def test_stdio_closes_handlers_and_cli_subprocess_smoke(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr
     lines = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
     assert [r["id"] for r in lines] == [1, 2, 3]
-    assert len(lines[1]["result"]["tools"]) == 14
+    assert len(lines[1]["result"]["tools"]) == 15
     assert lines[2]["result"]["isError"] is False

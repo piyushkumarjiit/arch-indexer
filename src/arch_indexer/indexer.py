@@ -101,6 +101,7 @@ from arch_indexer.rule_engine import (
     load_rule_overrides,
     merge_entrypoint_rules,
 )
+from arch_indexer.search import build_fts_rows_for_unit
 from arch_indexer.source_scope import filter_rows, in_scope, is_excluded_by_scope
 from arch_indexer.storage.state import (
     Delta,
@@ -2389,6 +2390,9 @@ def run_index(
                             facts=res.facts,
                             symbol_relations=res.symbol_relations,
                         )
+                        store._insert_code_search_rows(
+                            build_fts_rows_for_unit(target_repo, res.files, res.symbols)
+                        )
                         for ep in res.entrypoints:
                             src = ep.get("source_file")
                             if src and src != ep.get("file_path"):
@@ -2455,6 +2459,9 @@ def run_index(
                         unresolved_refs=res.unresolved_refs,
                         facts=res.facts,
                         symbol_relations=res.symbol_relations,
+                    )
+                    store._insert_code_search_rows(
+                        build_fts_rows_for_unit(target_repo, res.files, res.symbols)
                     )
                     for ep in res.entrypoints:
                         src = ep.get("source_file")
