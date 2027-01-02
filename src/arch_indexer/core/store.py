@@ -869,11 +869,6 @@ class IndexStore:
     def _insert_symbols(self, symbols: Iterable[dict[str, Any]]) -> None:
         self._upsert_rows("symbols", symbols)
 
-    def insert_code_search_rows(self, rows: Iterable[tuple[str, str, str, str, str, int]]) -> None:
-        """Insert pre-built FTS5 code-search rows in deterministic order."""
-        with self._tx():
-            self._insert_code_search_rows(rows)
-
     def _insert_code_search_rows(self, rows: Iterable[tuple[str, str, str, str, str, int]]) -> None:
         row_list = list(rows)
         if not row_list:

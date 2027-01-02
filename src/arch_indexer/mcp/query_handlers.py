@@ -38,8 +38,8 @@ _SQLITE_IN_BATCH = 500
 ENTRYPOINTS_SCHEMA: dict[str, Any] = {
     "name": "entrypoints",
     "description": (
-        "Indexed entrypoints with method, route, file:line, rule_id. "
-        "Use api_inventory for login_status and not_determined."
+        "List indexed entrypoints (HTTP, CLI, jobs) with method, route, file:line, "
+        "confidence, rule_id. Use api_inventory for login_status and not_determined."
     ),
     "inputSchema": {
         "type": "object",
@@ -110,7 +110,10 @@ COVERAGE_SCHEMA: dict[str, Any] = {
 
 ARCH_MAP_SCHEMA: dict[str, Any] = {
     "name": "arch_map",
-    "description": "Token-budgeted module map with staleness and coverage warnings.",
+    "description": (
+        "Token-budgeted module map ranked by entrypoints, boundaries, and call degree, "
+        "with staleness, degraded-unit, and coverage warnings."
+    ),
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -126,18 +129,29 @@ ARCH_MAP_SCHEMA: dict[str, Any] = {
 API_INVENTORY_SCHEMA: dict[str, Any] = {
     "name": "api_inventory",
     "description": (
-        "HTTP routes with method, file:line, login_status, not_determined, sinks, taint; "
-        "compact default."
+        "Pre-indexed HTTP routes with method, file:line, login_status "
+        "('protected'|'optional'|'public'|'not_determined(<reason>)'), stores/sinks, taint. "
+        "Compact default; inspect not_determined files."
     ),
     "inputSchema": {
         "type": "object",
         "properties": {
             "kind": {"type": ["string", "array"]},
-            "unauthenticated_only": {"type": "boolean", "default": False},
+            "unauthenticated_only": {
+                "type": "boolean",
+                "default": False,
+                "description": "Include public/optional routes and not_determined unknowns.",
+            },
             "mutating_only": {"type": "boolean", "default": False},
             "datastore": {"type": "string"},
-            "path_prefix": {"type": "string"},
-            "auth_status": {"type": ["string", "array"]},
+            "path_prefix": {
+                "type": "string",
+                "description": "Route prefix filter (e.g. '/api/v1').",
+            },
+            "auth_status": {
+                "type": ["string", "array"],
+                "description": "Filter: protected, optional, public, not_determined.",
+            },
             "max_depth": {"type": "integer", "default": 6},
             "limit": {
                 "type": "integer",
@@ -152,8 +166,8 @@ API_INVENTORY_SCHEMA: dict[str, Any] = {
                 "enum": ["compact", "json"],
                 "default": "json",
                 "description": (
-                    "Compact default (~4x smaller); json only with narrow filters, "
-                    "never for full inventories."
+                    "Default 'compact' fits inline (~4x smaller). "
+                    "Use 'json' only with narrow filters, never for full inventories."
                 ),
             },
             "max_tokens": {
@@ -169,9 +183,7 @@ API_INVENTORY_SCHEMA: dict[str, Any] = {
 
 SEARCH_CODE_SCHEMA: dict[str, Any] = {
     "name": "search_code",
-    "description": (
-        "BM25 search over symbols, docstrings, comments, and file paths citing file:line."
-    ),
+    "description": "BM25 code search citing file:line.",
     "inputSchema": {
         "type": "object",
         "properties": {

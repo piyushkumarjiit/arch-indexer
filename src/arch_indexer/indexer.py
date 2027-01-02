@@ -2399,11 +2399,8 @@ def run_index(
                             facts=res.facts,
                             symbol_relations=res.symbol_relations,
                         )
-                        store._insert_code_search_rows(
-                            res.code_search_rows
-                            if res.code_search_rows is not None
-                            else build_fts_rows_for_unit(target_repo, res.files, res.symbols)
-                        )
+                        assert res.code_search_rows is not None
+                        store._insert_code_search_rows(res.code_search_rows)
                         for ep in res.entrypoints:
                             src = ep.get("source_file")
                             if src and src != ep.get("file_path"):
@@ -2471,11 +2468,8 @@ def run_index(
                         facts=res.facts,
                         symbol_relations=res.symbol_relations,
                     )
-                    store._insert_code_search_rows(
-                        res.code_search_rows
-                        if res.code_search_rows is not None
-                        else build_fts_rows_for_unit(target_repo, res.files, res.symbols)
-                    )
+                    assert res.code_search_rows is not None
+                    store._insert_code_search_rows(res.code_search_rows)
                     for ep in res.entrypoints:
                         src = ep.get("source_file")
                         if src and src != ep.get("file_path"):
