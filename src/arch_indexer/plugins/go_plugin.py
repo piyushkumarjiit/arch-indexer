@@ -2646,14 +2646,12 @@ class GoPlugin(LanguagePlugin):
         eval_files: list[
             tuple[bytes, str, dict[str, str], dict[str, str], list[tuple[str, str, Node]]]
         ] = []
-        login_set_mods: set[str] = set()
-        mod_imports: dict[str, set[str]] = {}
-        fq_mod: dict[str, str] = {}
+        has_login_set = False
         for rel, src, root, mod in parsed_files:
             if rel.endswith("_test.go") or is_test_path(rel):
                 continue
             if _GO_LOGIN_SET.search(src):
-                login_set_mods.add(mod)
+                has_login_set = True
             imports: dict[str, str] = {}
             internal_imps: dict[str, str] = {}
             decls: list[tuple[str, str, Node]] = []
@@ -2673,28 +2671,15 @@ class GoPlugin(LanguagePlugin):
                     rtype = _receiver_type_name(top, src)
                     fq = ".".join(p for p in (mod, rtype, name) if p)
                     seen[fq] += 1
-                    fq_mod[fq] = mod
                     decls.append((fq, name, top))
                     if _go_refuses_strangers(top, src, imports):
                         found.add(fq)
-            mod_imports.setdefault(mod, set()).update(internal_imps.values())
             eval_files.append((src, mod, internal_imps, imports, decls))
+        if has_login_set:
+            return frozenset()
         ok, fwd = find_gin_guards(eval_files, max_depth=2)
         general_ok = find_go_login_guards(eval_files, max_depth=3)
-        poisoned_mods: set[str] = set(login_set_mods)
-        if poisoned_mods:
-            changed = True
-            while changed:
-                changed = False
-                for m, imps in mod_imports.items():
-                    if m not in poisoned_mods and (imps & poisoned_mods):
-                        poisoned_mods.add(m)
-                        changed = True
-        return frozenset(
-            fq
-            for fq in (found | ok | fwd | general_ok)
-            if seen[fq] == 1 and fq_mod.get(fq, "") not in poisoned_mods
-        )
+        return frozenset(fq for fq in (found | ok | fwd | general_ok) if seen[fq] == 1)
 
     def _collect_dispatch_routers(
         self,
