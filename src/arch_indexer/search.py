@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from tree_sitter import Node
+from tree_sitter import Node, Parser
 
 from arch_indexer.core.source_scope import in_scope
 from arch_indexer.facts.definitions import DOCSTRING_LIMIT
@@ -60,10 +60,15 @@ def _clip_text(text: str, limit: int = DOCSTRING_LIMIT) -> str:
     return text[: limit - 1].rstrip() + "…"
 
 
-def extract_file_comments(rel_path: str, source_bytes: bytes) -> list[dict[str, Any]]:
+def extract_file_comments(
+    rel_path: str, source_bytes: bytes, *, parser: Parser | None = None
+) -> list[dict[str, Any]]:
     """Extract merged comment blocks with 1-based start lines using tree-sitter."""
-    parser = _parser_for_suffix(Path(rel_path).suffix.lower())
-    if parser is None or not source_bytes:
+    if not source_bytes:
+        return []
+    if parser is None:
+        parser = _parser_for_suffix(Path(rel_path).suffix.lower())
+    if parser is None:
         return []
     tree = parser.parse(source_bytes)
     raw_nodes: list[tuple[int, int, str]] = []
@@ -123,6 +128,7 @@ def build_fts_rows_for_unit(
     rows: list[tuple[str, str, str, str, str, int]] = []
 
     seen_files: set[str] = set()
+    parsers: dict[str, Parser | None] = {}
     for f in sorted(files, key=lambda r: str(r.get("path") or "")):
         rel_path = str(f.get("path") or "")
         if not rel_path or rel_path in seen_files:
@@ -131,12 +137,18 @@ def build_fts_rows_for_unit(
         fname = Path(rel_path).name
         rows.append((rel_path, split_identifier(fname), "", "file", "", 1))
 
+        suffix = Path(rel_path).suffix.lower()
+        if suffix not in parsers:
+            parsers[suffix] = _parser_for_suffix(suffix)
+        parser = parsers[suffix]
+        if parser is None:
+            continue
         abs_path = repo_root / rel_path
         try:
             source_bytes = abs_path.read_bytes()
         except OSError:
             continue
-        for c in extract_file_comments(rel_path, source_bytes):
+        for c in extract_file_comments(rel_path, source_bytes, parser=parser):
             rows.append((rel_path, "", c["text"], "comment", "", int(c["line"])))
 
     for sym in sorted(
