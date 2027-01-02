@@ -25,12 +25,16 @@ document:
     makes a requirement's Implemented-by citation stale, report it as a finding instead.
 
     Product documentation ownership (ADAPT per repository; one owner per fact):
-      README.md            owns: what the product is, install, CLI usage examples, configuration (env vars, flags).
-      docs/SPEC.md         owns: architecture specification, design principles, CLI commands, exit codes, and contracts.
+      README.md            owns: what the product is, install, CLI usage examples, configuration (env vars, flags). Updated by the docs owner at wave close.
+      docs/SPEC.md         owns: architecture specification, design principles, CLI commands, exit codes, and contracts. Updated by the docs owner at wave close.
+      docs/*.md            owns: topic pages and reference guides (one owner page per topic, updated directly by the owning change).
       skills/**            owns: agent skill instructions and coding-agent cheat sheets.
-    When this change alters behavior that an owner document describes, update that document in
-    the same change. When a paragraph documents a user-facing requirement, keep or add an HTML
-    comment with its ID next to it, e.g. <!-- REQ-UPL-003 -->.
+    When this change alters behavior that a topic page under docs/*.md or skills/** describes,
+    update that document in the same change. Do not edit README.md or docs/SPEC.md outside the
+    wave-close docs PR; put the exact sentences for README.md or docs/SPEC.md under "Owner docs"
+    in the PR text so the docs owner applies them at wave close. When a paragraph documents a
+    user-facing requirement, keep or add an HTML comment with its ID next to it, e.g.
+    <!-- REQ-UPL-003 -->.
 
 review:
   path_instructions:
