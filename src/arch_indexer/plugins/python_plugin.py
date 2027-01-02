@@ -251,6 +251,7 @@ CLICK_MODULE = "click_module"
 HTTP_VERB_ATTRS = frozenset({"get", "post", "put", "delete", "patch", "options", "head"})
 RECEIVER_ROUTE_ATTRS = {
     "fastapi": HTTP_VERB_ATTRS | {"route", "api_route"},
+    "starlette": frozenset({"route"}),
     "flask": HTTP_VERB_ATTRS | {"route"},
     "flask_restx_api": frozenset({"route"}),
     "flask_restx_ns": frozenset({"route"}),
@@ -5842,7 +5843,7 @@ class PythonPlugin(LanguagePlugin):
             elif mw_unresolved_reason is not None:
                 auth_status = AUTH_STATUS_NOT_DETERMINED
                 auth_status_reason = mw_unresolved_reason
-            elif recv_kind == "fastapi":
+            elif recv_kind in ("fastapi", "starlette"):
                 handler_facts = resolver.facts(module_name)
                 rel_fn = (
                     func_fqname[len(module_name) + 1 :]
