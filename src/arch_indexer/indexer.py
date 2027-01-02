@@ -101,6 +101,7 @@ from arch_indexer.rule_engine import (
     load_rule_overrides,
     merge_entrypoint_rules,
 )
+from arch_indexer.search import build_fts_rows_for_unit
 from arch_indexer.source_scope import filter_rows, in_scope, is_excluded_by_scope
 from arch_indexer.storage.state import (
     Delta,
@@ -415,7 +416,7 @@ def _load_previous_index(
         return True, False, {}, {}, {}, False
 
     with IndexStore(db_path, read_only=True) as store:
-        if store.needs_full_rebuild:
+        if store.needs_full_rebuild or "code_search_fts" not in store._existing_tables():
             return True, False, {}, {}, {}, False
         stored_scope = store.get_meta("include_tests")
         if stored_scope != ("true" if include_tests else "false"):
@@ -1178,6 +1179,7 @@ def _execute_tier1_plans(
     symbol_context: dict[str, Any],
     *,
     max_parallel_units: int,
+    repo_root: Path,
 ) -> dict[int, IndexResult | FallbackSignal]:
     """Execute Tier 1 indexing for planned full units, bounded by ``max_parallel_units``."""
     tier1_indices = [idx for idx, plan in enumerate(plans) if plan.action == "full_unit"]
@@ -1194,12 +1196,15 @@ def _execute_tier1_plans(
 
     def _run_one(idx: int) -> IndexResult | FallbackSignal:
         plan = plans[idx]
-        return plan.plugin.index_unit_tier1(
+        res = plan.plugin.index_unit_tier1(
             plan.unit,
             limits,
             symbol_context=symbol_context,
             definitions=plan.tier2_definitions,
         )
+        if isinstance(res, IndexResult):
+            res.code_search_rows = build_fts_rows_for_unit(repo_root, res.files, res.symbols)
+        return res
 
     results: dict[int, IndexResult | FallbackSignal] = {}
     if max_parallel_units > 1 and len(tier1_indices) > 1:
@@ -1220,6 +1225,7 @@ def _execute_tier2_plans(
     *,
     include_tests: bool,
     max_workers: int,
+    repo_root: Path,
 ) -> dict[int, IndexResult]:
     """Execute Tier 2 tree-sitter extraction in parallel for fallback and partial units."""
     jobs: list[tuple[int, _UnitPlan, IndexUnit]] = []
@@ -1242,12 +1248,14 @@ def _execute_tier2_plans(
 
     def _run_one(job: tuple[int, _UnitPlan, IndexUnit]) -> IndexResult:
         _idx, plan, target_unit = job
-        return plan.plugin.index_unit_tier2(
+        res = plan.plugin.index_unit_tier2(
             target_unit,
             symbol_context=symbol_context,
             definitions=plan.tier2_definitions,
             include_tests=include_tests,
         )
+        res.code_search_rows = build_fts_rows_for_unit(repo_root, res.files, res.symbols)
+        return res
 
     ordered_results = parallel_map_ordered(
         jobs, _run_one, max_workers=max_workers, use_processes=True
@@ -2249,6 +2257,7 @@ def run_index(
         limits,
         symbol_context,
         max_parallel_units=max_parallel_units,
+        repo_root=target_repo,
     )
     if strict_tier1_any or (offline and strict_tier1):
         for idx, plan in enumerate(unit_plans):
@@ -2287,6 +2296,7 @@ def run_index(
         symbol_context,
         include_tests=include_tests,
         max_workers=tier2_workers,
+        repo_root=target_repo,
     )
     tier2_extract_sec = round(max(0.0, time.perf_counter() - t_tier2), 6)
 
@@ -2389,6 +2399,8 @@ def run_index(
                             facts=res.facts,
                             symbol_relations=res.symbol_relations,
                         )
+                        assert res.code_search_rows is not None
+                        store._insert_code_search_rows(res.code_search_rows)
                         for ep in res.entrypoints:
                             src = ep.get("source_file")
                             if src and src != ep.get("file_path"):
@@ -2456,6 +2468,8 @@ def run_index(
                         facts=res.facts,
                         symbol_relations=res.symbol_relations,
                     )
+                    assert res.code_search_rows is not None
+                    store._insert_code_search_rows(res.code_search_rows)
                     for ep in res.entrypoints:
                         src = ep.get("source_file")
                         if src and src != ep.get("file_path"):

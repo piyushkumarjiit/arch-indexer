@@ -51,6 +51,7 @@ from arch_indexer.mcp.query_handlers import (
     ENTRYPOINTS_SCHEMA,
     FILE_SYMBOLS_SCHEMA,
     MODULE_SUMMARY_SCHEMA,
+    SEARCH_CODE_SCHEMA,
     UNITS_SCHEMA,
     handle_api_inventory,
     handle_arch_map,
@@ -58,6 +59,7 @@ from arch_indexer.mcp.query_handlers import (
     handle_entrypoints,
     handle_file_symbols,
     handle_module_summary,
+    handle_search_code,
     handle_units,
 )
 from arch_indexer.mcp.runtime_handlers import (
@@ -222,6 +224,7 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
     COVERAGE_SCHEMA,
     ARCH_MAP_SCHEMA,
     API_INVENTORY_SCHEMA,
+    SEARCH_CODE_SCHEMA,
 ]
 
 
@@ -326,6 +329,7 @@ class ReadOnlyMcpHandlers:
             "coverage": lambda args: handle_coverage(self, args),
             "arch_map": lambda args: handle_arch_map(self, args),
             "api_inventory": lambda args: handle_api_inventory(self, args),
+            "search_code": lambda args: handle_search_code(self, args),
             "runtime_spans": lambda args: handle_runtime_spans(self, args),
             "runtime_summary": lambda args: handle_runtime_summary(self, args),
         }

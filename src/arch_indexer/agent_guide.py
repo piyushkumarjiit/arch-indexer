@@ -75,6 +75,11 @@ RECIPE_TABLE: tuple[Recipe, ...] = (
         requires_query="def",
     ),
     Recipe(
+        label="Find code by keyword",
+        command='arch-indexer query search "<words>"',
+        requires_query="search",
+    ),
+    Recipe(
         label="Impact of changing a method",
         command="arch-indexer query refs <symbol> --kind call",
         requires_query="refs",

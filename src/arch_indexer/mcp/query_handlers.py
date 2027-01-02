@@ -181,6 +181,21 @@ API_INVENTORY_SCHEMA: dict[str, Any] = {
     },
 }
 
+SEARCH_CODE_SCHEMA: dict[str, Any] = {
+    "name": "search_code",
+    "description": "BM25 code search citing file:line.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string"},
+            "limit": {"type": "integer", "default": 20, "minimum": 1, "maximum": 200},
+            "kind": {"type": ["string", "array"]},
+            "include_tests": {"type": "boolean", "default": False},
+        },
+        "required": ["query"],
+    },
+}
+
 
 def _opt_str(args: Mapping[str, Any], key: str) -> str | None:
     from arch_indexer.mcp.handlers import McpToolError
@@ -535,6 +550,39 @@ def handle_api_inventory(
             stale_warn=stale_warn,
         )
     out: dict[str, Any] = {"found": bool(payload["items"]), **payload}
+    if stale_warn is not None:
+        out["staleness_warning"] = stale_warn
+    return out
+
+
+def handle_search_code(
+    handlers: ReadOnlyMcpHandlers, arguments: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Run local BM25 FTS5 search over indexed symbols, docstrings, comments, and file paths."""
+    from arch_indexer.mcp.handlers import McpToolError, _opt_bool, _opt_int, _req_str
+    from arch_indexer.search import DEFAULT_SEARCH_LIMIT, search_code
+
+    query = _req_str(arguments, "query")
+    limit = _opt_int(arguments, "limit", DEFAULT_SEARCH_LIMIT, 1, 200)
+    kind = _parse_kind_arg(arguments.get("kind"))
+    include_tests = _opt_bool(arguments, "include_tests", False)
+
+    store, resolved_root = handlers.open_store()
+    stale_warn = staleness_warning(store.conn, resolved_root)
+    try:
+        payload = search_code(
+            store.conn,
+            query,
+            limit=limit,
+            kind=kind,
+            include_tests=include_tests,
+        )
+    except ValueError as exc:
+        raise McpToolError(str(exc)) from exc
+    except RuntimeError as exc:
+        raise QueryError(str(exc)) from exc
+
+    out: dict[str, Any] = {"found": bool(payload["results"]), **payload}
     if stale_warn is not None:
         out["staleness_warning"] = stale_warn
     return out

@@ -7,6 +7,7 @@ Use `arch-indexer query` (`<repo>` is optional inside an indexed repo; add `--js
 
 ## Recipes
 - Find definition: `arch-indexer query def <symbol>`
+- Find code by keyword: `arch-indexer query search "<words>"`
 - Impact of changing a method: `arch-indexer query refs <symbol> --kind call`
 - Who reaches X from entrypoints: `arch-indexer query reach <symbol>`
 - List entrypoints (find <id>): `arch-indexer query entrypoints --kind <kind> --grep <text>`

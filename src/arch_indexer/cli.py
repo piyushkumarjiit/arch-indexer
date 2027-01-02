@@ -803,6 +803,32 @@ def build_parser() -> argparse.ArgumentParser:
         "--docs-dir", default=DEFAULT_DOCS_DIR, help="Docs directory containing graph.json"
     )
     q_inv.add_argument("--cache-dir", default=None, help="Cache directory override")
+
+    # query search
+    q_search = query_sub.add_parser(
+        "search",
+        help="Search symbols, docstrings, comments, and file paths (BM25)",
+    )
+    q_search.add_argument("query", help="Natural-language or keyword search query")
+    q_search.add_argument(
+        "--limit",
+        type=_positive_int,
+        default=20,
+        help="Maximum search results to return (default: 20)",
+    )
+    q_search.add_argument(
+        "--kind",
+        default=None,
+        help="Comma-separated kinds to include (e.g. function,class,comment,file)",
+    )
+    q_search.add_argument(
+        "--include-tests",
+        action="store_true",
+        default=False,
+        help="Include matches located in test files",
+    )
+    q_search.add_argument("--json", action="store_true", help="Emit JSON instead of text rows")
+    q_search.add_argument("--cache-dir", default=None, help="Cache directory override")
     parser.query_actions = frozenset(query_sub.choices)
 
     # 4. plan
@@ -2011,6 +2037,7 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                 max_tokens=getattr(args, "max_tokens", 2000),
                 focus=getattr(args, "focus", None),
                 docs_dir=getattr(args, "docs_dir", DEFAULT_DOCS_DIR),
+                query_text=getattr(args, "query", None),
             )
         except QueryError as e:
             sys.stderr.write(f"Error: {e}\n")

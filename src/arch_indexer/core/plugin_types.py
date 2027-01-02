@@ -51,6 +51,7 @@ class IndexResult:
     # ``(start_line, start_col, end_line, end_col)`` with 1-based lines and 0-based
     # str-index columns (the ``LineColumns`` convention used by every stored position).
     annotation_spans: dict[str, list[tuple[int, int, int, int]]] = field(default_factory=dict)
+    code_search_rows: list[tuple[str, str, str, str, str, int]] | None = None
 
 
 _LANGUAGE_ECOSYSTEM = {

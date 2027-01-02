@@ -208,8 +208,9 @@ def test_tools_list_includes_all_parity_schemas(tmp_path: Path) -> None:
             "module_summary",
             "units",
             "coverage",
+            "search_code",
         } <= set(schemas)
-        assert len(schemas) == 14
+        assert len(schemas) == 15
         assert schemas["entrypoints"]["inputSchema"]["required"] == []
         assert schemas["file_symbols"]["inputSchema"]["required"] == ["rel_path"]
         assert schemas["module_summary"]["inputSchema"]["required"] == ["module"]

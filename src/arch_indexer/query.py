@@ -1809,6 +1809,7 @@ def run_query(
     max_tokens: int = 2000,
     focus: str | None = None,
     docs_dir: str = "docs",
+    query_text: str | None = None,
 ) -> int:
     """Execute one query action, print its result, and return a process exit code."""
     if limit < 1:
@@ -2124,6 +2125,36 @@ def run_query(
                 _print_json(result)
             else:
                 print(result["map_text"])
+            return 0
+
+        if action == "search":
+            from arch_indexer.search import search_code
+
+            try:
+                payload = search_code(
+                    conn,
+                    query_text or "",
+                    limit=limit,
+                    kind=kind,
+                    include_tests=include_tests,
+                )
+            except (ValueError, RuntimeError) as exc:
+                raise QueryError(str(exc)) from exc
+            stale = staleness_warning(conn, resolved_root)
+            if stale:
+                payload["staleness_warning"] = stale
+            if as_json:
+                _print_json(payload)
+            else:
+                if stale:
+                    sys.stderr.write(f"Warning: {stale}\n")
+                for item in payload["results"]:
+                    label = item["fqname"] or item["symbol"] or item["kind"]
+                    snip = item["snippet"]
+                    if snip:
+                        print(f"{item['location']}\t{item['kind']}\t{label}\t{snip}")
+                    else:
+                        print(f"{item['location']}\t{item['kind']}\t{label}")
             return 0
     finally:
         conn.close()

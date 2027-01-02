@@ -604,6 +604,16 @@ CREATE INDEX IF NOT EXISTS idx_dataflow_edges_source_file ON dataflow_edges(sour
 CREATE INDEX IF NOT EXISTS idx_call_edges_caller ON call_edges(caller_fqname);
 CREATE INDEX IF NOT EXISTS idx_call_edges_callee ON call_edges(callee_fqname);
 CREATE INDEX IF NOT EXISTS idx_symbol_roles_role ON symbol_roles(role);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS code_search_fts USING fts5(
+    file_path,
+    symbol,
+    text,
+    kind UNINDEXED,
+    fqname UNINDEXED,
+    line UNINDEXED,
+    tokenize='unicode61'
+);
 """
 
 
@@ -684,7 +694,7 @@ class IndexStore:
         rows = self.conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
         ).fetchall()
-        return {row[0] for row in rows}
+        return {row[0] for row in rows if not row[0].startswith("code_search_fts_")}
 
     def init_schema(self) -> None:
         """Initialize table schema and indexes, flagging lower-MAJOR DBs for rebuild."""
@@ -858,6 +868,16 @@ class IndexStore:
 
     def _insert_symbols(self, symbols: Iterable[dict[str, Any]]) -> None:
         self._upsert_rows("symbols", symbols)
+
+    def _insert_code_search_rows(self, rows: Iterable[tuple[str, str, str, str, str, int]]) -> None:
+        row_list = list(rows)
+        if not row_list:
+            return
+        self.conn.executemany(
+            "INSERT INTO code_search_fts (file_path, symbol, text, kind, fqname, line) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            row_list,
+        )
 
     def insert_references(self, refs: Iterable[dict[str, Any]]) -> None:
         """Insert reference records in deterministic row order into quoted "references" table."""
@@ -1261,6 +1281,12 @@ class IndexStore:
             self.conn.executemany(
                 f'DELETE FROM "{spec.name}" WHERE "{spec.file_column}" = ?',
                 params,
+            )
+        if "code_search_fts" not in excluded and "code_search_fts" in self._existing_tables():
+            self.conn.execute(
+                'DELETE FROM "code_search_fts" WHERE "file_path" IN '
+                "(SELECT value FROM json_each(?))",
+                (json.dumps(purged),),
             )
         stashed = _load_superseded_entrypoints(self.conn)
         if stashed:
