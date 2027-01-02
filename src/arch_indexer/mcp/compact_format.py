@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Compact, row-granular token-budgeted rendering for MCP api_inventory and entrypoints."""
+"""Compact, row-granular token-budgeted rendering for MCP api_inventory, entrypoints and reach."""
 
 from __future__ import annotations
 
@@ -617,3 +617,176 @@ def render_compact_entrypoints(
         stale_warn,
         "module/kind/grep",
     )
+
+
+def _shortest_call_chain(
+    ep_fq: str,
+    seeds: set[str],
+    edges: Sequence[Mapping[str, Any]],
+    direction: str,
+) -> list[str]:
+    """Return one shortest call chain between ``ep_fq`` and ``seeds`` over ``edges``."""
+    if ep_fq in seeds:
+        return [ep_fq]
+    adj: dict[str, list[str]] = {}
+    for edge in edges:
+        caller = str(edge.get("caller") or "")
+        callee = str(edge.get("callee") or "")
+        if caller and callee:
+            adj.setdefault(caller, []).append(callee)
+
+    def _bfs(starts: list[str], is_target: Callable[[str], bool]) -> list[str] | None:
+        parent: dict[str, str | None] = {s: None for s in starts}
+        queue = list(starts)
+        idx = 0
+        while idx < len(queue):
+            cur = queue[idx]
+            idx += 1
+            for nxt in adj.get(cur, ()):
+                if nxt in parent:
+                    continue
+                parent[nxt] = cur
+                if is_target(nxt):
+                    chain: list[str] = [nxt]
+                    while parent[chain[-1]] is not None:
+                        chain.append(parent[chain[-1]])  # type: ignore[arg-type]
+                    chain.reverse()
+                    return chain
+                queue.append(nxt)
+        return None
+
+    backward_chain: list[str] | None = None
+    if direction in ("backward", "both"):
+        backward_chain = _bfs([ep_fq], lambda node: node in seeds)
+
+    forward_chain: list[str] | None = None
+    if direction in ("forward", "both"):
+        forward_chain = _bfs(sorted(seeds), lambda node: node == ep_fq)
+
+    if backward_chain is not None and forward_chain is not None:
+        return backward_chain if len(backward_chain) <= len(forward_chain) else forward_chain
+    if backward_chain is not None:
+        return backward_chain
+    if forward_chain is not None:
+        return forward_chain
+    return []
+
+
+def render_compact_reach(
+    payload: Mapping[str, Any],
+    *,
+    max_tokens: int = 4000,
+) -> dict[str, Any]:
+    """Render compact ``reach`` text and metadata from a ``_handle_reach`` payload."""
+    target = str(payload.get("target") or "")
+    direction = str(payload.get("direction") or "both")
+    raw_depth = payload.get("max_depth")
+    max_depth = 4 if raw_depth is None else int(raw_depth)
+    seeds = [str(s) for s in (payload.get("seeds") or []) if s]
+    seed_set = set(seeds)
+    nodes = list(payload.get("nodes") or [])
+    edges = list(payload.get("edges") or [])
+    stale_warn = payload.get("staleness_warning")
+
+    http_rows: list[tuple[int, str, str, str, str, Mapping[str, Any]]] = []
+    non_http_rows: list[tuple[int, str, str, str, str, Mapping[str, Any]]] = []
+    for node in nodes:
+        fq = str(node.get("fqname") or "")
+        depth = int(node.get("depth") or 0)
+        for ep in node.get("entrypoints") or []:
+            kind = str(ep.get("kind") or "").strip().lower()
+            method = str(ep.get("method") or "").strip().upper()
+            route = str(ep.get("route_or_trigger") or "").strip()
+            file_line = str(ep.get("file_line") or "").strip()
+            if kind == "http":
+                http_rows.append((depth, method, route, file_line, fq, ep))
+            else:
+                non_http_rows.append((depth, kind, route, file_line, fq, ep))
+
+    http_rows.sort(key=lambda r: (r[0], r[1], r[2], r[3]))
+    non_http_rows.sort(key=lambda r: (r[0], r[1], r[2], r[3]))
+
+    head_lines = [
+        f"# reach {target} dir={direction} depth={max_depth} "
+        f"routes={len(http_rows)} nodes={len(nodes)} edges={len(edges)}"
+    ]
+    if isinstance(stale_warn, str) and stale_warn.strip():
+        head_lines.append(f"! stale: {stale_warn.strip()}")
+
+    http_blocks: list[list[str]] = []
+    for depth, method, route, file_line, fq, ep in http_rows:
+        auth = _format_auth_inline(ep, "")
+        handler = _short_handler(fq)
+        chain = _shortest_call_chain(fq, seed_set, edges, direction)
+        if len(chain) >= 2 and chain[0] == fq:
+            block = [
+                f"{method or 'HTTP'} {route} | {auth} | {handler} @ {file_line}",
+                f"  -> {' -> '.join(_short_handler(c) for c in chain[1:])}",
+            ]
+        elif len(chain) >= 2 and chain[-1] == fq:
+            block = [
+                f"{method or 'HTTP'} {route} | {auth} | {handler} @ {file_line}",
+                f"  <- {' <- '.join(_short_handler(c) for c in reversed(chain[:-1]))}",
+            ]
+        else:
+            block = [
+                f"{method or 'HTTP'} {route} | {auth} | {handler} @ {file_line} | hops={depth}"
+            ]
+        http_blocks.append(block)
+
+    non_http_blocks: list[list[str]] = []
+    for depth, kind, route, file_line, fq, _ep in non_http_rows:
+        prefix = f"[{kind}] " if kind else ""
+        handler = _short_handler(fq)
+        non_http_blocks.append([f"{prefix}{route} | {handler} @ {file_line} | hops={depth}"])
+
+    budget_chars = max(200, int(max_tokens)) * 4
+    lines = list(head_lines)
+    if not http_blocks:
+        lines.append(
+            f"(no reaching HTTP routes found in static call graph at max_depth={max_depth})"
+        )
+
+    total_items = len(http_blocks) + len(non_http_blocks)
+    emitted_items = 0
+    omitted = 0
+
+    for block in http_blocks:
+        candidate = "\n".join([*lines, *block])
+        if emitted_items > 0 and len(candidate) + 64 > budget_chars:
+            omitted = total_items - emitted_items
+            break
+        lines.extend(block)
+        emitted_items += 1
+
+    if omitted == 0 and non_http_blocks:
+        need_header = True
+        for block in non_http_blocks:
+            addition = ["# non_http:", *block] if need_header else block
+            candidate = "\n".join([*lines, *addition])
+            if len(candidate) + 64 > budget_chars:
+                omitted = total_items - emitted_items
+                break
+            lines.extend(addition)
+            need_header = False
+            emitted_items += 1
+
+    if omitted > 0:
+        lines.append(f"# ... truncated ({omitted} items omitted to fit max_tokens={max_tokens})")
+
+    text = "\n".join(lines)
+    out: dict[str, Any] = {
+        "found": bool(payload.get("found")),
+        "format": "compact",
+        "text": text,
+        "target": target,
+        "direction": direction,
+        "max_depth": max_depth,
+        "route_count": len(http_rows),
+        "node_count": len(nodes),
+        "edge_count": len(edges),
+        "estimated_tokens": estimate_tokens(text),
+    }
+    if isinstance(stale_warn, str) and stale_warn.strip():
+        out["staleness_warning"] = stale_warn.strip()
+    return out

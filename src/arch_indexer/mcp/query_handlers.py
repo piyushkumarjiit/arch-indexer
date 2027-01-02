@@ -38,9 +38,8 @@ _SQLITE_IN_BATCH = 500
 ENTRYPOINTS_SCHEMA: dict[str, Any] = {
     "name": "entrypoints",
     "description": (
-        "List pre-indexed entrypoints (HTTP routes, CLI, jobs) with method, "
-        "route_or_trigger, handler file:line, confidence, and rule_id. "
-        "Indexed rows only; use api_inventory for login_status and not_determined unknowns."
+        "List indexed entrypoints (HTTP, CLI, jobs) with method, route, file:line, "
+        "confidence, rule_id. Use api_inventory for login_status and not_determined."
     ),
     "inputSchema": {
         "type": "object",
@@ -113,8 +112,7 @@ ARCH_MAP_SCHEMA: dict[str, Any] = {
     "name": "arch_map",
     "description": (
         "Token-budgeted module map ranked by entrypoints, boundaries, and call degree, "
-        "with staleness, degraded-unit, and coverage warnings. "
-        "Indexed structure only; inspect flagged units or files for omitted details."
+        "with staleness, degraded-unit, and coverage warnings."
     ),
     "inputSchema": {
         "type": "object",
