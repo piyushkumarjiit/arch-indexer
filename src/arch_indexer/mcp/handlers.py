@@ -75,6 +75,7 @@ from arch_indexer.query import (
     resolve_symbol,
     staleness_warning,
 )
+from arch_indexer.reach import load_reach_entrypoint_rows
 from arch_indexer.runtime.collector import runtime_db_path
 
 
@@ -224,183 +225,11 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
 ]
 
 
-_CBV_METHOD_TO_HTTP_VERB: dict[str, str] = {
-    "get": "GET",
-    "post": "POST",
-    "put": "PUT",
-    "patch": "PATCH",
-    "delete": "DELETE",
-    "list": "GET",
-    "create": "POST",
-    "retrieve": "GET",
-    "update": "PUT",
-    "partial_update": "PATCH",
-    "destroy": "DELETE",
-}
-
-
-def _inherited_subclasses_by_method(
-    conn: sqlite3.Connection,
-    cbv_candidates: Sequence[tuple[str, str, str, str]],
-    *,
-    max_depth: int = 16,
-) -> dict[str, list[str]]:
-    """Return subclasses that inherit each base CBV method without overriding it."""
-    if not cbv_candidates or not _has_table(conn, "symbol_relations"):
-        return {}
-
-    children_by_base: dict[str, list[str]] = {}
-    seen_bases: set[str] = {parent_fq for _, parent_fq, _, _ in cbv_candidates}
-    frontier = sorted(seen_bases)
-    for _ in range(max_depth):
-        if not frontier:
-            break
-        next_frontier: list[str] = []
-        for r in conn.execute(
-            "SELECT source_fqname, target_fqname FROM symbol_relations "
-            "WHERE kind IN ('extends', 'implements', 'inherits') "
-            "AND target_fqname IN (SELECT value FROM json_each(?))",
-            (json.dumps(frontier),),
-        ):
-            child_fq = str(r["source_fqname"] or "")
-            base_fq = str(r["target_fqname"] or "")
-            if not child_fq or not base_fq:
-                continue
-            children_by_base.setdefault(base_fq, []).append(child_fq)
-            if child_fq not in seen_bases:
-                seen_bases.add(child_fq)
-                next_frontier.append(child_fq)
-        frontier = sorted(next_frontier)
-
-    if not children_by_base:
-        return {}
-
-    descendants_by_base: dict[str, list[str]] = {}
-    override_probe_fqs: set[str] = set()
-    for _, parent_fq, method_name, _ in cbv_candidates:
-        if parent_fq not in descendants_by_base:
-            seen_desc: set[str] = {parent_fq}
-            queue = [parent_fq]
-            descs: list[str] = []
-            while queue:
-                cur = queue.pop(0)
-                for child_fq in children_by_base.get(cur, ()):
-                    if child_fq not in seen_desc:
-                        seen_desc.add(child_fq)
-                        descs.append(child_fq)
-                        queue.append(child_fq)
-            descendants_by_base[parent_fq] = descs
-        for child_fq in descendants_by_base[parent_fq]:
-            override_probe_fqs.add(f"{child_fq}.{method_name}")
-
-    overridden_fqs: set[str] = set()
-    if override_probe_fqs:
-        overridden_fqs = {
-            str(r["fqname"])
-            for r in conn.execute(
-                "SELECT fqname FROM symbols WHERE fqname IN (SELECT value FROM json_each(?))",
-                (json.dumps(sorted(override_probe_fqs)),),
-            )
-        }
-
-    inherited_by_fq: dict[str, list[str]] = {}
-    for fq, parent_fq, method_name, _ in cbv_candidates:
-        if not descendants_by_base.get(parent_fq):
-            continue
-        seen_sub: set[str] = {parent_fq}
-        queue = [parent_fq]
-        inheriting: list[str] = []
-        while queue:
-            cur = queue.pop(0)
-            for child_fq in children_by_base.get(cur, ()):
-                if child_fq in seen_sub:
-                    continue
-                seen_sub.add(child_fq)
-                if f"{child_fq}.{method_name}" in overridden_fqs:
-                    continue
-                inheriting.append(child_fq)
-                queue.append(child_fq)
-        if inheriting:
-            inherited_by_fq[fq] = inheriting
-    return inherited_by_fq
-
-
 def _load_reach_entrypoints(
     conn: sqlite3.Connection, fqnames: Sequence[str]
 ) -> dict[str, list[dict[str, Any]]]:
     """Load entrypoints for reached ``fqnames`` enriched with method, auth status, and proof."""
-    if not fqnames or not _has_table(conn, "entrypoints"):
-        return {}
-    ep_cols = {r["name"] for r in conn.execute("SELECT name FROM pragma_table_info('entrypoints')")}
-    auth_syms_col = (
-        "auth_symbols_json" if "auth_symbols_json" in ep_cols else "NULL AS auth_symbols_json"
-    )
-    status_col = "auth_status" if "auth_status" in ep_cols else "NULL AS auth_status"
-    reason_col = (
-        "auth_status_reason" if "auth_status_reason" in ep_cols else "NULL AS auth_status_reason"
-    )
-    evidence_col = "auth_evidence" if "auth_evidence" in ep_cols else "NULL AS auth_evidence"
-    ep_select = (
-        "SELECT id, kind, method, route_or_trigger, file_path, line, symbol_fqname, "
-        f"{auth_syms_col}, {status_col}, {reason_col}, {evidence_col} "
-        "FROM entrypoints "
-    )
-    ep_order = " ORDER BY route_or_trigger, method, file_path, line, id"
-    exact_rows = [
-        dict(r)
-        for r in conn.execute(
-            f"{ep_select}WHERE symbol_fqname IN (SELECT value FROM json_each(?)){ep_order}",
-            (json.dumps(list(fqnames)),),
-        )
-    ]
-    exact_fqs = {str(r["symbol_fqname"]) for r in exact_rows}
-    ep_pairs: list[tuple[str, dict[str, Any]]] = [(str(r["symbol_fqname"]), r) for r in exact_rows]
-
-    raw_cbv: list[tuple[str, str, str, str]] = []
-    for fq in fqnames:
-        if fq in exact_fqs:
-            continue
-        parent_fq, sep, method_name = fq.rpartition(".")
-        verb = _CBV_METHOD_TO_HTTP_VERB.get(method_name.lower()) if sep and parent_fq else None
-        if verb is not None:
-            raw_cbv.append((fq, parent_fq, method_name, verb))
-
-    if raw_cbv and _has_table(conn, "symbols"):
-        sym_lookup = sorted({fq for fq, parent_fq, _, _ in raw_cbv} | {p for _, p, _, _ in raw_cbv})
-        sym_kinds: dict[str, set[str]] = {}
-        for r in conn.execute(
-            "SELECT fqname, kind FROM symbols WHERE fqname IN (SELECT value FROM json_each(?))",
-            (json.dumps(sym_lookup),),
-        ):
-            sym_kinds.setdefault(str(r["fqname"]), set()).add(str(r["kind"] or "").lower())
-        cbv_candidates = [
-            (fq, parent_fq, method_name, verb)
-            for fq, parent_fq, method_name, verb in raw_cbv
-            if "method" in sym_kinds.get(fq, ()) and "class" in sym_kinds.get(parent_fq, ())
-        ]
-        if cbv_candidates:
-            inherited_by_fq = _inherited_subclasses_by_method(conn, cbv_candidates)
-            parent_fqs = sorted(
-                {p for _, p, _, _ in cbv_candidates}
-                | {sub for subs in inherited_by_fq.values() for sub in subs}
-            )
-            parent_rows_by_fq: dict[str, list[dict[str, Any]]] = {}
-            for r in conn.execute(
-                f"{ep_select}WHERE lower(trim(kind)) = 'http' "
-                f"AND symbol_fqname IN (SELECT value FROM json_each(?)){ep_order}",
-                (json.dumps(parent_fqs),),
-            ):
-                row_d = dict(r)
-                parent_rows_by_fq.setdefault(str(row_d["symbol_fqname"]), []).append(row_d)
-            for fq, parent_fq, _, verb in cbv_candidates:
-                seen_ep_ids: set[Any] = set()
-                for cls_fq in (parent_fq, *inherited_by_fq.get(fq, ())):
-                    for row_d in parent_rows_by_fq.get(cls_fq, ()):
-                        ep_method = str(row_d.get("method") or "").strip().upper()
-                        if ep_method in (verb, "ANY") and row_d["id"] not in seen_ep_ids:
-                            seen_ep_ids.add(row_d["id"])
-                            ep_pairs.append((fq, row_d))
-
+    ep_pairs = load_reach_entrypoint_rows(conn, fqnames, include_auth=True)
     if not ep_pairs:
         return {}
 
