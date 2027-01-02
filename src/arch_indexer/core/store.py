@@ -1284,7 +1284,8 @@ class IndexStore:
             )
         if "code_search_fts" not in excluded and "code_search_fts" in self._existing_tables():
             self.conn.execute(
-                'DELETE FROM "code_search_fts" WHERE "file_path" IN (SELECT value FROM json_each(?))',
+                'DELETE FROM "code_search_fts" WHERE "file_path" IN '
+                "(SELECT value FROM json_each(?))",
                 (json.dumps(purged),),
             )
         stashed = _load_superseded_entrypoints(self.conn)
