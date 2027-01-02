@@ -889,6 +889,141 @@ def _has_node_type(node: Node, node_type: str) -> bool:
     return False
 
 
+def _resolve_fstring_module_constants(
+    node: Node | None, source_bytes: bytes, facts: _ModuleFacts
+) -> str | None:
+    """Resolve an f-string only when every interpolation is a module-level string constant."""
+    if node is None:
+        return None
+    lit = _extract_string_literal(node, source_bytes)
+    if lit is not None:
+        return lit
+    if node.type == "concatenated_string":
+        parts: list[str] = []
+        for child in node.named_children:
+            if child.type == "comment":
+                continue
+            part = _resolve_fstring_module_constants(child, source_bytes, facts)
+            if part is None:
+                return None
+            parts.append(part)
+        return "".join(parts) if parts else None
+    if node.type != "string":
+        return None
+    parts = []
+    raw = False
+    for child in node.children:
+        if child.type == "string_start":
+            prefix = _get_node_text(child, source_bytes).lower()
+            if "b" in prefix:
+                return None
+            raw = "r" in prefix
+        elif child.type == "string_content":
+            content = _string_content_value(child, source_bytes, raw)
+            if content is None:
+                return None
+            parts.append(content)
+        elif child.type == "interpolation":
+            if any(c.type in ("format_specifier", "type_conversion") for c in child.children):
+                return None
+            expr = child.child_by_field_name("expression")
+            if expr is None or expr.type != "identifier":
+                return None
+            name = _get_node_text(expr, source_bytes)
+            if name in facts.rebound:
+                return None
+            val = facts.string_constants.get(name)
+            if val is None:
+                return None
+            parts.append(val)
+    return "".join(parts)
+
+
+def _parse_drf_router_routes(
+    routes_node: Node, source_bytes: bytes
+) -> tuple[list[tuple[str, dict[str, str]]], list[tuple[str, bool]]] | None:
+    """Parse literal ``routes = [Route(...), DynamicRoute(...)]`` on a DRF router subclass."""
+    if routes_node.type not in ("list", "tuple"):
+        return None
+    static_routes: list[tuple[str, dict[str, str]]] = []
+    dynamic_routes: list[tuple[str, bool]] = []
+    for elem in routes_node.named_children:
+        if elem.type == "comment":
+            continue
+        if elem.type != "call":
+            return None
+        fn_node = elem.child_by_field_name("function")
+        if fn_node is None:
+            return None
+        fn_short = _get_node_text(fn_node, source_bytes).rsplit(".", 1)[-1]
+        url_tpl = _get_call_kwarg_string(elem, source_bytes, ("url",)) or _extract_string_literal(
+            _nth_positional_arg(elem, 0), source_bytes
+        )
+        if url_tpl is None:
+            return None
+        if fn_short == "Route":
+            map_node = _get_call_kwarg(elem, source_bytes, ("mapping",)) or _nth_positional_arg(
+                elem, 1
+            )
+            if map_node is None or map_node.type != "dictionary":
+                return None
+            mapping: dict[str, str] = {}
+            for pair in map_node.named_children:
+                if pair.type != "pair":
+                    continue
+                k = _extract_string_literal(pair.child_by_field_name("key"), source_bytes)
+                v = _extract_string_literal(pair.child_by_field_name("value"), source_bytes)
+                if k and v:
+                    mapping[k.strip().upper()] = v.strip()
+            if not mapping:
+                return None
+            static_routes.append((url_tpl, mapping))
+        elif fn_short == "DynamicRoute":
+            det_node = _get_call_kwarg(elem, source_bytes, ("detail",))
+            is_det = (
+                det_node is not None and _get_node_text(det_node, source_bytes).strip() == "True"
+            )
+            dynamic_routes.append((url_tpl, is_det))
+        else:
+            return None
+    return (static_routes, dynamic_routes) if (static_routes or dynamic_routes) else None
+
+
+def _record_django_url_link(
+    facts: _ModuleFacts, var_name: str, right: Node, source_bytes: bytes
+) -> None:
+    """Link ``var_name`` to a router/api ``.urls`` attribute (direct or aliased)."""
+    r_unwrapped = right
+    if r_unwrapped.type == "subscript":
+        r_unwrapped = r_unwrapped.child_by_field_name("value") or r_unwrapped
+    if r_unwrapped.type == "attribute":
+        r_obj = r_unwrapped.child_by_field_name("object")
+        r_attr = r_unwrapped.child_by_field_name("attribute")
+        if (
+            r_obj is not None
+            and r_obj.type == "identifier"
+            and r_attr is not None
+            and _get_node_text(r_attr, source_bytes) == "urls"
+        ):
+            facts.ninja_url_links.append((var_name, _get_node_text(r_obj, source_bytes)))
+    elif r_unwrapped.type == "identifier":
+        r_name = _get_node_text(r_unwrapped, source_bytes)
+        for prev_var, prev_api in facts.ninja_url_links:
+            if prev_var == r_name:
+                facts.ninja_url_links.append((var_name, prev_api))
+                break
+
+
+def _expand_drf_route_url(url_tpl: str, clean_reg: str, url_path: str | None = None) -> str:
+    """Substitute DRF router URL template placeholders and normalize to a route path."""
+    path = _normalize_django_route(url_tpl, is_regex=True)
+    path = path.replace("{trailing_slash}", "/").replace("{lookup}", "{pk}")
+    path = path.replace("{prefix}", clean_reg)
+    if url_path is not None:
+        path = path.replace("{url_path}", url_path)
+    return _join_route_paths(re.sub(r"/{2,}", "/", path))
+
+
 def _extract_string_literal(node: Node | None, source_bytes: bytes) -> str | None:
     """Return the string value of a non-interpolated string literal AST node."""
     if node is None or node.type not in ("string", "concatenated_string"):
@@ -1787,8 +1922,8 @@ class _ModuleFacts:
     class_http_method_names: dict[str, frozenset[str] | None] = field(default_factory=dict)
     # module-level ViewSet class name -> [(method_name, [verbs], detail, url_path)]
     drf_actions: dict[str, list[tuple[str, list[str], bool, str]]] = field(default_factory=dict)
-    # DRF router.register(prefix, viewset) calls: (router_var, prefix, viewset_node, line)
-    drf_registrations: list[tuple[str, str, Node, int]] = field(default_factory=list)
+    # DRF router.register(prefix, viewset) calls: (router_var, prefix_or_node, viewset_node, line)
+    drf_registrations: list[tuple[str, str | Node, Node, int]] = field(default_factory=list)
     # Ninja api.urls -> urlpatterns links: (var_name, api_var_name)
     ninja_url_links: list[tuple[str, str]] = field(default_factory=list)
     # helper function name -> first parameter name (for helper-mounted routes)
@@ -2150,27 +2285,7 @@ def _gather_module_facts(
                             if calls:
                                 _add_django_pattern_calls(facts, var_name, calls, source_bytes)
                         # Track ``urls = api.urls`` / ``urlpatterns = urls[0]`` / ``api.urls[0]``
-                        r_unwrapped = right
-                        if r_unwrapped.type == "subscript":
-                            r_unwrapped = r_unwrapped.child_by_field_name("value") or r_unwrapped
-                        if r_unwrapped.type == "attribute":
-                            r_obj = r_unwrapped.child_by_field_name("object")
-                            r_attr = r_unwrapped.child_by_field_name("attribute")
-                            if (
-                                r_obj is not None
-                                and r_obj.type == "identifier"
-                                and r_attr is not None
-                                and _get_node_text(r_attr, source_bytes) == "urls"
-                            ):
-                                facts.ninja_url_links.append(
-                                    (var_name, _get_node_text(r_obj, source_bytes))
-                                )
-                        elif r_unwrapped.type == "identifier":
-                            r_name = _get_node_text(r_unwrapped, source_bytes)
-                            for prev_var, prev_api in facts.ninja_url_links:
-                                if prev_var == r_name:
-                                    facts.ninja_url_links.append((var_name, prev_api))
-                                    break
+                        _record_django_url_link(facts, var_name, right, source_bytes)
         elif (
             node.type == "augmented_assignment"
             and module_level
@@ -2183,6 +2298,7 @@ def _gather_module_facts(
                 calls = _collect_django_pattern_calls(right)
                 if calls:
                     _add_django_pattern_calls(facts, var_name, calls, source_bytes)
+                _record_django_url_link(facts, var_name, right, source_bytes)
         elif node.type == "call" and module_level:
             fn_node = node.child_by_field_name("function")
             if fn_node is not None and fn_node.type == "attribute":
@@ -2209,15 +2325,21 @@ def _gather_module_facts(
                             node, source_bytes, ("viewset",)
                         ) or _nth_positional_arg(node, 1)
                         prefix_str = _extract_string_literal(prefix_node, source_bytes)
+                        is_fstring_prefix = (
+                            prefix_str is None
+                            and prefix_node is not None
+                            and prefix_node.type in ("string", "concatenated_string")
+                            and _has_node_type(prefix_node, "interpolation")
+                        )
                         if (
                             obj_node.type in ("identifier", "attribute")
-                            and prefix_str is not None
+                            and (prefix_str is not None or is_fstring_prefix)
                             and vs_node is not None
                         ):
                             facts.drf_registrations.append(
                                 (
                                     re.sub(r"\s+", "", _get_node_text(obj_node, source_bytes)),
-                                    prefix_str,
+                                    prefix_str if prefix_str is not None else prefix_node,
                                     vs_node,
                                     node.start_point[0] + 1,
                                 )
@@ -3446,10 +3568,48 @@ class _Resolver:
                 bt = self.resolve_django_symbol(mod_k, base, depth + 1)
                 if bt is not None and bt[0] == "external":
                     fk = FRAMEWORK_FACTORIES.get(bt[1])
-                    if fk == "ninja":
+                    if fk in ("ninja", "drf_router"):
                         return fk
                 elif bt is not None and bt[0] == "internal":
                     stack.append((bt[1], bt[2]))
+        return None
+
+    def drf_router_routes(
+        self, target: _Target
+    ) -> tuple[list[tuple[str, dict[str, str]]], list[tuple[str, bool]]] | None:
+        """Return parsed ``(static_routes, dynamic_routes)`` for a DRF router subclass."""
+        if target[0] != "internal":
+            return None
+        facts = self.facts(target[1])
+        if facts is None:
+            return None
+        if "::" in target[2]:
+            fn_name, _, var_name = target[2].partition("::")
+            callee = facts.local_vars.get((fn_name, var_name))
+        else:
+            callee = facts.variables.get(target[2])
+        if not callee:
+            return None
+        cls_t = self.resolve_django_symbol(target[1], callee)
+        if cls_t is None or cls_t[0] != "internal":
+            return None
+        queue: list[tuple[str, str]] = [(cls_t[1], cls_t[2])]
+        seen: set[tuple[str, str]] = set()
+        while queue:
+            mod_k, cls_k = queue.pop(0)
+            if (mod_k, cls_k) in seen:
+                continue
+            seen.add((mod_k, cls_k))
+            cls_facts = self.facts(mod_k)
+            if cls_facts is None:
+                continue
+            routes_node = cls_facts.class_attr_nodes.get((cls_k, "routes"))
+            if routes_node is not None:
+                return _parse_drf_router_routes(routes_node, cls_facts.source_bytes)
+            for base in cls_facts.classes.get(cls_k, ()):
+                bt = self.resolve_django_symbol(mod_k, base)
+                if bt is not None and bt[0] == "internal" and (bt[1], bt[2]) not in seen:
+                    queue.append((bt[1], bt[2]))
         return None
 
     def target_kind(self, target: _Target, depth: int = 0) -> str | None:
@@ -7379,6 +7539,14 @@ class PythonPlugin(LanguagePlugin):
                         or resolver.target_kind(r_target) != "drf_router"
                     ):
                         continue
+                    reg_prefix_str = (
+                        reg_prefix
+                        if isinstance(reg_prefix, str)
+                        else _resolve_fstring_module_constants(reg_prefix, source_bytes, mod_facts)
+                    )
+                    if reg_prefix_str is None:
+                        continue
+                    custom_routes = resolver.drf_router_routes(r_target)
                     r_prefixes = resolver.get_effective_prefixes_and_deps(r_target)
                     vs_txt = re.sub(r"\s+", "", _get_node_text(vs_node, source_bytes))
                     vs_t = resolver.resolve_django_symbol(module_name, vs_txt)
@@ -7389,6 +7557,7 @@ class PythonPlugin(LanguagePlugin):
                     vs_short = vs_name.rsplit(".", 1)[-1]
                     list_verbs: list[str] = []
                     detail_verbs: list[str] = []
+                    viewset_actions: set[str] = set()
                     actions: list[tuple[str, list[str], bool, str]] = []
                     vs_stack = [(vs_mod, vs_name)]
                     vs_seen: set[tuple[str, str]] = set()
@@ -7399,6 +7568,7 @@ class PythonPlugin(LanguagePlugin):
                             continue
                         vs_seen.add(ck)
                         for m in cf.class_methods.get(ck[1], ()):
+                            viewset_actions.add(m)
                             if m in ("list", "create"):
                                 v = _DRF_VIEWSET_METHOD_VERBS[m]
                                 if v not in list_verbs:
@@ -7411,6 +7581,7 @@ class PythonPlugin(LanguagePlugin):
                         for base in cf.classes.get(ck[1], ()):
                             bs = base.rsplit(".", 1)[-1]
                             if bs == "ModelViewSet":
+                                viewset_actions.update(_DRF_VIEWSET_METHOD_VERBS)
                                 for v in ("GET", "POST"):
                                     if v not in list_verbs:
                                         list_verbs.append(v)
@@ -7418,6 +7589,7 @@ class PythonPlugin(LanguagePlugin):
                                     if v not in detail_verbs:
                                         detail_verbs.append(v)
                             elif bs == "ReadOnlyModelViewSet":
+                                viewset_actions.update(("list", "retrieve"))
                                 if "GET" not in list_verbs:
                                     list_verbs.append("GET")
                                 if "GET" not in detail_verbs:
@@ -7425,24 +7597,50 @@ class PythonPlugin(LanguagePlugin):
                             bt = resolver.resolve_django_symbol(ck[0], base)
                             if bt is not None and bt[0] == "internal":
                                 vs_stack.append((bt[1], bt[2]))
-                    clean_reg = reg_prefix.strip("/")
+                    clean_reg = _normalize_django_route(reg_prefix_str, is_regex=True).strip("/")
                     base_p = f"/{clean_reg}/" if clean_reg else "/"
                     det_p = f"/{clean_reg}/{{pk}}/" if clean_reg else "/{pk}/"
-                    specs = (
-                        [(base_p, v, vs_short, vs_fq, _DRF_LIST[v]) for v in list_verbs]
-                        + [(det_p, v, vs_short, vs_fq, _DRF_DETAIL[v]) for v in detail_verbs]
-                        + [
+                    if custom_routes is not None:
+                        static_routes, dynamic_routes = custom_routes
+                        specs: list[tuple[str, str, str, str, str]] = [
                             (
-                                _join_route_paths(det_p if is_det else base_p, f"{up.strip('/')}/"),
-                                v,
-                                act_n,
-                                f"{vs_fq}.{act_n}",
-                                act_n,
+                                _expand_drf_route_url(url_tpl, clean_reg),
+                                verb,
+                                vs_short,
+                                vs_fq,
+                                act_name,
                             )
-                            for act_n, act_vs, is_det, up in actions
-                            for v in act_vs
+                            for url_tpl, mapping in static_routes
+                            for verb, act_name in mapping.items()
+                            if act_name in viewset_actions
                         ]
-                    )
+                        for act_n, act_vs, is_det, up in actions:
+                            norm_up = _normalize_django_route(up, is_regex=True).strip("/")
+                            for url_tpl, dyn_det in dynamic_routes:
+                                if dyn_det != is_det:
+                                    continue
+                                sub_p = _expand_drf_route_url(url_tpl, clean_reg, url_path=norm_up)
+                                for v in act_vs:
+                                    specs.append((sub_p, v, act_n, f"{vs_fq}.{act_n}", act_n))
+                    else:
+                        specs = (
+                            [(base_p, v, vs_short, vs_fq, _DRF_LIST[v]) for v in list_verbs]
+                            + [(det_p, v, vs_short, vs_fq, _DRF_DETAIL[v]) for v in detail_verbs]
+                            + [
+                                (
+                                    _join_route_paths(
+                                        det_p if is_det else base_p,
+                                        f"{up.strip('/')}/",
+                                    ),
+                                    v,
+                                    act_n,
+                                    f"{vs_fq}.{act_n}",
+                                    act_n,
+                                )
+                                for act_n, act_vs, is_det, up in actions
+                                for v in act_vs
+                            ]
+                        )
                     vs_target_file = resolver.paths.get(vs_mod, rel_path)
                     vs_facts = resolver.facts(vs_mod) if vs_target_file != rel_path else None
                     for prefixes, _ in r_prefixes:
