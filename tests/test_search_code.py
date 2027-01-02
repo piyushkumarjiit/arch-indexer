@@ -634,3 +634,84 @@ def test_search_masks_multiline_docstrings_and_normalizes_snippets(tmp_path: Pat
         assert db_pass not in legacy_snip
         assert "[REDACTED]" in legacy_snip
         assert "Second line" in legacy_snip
+
+
+def test_search_masks_split_pem_comments_across_blocks_and_empty_lines(
+    tmp_path: Path, capsys
+) -> None:
+    pem_lines = [f"MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC{i:02d}XYZ" for i in range(25)]
+    assert sum(len(line) for line in pem_lines) > DOCSTRING_LIMIT * 2
+    empty_split_body = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA9988776655"
+    repo = tmp_path / "repo"
+    (repo / "app").mkdir(parents=True)
+    (repo / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "app" / "pem_split.py").write_text(
+        "\n".join(
+            [
+                "# pem_long_marker key header",
+                "# -----BEGIN PRIVATE KEY-----",
+                *[f"# {line}" for line in pem_lines],
+                "# -----END PRIVATE KEY-----",
+                "def load_long_pem() -> None:",
+                "    return None",
+                "",
+                "# pem_empty_marker key header",
+                "# -----BEGIN PRIVATE KEY-----",
+                "#",
+                f"# {empty_split_body}",
+                "# -----END PRIVATE KEY-----",
+                "",
+                "# post_pem_visible_note remains searchable",
+                "def load_split_pem() -> None:",
+                "    return None",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    cache_dir = tmp_path / "cache"
+    docs_dir = str(tmp_path / "docs")
+    assert run_index(repo, cache_dir=cache_dir, docs_dir=docs_dir, tier2_only=True) in (
+        EXIT_OK,
+        EXIT_DELTA_DETECTED,
+    )
+
+    with IndexStore(RepoCachePaths.from_repo(repo, cache_dir).index_db, read_only=True) as store:
+        rows = store.conn.execute(
+            "SELECT line, text FROM code_search_fts "
+            "WHERE file_path = 'app/pem_split.py' AND kind = 'comment' "
+            "ORDER BY CAST(line AS INTEGER)"
+        ).fetchall()
+    stored_texts = [str(r["text"]) for r in rows]
+    combined = "\n".join(stored_texts)
+    for line in pem_lines:
+        assert line not in combined
+    assert empty_split_body not in combined
+    assert "post_pem_visible_note remains searchable" in combined
+
+    capsys.readouterr()
+    rc = main(
+        [
+            "query",
+            str(repo),
+            "search",
+            "post_pem_visible_note",
+            "--json",
+            "--cache-dir",
+            str(cache_dir),
+        ]
+    )
+    assert rc == EXIT_OK
+    cli_payload = json.loads(capsys.readouterr().out)
+    assert cli_payload["count"] >= 1
+    assert "post_pem_visible_note remains searchable" in cli_payload["results"][0]["snippet"]
+
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir, docs_dir=str(docs_dir))
+    try:
+        mcp_res = handlers.dispatch("search_code", {"query": "pem_long_marker"})
+        assert mcp_res["found"] is True
+        assert "[REDACTED]" in mcp_res["results"][0]["snippet"]
+        for line in pem_lines:
+            assert line not in mcp_res["results"][0]["snippet"]
+    finally:
+        handlers.close()

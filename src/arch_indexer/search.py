@@ -11,7 +11,7 @@ from typing import Any
 
 from tree_sitter import Node, Parser
 
-from arch_indexer.core.masking import mask_secrets
+from arch_indexer.core.masking import _PEM_BEGIN_RE, _PEM_END_RE, mask_secrets
 from arch_indexer.core.source_scope import in_scope
 from arch_indexer.facts.definitions import DOCSTRING_LIMIT
 from arch_indexer.storage.state import _parser_for_suffix
@@ -67,12 +67,18 @@ def _clip_text(text: str, limit: int = DOCSTRING_LIMIT) -> str:
 
 
 def _mask_merge_and_clip(
-    lines: Sequence[str], *, file_path: str, limit: int = DOCSTRING_LIMIT
+    lines: Sequence[str],
+    *,
+    file_path: str,
+    limit: int = DOCSTRING_LIMIT,
+    in_pem_block: bool = False,
 ) -> str:
     """Mask each line before merging whitespace and clipping, then run a final mask pass."""
     if not lines:
         return ""
-    masked_multiline = mask_secrets("\n".join(lines), file_path=file_path)
+    masked_multiline = mask_secrets(
+        "\n".join(lines), file_path=file_path, in_pem_block=in_pem_block
+    )
     merged = _normalize_whitespace(masked_multiline)
     if not merged:
         return ""
@@ -108,6 +114,16 @@ def extract_file_comments(
     cur_start: int | None = None
     cur_end: int = -1
     cur_lines: list[str] = []
+    in_pem_block = False
+
+    def _flush_block(start: int, lines: Sequence[str], pem_state: bool) -> bool:
+        merged = _mask_merge_and_clip(lines, file_path=rel_path, in_pem_block=pem_state)
+        if len(merged) >= 4:
+            blocks.append({"file_path": rel_path, "line": start, "text": merged})
+        for line in lines:
+            if pem_state or _PEM_BEGIN_RE.search(line):
+                pem_state = not bool(_PEM_END_RE.search(line))
+        return pem_state
 
     for start_line, end_line, raw in raw_nodes:
         cleaned = _clean_comment_text(raw)
@@ -124,17 +140,13 @@ def extract_file_comments(
             cur_lines.extend(cleaned)
         else:
             if cur_start is not None and cur_lines:
-                merged = _mask_merge_and_clip(cur_lines, file_path=rel_path)
-                if len(merged) >= 4:
-                    blocks.append({"file_path": rel_path, "line": cur_start, "text": merged})
+                in_pem_block = _flush_block(cur_start, cur_lines, in_pem_block)
             cur_start = start_line
             cur_end = end_line
             cur_lines = list(cleaned)
 
     if cur_start is not None and cur_lines:
-        merged = _mask_merge_and_clip(cur_lines, file_path=rel_path)
-        if len(merged) >= 4:
-            blocks.append({"file_path": rel_path, "line": cur_start, "text": merged})
+        _flush_block(cur_start, cur_lines, in_pem_block)
 
     return blocks
 
