@@ -11,7 +11,6 @@ import shutil
 import subprocess
 import threading
 import tomllib
-from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -5153,15 +5152,8 @@ class PythonPlugin(LanguagePlugin):
         entrypoints: list[dict[str, Any]] = []
         facts: list[dict[str, Any]] = []
 
-        unit_file_entries: list[tuple[Path, str, str, str, bool, str]] = []
-        _PARSED_LRU_MAX = 64
-        parsed_by_path: OrderedDict[str, tuple[str, bytes, Node]] = OrderedDict()
-
-        def _cache_parsed(rel: str, mod: str, src: bytes, root: Node) -> None:
-            parsed_by_path[rel] = (mod, src, root)
-            parsed_by_path.move_to_end(rel)
-            while len(parsed_by_path) > _PARSED_LRU_MAX:
-                parsed_by_path.popitem(last=False)
+        unit_file_entries: list[tuple[str, str, str, bool, str]] = []
+        parsed_by_path: dict[str, tuple[str, bytes, Node]] = {}
 
         for full_path in unit.files:
             try:
@@ -5182,10 +5174,8 @@ class PythonPlugin(LanguagePlugin):
             resolver.cache[module_name] = _gather_module_facts(
                 tree.root_node, source_bytes, module_name, importable, is_package, project
             )
-            unit_file_entries.append(
-                (full_path, rel_path, module_name, importable, is_package, project)
-            )
-            _cache_parsed(rel_path, module_name, source_bytes, tree.root_node)
+            unit_file_entries.append((rel_path, module_name, importable, is_package, project))
+            parsed_by_path[rel_path] = (module_name, source_bytes, tree.root_node)
 
         self._collect_router_mounts(
             repo_root,
@@ -5202,24 +5192,13 @@ class PythonPlugin(LanguagePlugin):
         reexport_relations: list[dict[str, Any]] = []
         seen_reexports: set[tuple[str, str]] = set()
         for (
-            full_path,
             rel_path,
             module_name,
             importable,
             is_package,
             project,
         ) in unit_file_entries:
-            cached_entry = parsed_by_path.get(rel_path)
-            if cached_entry is not None:
-                parsed_by_path.move_to_end(rel_path)
-                _, source_bytes, root_node = cached_entry
-            else:
-                try:
-                    source_bytes = full_path.read_bytes()
-                except OSError:
-                    continue
-                root_node = self.parser.parse(source_bytes).root_node
-                _cache_parsed(rel_path, module_name, source_bytes, root_node)
+            _, source_bytes, root_node = parsed_by_path[rel_path]
             raw_parts = [p for p in rel_path.removesuffix(".py").split("/") if p]
             if raw_parts and raw_parts[-1] == "__init__":
                 raw_parts = raw_parts[:-1]
