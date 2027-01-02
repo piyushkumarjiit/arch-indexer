@@ -1701,9 +1701,23 @@ def _collect_infra_boundaries(
         file_lines_by_path[rel] = lines
 
         cfg_prefixes: list[str] = []
-        py_docstring_lines = _python_docstring_lines(text) if rel.endswith(".py") else set()
+        has_config_bindings = bool(config_bindings_by_key)
+        has_cfg_props = has_config_bindings and "ConfigurationProperties" in text
+        has_spring_val = has_config_bindings and "@Value" in text
+        has_http = "http://" in text or "https://" in text
+        if not (has_config_bindings or has_http):
+            continue
+        is_py = rel.endswith(".py")
+        py_docstring_lines: set[int] | None = None if is_py else set()
+
+        def _is_py_docstring(line_no: int, _text: str = text) -> bool:
+            nonlocal py_docstring_lines
+            if py_docstring_lines is None:
+                py_docstring_lines = _python_docstring_lines(_text)
+            return line_no in py_docstring_lines
+
         in_block_comment = False
-        is_c_comment_lang = not rel.endswith(".py")
+        is_c_comment_lang = not is_py
         for idx, line in enumerate(lines, start=1):
             if is_c_comment_lang:
                 if in_block_comment:
@@ -1714,41 +1728,47 @@ def _collect_infra_boundaries(
                     line = line[end_pos + 2 :]
                 if _opens_block_comment(line):
                     in_block_comment = True
-            if idx in py_docstring_lines:
-                continue
-            pm = _CFG_PROPS_PREFIX_RE.search(line)
-            if pm:
+            pm = _CFG_PROPS_PREFIX_RE.search(line) if has_cfg_props else None
+            if pm and not _is_py_docstring(idx):
                 cfg_prefixes.append(pm.group(1))
-            for vm in _SPRING_VALUE_RE.finditer(line):
-                bound = lookup_binding(vm.group(1))
-                if bound:
-                    file_host_bindings.setdefault(rel, []).append(
-                        (bound["host"], vm.group(1), idx, bound["evidence"]["path"])
-                    )
-                    ident = _extract_spring_value_ident(lines, idx, vm.end())
-                    if ident:
-                        file_host_idents.setdefault((rel, idx, bound["host"]), set()).add(ident)
-                    enc = _enclosing_symbol(symbols_by_file, rel, idx)
-                    if enc:
-                        symbol_host_bindings.setdefault(enc["fqname"], []).append(
-                            (bound["host"], bound["evidence"])
+            if has_spring_val and "${" in line:
+                for vm in _SPRING_VALUE_RE.finditer(line):
+                    if _is_py_docstring(idx):
+                        break
+                    bound = lookup_binding(vm.group(1))
+                    if bound:
+                        file_host_bindings.setdefault(rel, []).append(
+                            (bound["host"], vm.group(1), idx, bound["evidence"]["path"])
                         )
-            for em in _ENV_REF_RE.finditer(line):
-                bound = lookup_binding(em.group(1))
-                if bound:
-                    file_host_bindings.setdefault(rel, []).append(
-                        (bound["host"], em.group(1), idx, bound["evidence"]["path"])
-                    )
-                    enc = _enclosing_symbol(symbols_by_file, rel, idx)
-                    if enc is None or enc["kind"] == "class":
-                        ident = _extract_env_lhs_ident(line, em.start(), rel)
+                        ident = _extract_spring_value_ident(lines, idx, vm.end())
                         if ident:
                             file_host_idents.setdefault((rel, idx, bound["host"]), set()).add(ident)
-                    if enc:
-                        symbol_host_bindings.setdefault(enc["fqname"], []).append(
-                            (bound["host"], bound["evidence"])
+                        enc = _enclosing_symbol(symbols_by_file, rel, idx)
+                        if enc:
+                            symbol_host_bindings.setdefault(enc["fqname"], []).append(
+                                (bound["host"], bound["evidence"])
+                            )
+            if has_config_bindings:
+                for em in _ENV_REF_RE.finditer(line):
+                    if _is_py_docstring(idx):
+                        break
+                    bound = lookup_binding(em.group(1))
+                    if bound:
+                        file_host_bindings.setdefault(rel, []).append(
+                            (bound["host"], em.group(1), idx, bound["evidence"]["path"])
                         )
-            if "http://" in line or "https://" in line:
+                        enc = _enclosing_symbol(symbols_by_file, rel, idx)
+                        if enc is None or enc["kind"] == "class":
+                            ident = _extract_env_lhs_ident(line, em.start(), rel)
+                            if ident:
+                                file_host_idents.setdefault((rel, idx, bound["host"]), set()).add(
+                                    ident
+                                )
+                        if enc:
+                            symbol_host_bindings.setdefault(enc["fqname"], []).append(
+                                (bound["host"], bound["evidence"])
+                            )
+            if has_http and ("http://" in line or "https://" in line) and not _is_py_docstring(idx):
                 for um in _URL_LITERAL_RE.finditer(line):
                     if _should_skip_url_line(line, um.start()):
                         continue

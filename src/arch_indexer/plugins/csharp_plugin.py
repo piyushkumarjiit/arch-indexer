@@ -948,36 +948,29 @@ class CSharpPlugin(LanguagePlugin):
         )
         target_paths = {p.resolve() for p in unit.files}
         sibling_paths = [p for p in (full_unit_files or ()) if p.resolve() not in target_paths]
-        sibling_trees: list[tuple[str, bytes, Node]] = []
-        for sib in sibling_paths:
-            sib_rel = _rel_to(sib, repo_root)
-            try:
-                sib_src = sib.read_bytes()
-            except OSError:
-                continue
-            sib_tree = self._parser.parse(sib_src)
-            sibling_trees.append((sib_rel, sib_src, sib_tree.root_node))
-            sib_ns = _primary_namespace(sib_tree.root_node, sib_src, "")
-            if sib_ns:
-                known_ns.add(sib_ns)
-            for tnode, tfq, tname, _ns in _walk_types(sib_tree.root_node, sib_src):
-                type_kinds[tfq] = _TYPE_NODE_KINDS[tnode.type]
-                known_fqs.add(tfq)
-                type_by_name_sets.setdefault(tname, set()).add(tfq)
-                tbody = tnode.child_by_field_name("body")
-                for member in tbody.children if tbody is not None else ():
-                    if member.type in ("method_declaration", "constructor_declaration"):
-                        mname = _text(member.child_by_field_name("name"), sib_src).strip()
-                        if mname:
-                            known_fqs.add(f"{tfq}.{mname}")
-        type_by_name = {name: sorted(fqs) for name, fqs in type_by_name_sets.items()}
-        known_ns.update(build_fqname_prefixes(known_fqs))
-
-        methods_by_type: dict[str, dict[str, str]] = {}
-        for fq in known_fqs:
-            if "." in fq:
-                owner, mname = fq.rsplit(".", 1)
-                methods_by_type.setdefault(owner, {})[mname] = fq
+        sibling_using_entries: list[tuple[str, Path, list[str], dict[str, str]]] = []
+        unit_file_entries: list[tuple[str, Path, list[str], dict[str, str]]] = []
+        raw_base_entries: list[
+            tuple[bool, str, str, str, str, str, int, list[str], dict[str, str]]
+        ] = []
+        route_conv_raw: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
+        mediatr_raw: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
+        api_version_raw: list[tuple[str, bytes, Node]] = []
+        ext_method_raw: list[tuple[Node, bytes]] = []
+        refusal_methods: set[str] = set()
+        non_test_paths: list[tuple[str, Path]] = []
+        need_mediatr = False
+        has_ext_in_ctx = bool(symbol_context and "csharp_ext_methods" in symbol_context)
+        mediatr_markers = (b"IRequestHandler", b"INotificationHandler", b"IStreamRequestHandler")
+        route_conv_markers = (
+            b"IApplicationModelConvention",
+            b"AttributeRouteModel",
+            b"RouteAttribute",
+            b"Conventions",
+            b"RoutePrefix",
+            b"MapGroup",
+        )
+        csharp_test_dirs = find_csharp_test_project_dirs(repo_root)
 
         references: list[dict[str, Any]] = []
         unresolved_refs: list[dict[str, Any]] = []
@@ -991,22 +984,98 @@ class CSharpPlugin(LanguagePlugin):
         if symbol_context and symbol_context.get("csharp_member_types"):
             member_types.update(symbol_context["csharp_member_types"])
         raw_local_members: list[tuple[str, str, str, str, list[str], dict[str, str]]] = []
-
         unit_ns = self._unit_csproj_usings(unit)
         unit_aliases: dict[str, str] = {}
 
-        raw_sibling_parsed: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
-        for srel, sib_src, sib_root in sibling_trees:
+        for sib in sibling_paths:
+            sib_rel = _rel_to(sib, repo_root)
+            try:
+                sib_src = sib.read_bytes()
+            except OSError:
+                continue
+            sib_tree = self._parser.parse(sib_src)
+            sib_root = sib_tree.root_node
+            sib_ns = _primary_namespace(sib_root, sib_src, "")
+            if sib_ns:
+                known_ns.add(sib_ns)
+            for tnode, tfq, tname, _current_ns in _walk_types(sib_root, sib_src):
+                type_kinds[tfq] = _TYPE_NODE_KINDS[tnode.type]
+                known_fqs.add(tfq)
+                type_by_name_sets.setdefault(tname, set()).add(tfq)
+                tbody = tnode.child_by_field_name("body")
+                for member in tbody.children if tbody is not None else ():
+                    if member.type in ("method_declaration", "constructor_declaration"):
+                        mname = _text(member.child_by_field_name("name"), sib_src).strip()
+                        if mname:
+                            known_fqs.add(f"{tfq}.{mname}")
             g_ns, g_ali = self._collect_global_usings(sib_root, sib_src)
             for ns in g_ns:
                 if ns not in unit_ns:
                     unit_ns.append(ns)
             unit_aliases.update(g_ali)
             sib_imp, sib_alias = self._collect_usings_only(sib_root, sib_src)
-            raw_sibling_parsed.append((srel, sib_src, sib_root, sib_imp, sib_alias))
+            sibling_using_entries.append((sib_rel, sib, sib_imp, sib_alias))
             raw_local_members.extend(self._collect_tree_member_types(sib_root, sib_src))
+            sib_is_test = is_test_path(sib_rel, csharp_test_dirs=csharp_test_dirs)
+            if not sib_is_test:
+                non_test_paths.append((sib_rel, sib))
+            for tnode, child_fq, _tname, current_ns in _walk_types(sib_root, sib_src):
+                if not sib_is_test:
+                    tbody = tnode.child_by_field_name("body")
+                    if tbody is not None:
+                        for member in tbody.children:
+                            if member.type == "method_declaration":
+                                mname = _text(member.child_by_field_name("name"), sib_src).strip()
+                                if mname and _has_refusal_pattern(member, sib_src):
+                                    refusal_methods.add(f"{child_fq}.{mname}")
+                if tnode.type == "class_declaration":
+                    _merge_class_meta(class_meta, child_fq, tnode, sib_src)
+                base_list = next((c for c in tnode.children if c.type == "base_list"), None)
+                for base_node in base_list.named_children if base_list is not None else ():
+                    raw_base = _base_type_name(base_node, sib_src)
+                    if raw_base:
+                        raw_base_entries.append(
+                            (
+                                True,
+                                sib_rel,
+                                child_fq,
+                                tnode.type,
+                                raw_base,
+                                current_ns,
+                                base_node.start_point[0] + 1,
+                                sib_imp,
+                                sib_alias,
+                            )
+                        )
+            keep_tree = False
+            if (
+                include_tests or not is_test_path(sib_rel, csharp_test_dirs=csharp_test_dirs)
+            ) and any(m in sib_src for m in route_conv_markers):
+                route_conv_raw.append((sib_rel, sib_src, sib_root, sib_imp, sib_alias))
+                keep_tree = True
+            if any(m in sib_src for m in mediatr_markers):
+                mediatr_raw.append((sib_rel, sib_src, sib_root, sib_imp, sib_alias))
+                keep_tree = True
+            if not is_test_path(sib_rel, csharp_test_dirs=csharp_test_dirs) and (
+                b"SubstituteApiVersionInUrl" in sib_src or b"SubstitutionFormat" in sib_src
+            ):
+                api_version_raw.append((sib_rel, sib_src, sib_root))
+                keep_tree = True
+            if not has_ext_in_ctx and b"this " in sib_src:
+                ext_method_raw.append((sib_root, sib_src))
+                keep_tree = True
+            if not keep_tree:
+                del sib_tree, sib_root, sib_src
 
-        raw_parsed_files: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
+        type_by_name = {name: sorted(fqs) for name, fqs in type_by_name_sets.items()}
+        known_ns.update(build_fqname_prefixes(known_fqs))
+
+        methods_by_type: dict[str, dict[str, str]] = {}
+        for fq in known_fqs:
+            if "." in fq:
+                owner, mname = fq.rsplit(".", 1)
+                methods_by_type.setdefault(owner, {})[mname] = fq
+
         for full_path in unit.files:
             rel_path = _rel_to(full_path, repo_root)
             try:
@@ -1014,82 +1083,109 @@ class CSharpPlugin(LanguagePlugin):
             except OSError:
                 continue
             tree = self._parser.parse(src)
-            g_ns, g_ali = self._collect_global_usings(tree.root_node, src)
+            root_node = tree.root_node
+            g_ns, g_ali = self._collect_global_usings(root_node, src)
             for ns in g_ns:
                 if ns not in unit_ns:
                     unit_ns.append(ns)
             unit_aliases.update(g_ali)
             imported_ns, aliases = self._extract_file_usings(
-                tree.root_node, src, rel_path, known_fqs, known_ns, references, unresolved_refs
+                root_node, src, rel_path, known_fqs, known_ns, references, unresolved_refs
             )
-            raw_parsed_files.append((rel_path, src, tree.root_node, imported_ns, aliases))
-            raw_local_members.extend(self._collect_tree_member_types(tree.root_node, src))
-
-        sibling_parsed: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
-        for srel, sib_src, sib_root, sib_imp, sib_alias in raw_sibling_parsed:
-            eff_sib_imp, eff_sib_alias = self._merge_unit_usings(
-                sib_imp, sib_alias, unit_ns, unit_aliases
-            )
-            sibling_parsed.append((srel, sib_src, sib_root, eff_sib_imp, eff_sib_alias))
-            for tnode, child_fq, _tname, current_ns in _walk_types(sib_root, sib_src):
-                if tnode.type == "class_declaration":
-                    _merge_class_meta(class_meta, child_fq, tnode, sib_src)
-                base_list = next((c for c in tnode.children if c.type == "base_list"), None)
-                for base_node in base_list.named_children if base_list is not None else ():
-                    raw_base = _base_type_name(base_node, sib_src)
-                    if raw_base:
-                        target_fq = self._resolve_base(
-                            raw_base,
-                            current_ns,
-                            eff_sib_imp,
-                            eff_sib_alias,
-                            known_fqs,
-                            type_by_name,
-                        )
-                        base_map.setdefault(child_fq, []).append(target_fq)
-
-        parsed_files: list[tuple[str, bytes, Node, list[str], dict[str, str]]] = []
-        for rel_path, src, root_node, imported_ns, aliases in raw_parsed_files:
-            eff_imp, eff_ali = self._merge_unit_usings(imported_ns, aliases, unit_ns, unit_aliases)
-            parsed_files.append((rel_path, src, root_node, eff_imp, eff_ali))
+            unit_file_entries.append((rel_path, full_path, imported_ns, aliases))
+            raw_local_members.extend(self._collect_tree_member_types(root_node, src))
+            file_is_test = is_test_path(rel_path, csharp_test_dirs=csharp_test_dirs)
+            if not file_is_test:
+                non_test_paths.append((rel_path, full_path))
             for tnode, child_fq, _tname, current_ns in _walk_types(root_node, src):
+                if not file_is_test:
+                    tbody = tnode.child_by_field_name("body")
+                    if tbody is not None:
+                        for member in tbody.children:
+                            if member.type == "method_declaration":
+                                mname = _text(member.child_by_field_name("name"), src).strip()
+                                if mname and _has_refusal_pattern(member, src):
+                                    refusal_methods.add(f"{child_fq}.{mname}")
                 if tnode.type == "class_declaration":
                     _merge_class_meta(class_meta, child_fq, tnode, src)
                 base_list = next((c for c in tnode.children if c.type == "base_list"), None)
                 for base_node in base_list.named_children if base_list is not None else ():
                     raw_base = _base_type_name(base_node, src)
-                    if not raw_base:
-                        continue
-                    target_fq = self._resolve_base(
-                        raw_base, current_ns, eff_imp, eff_ali, known_fqs, type_by_name
-                    )
-                    base_map.setdefault(child_fq, []).append(target_fq)
-                    tkind = type_kinds.get(target_fq)
-                    simple = target_fq.rsplit(".", 1)[-1]
-                    is_iface = tkind == "interface" or (
-                        tkind is None
-                        and len(simple) >= 2
-                        and simple[0] == "I"
-                        and simple[1].isupper()
-                    )
-                    rel_kind = (
-                        "implements"
-                        if is_iface and tnode.type != "interface_declaration"
-                        else "extends"
-                    )
-                    key = (child_fq, target_fq, rel_kind)
-                    if key not in seen_rels:
-                        seen_rels.add(key)
-                        relations.append(
-                            {
-                                "source_fqname": child_fq,
-                                "target_fqname": target_fq,
-                                "kind": rel_kind,
-                                "file_path": rel_path,
-                                "line": base_node.start_point[0] + 1,
-                                "tier": "tree-sitter",
-                            }
+                    if raw_base:
+                        raw_base_entries.append(
+                            (
+                                False,
+                                rel_path,
+                                child_fq,
+                                tnode.type,
+                                raw_base,
+                                current_ns,
+                                base_node.start_point[0] + 1,
+                                imported_ns,
+                                aliases,
+                            )
                         )
+            if not need_mediatr and any(tok in src for tok in _MEDIATR_DISPATCH_BYTES):
+                need_mediatr = True
+            keep_tree = False
+            if (
+                include_tests or not is_test_path(rel_path, csharp_test_dirs=csharp_test_dirs)
+            ) and any(m in src for m in route_conv_markers):
+                route_conv_raw.append((rel_path, src, root_node, imported_ns, aliases))
+                keep_tree = True
+            if any(m in src for m in mediatr_markers):
+                mediatr_raw.append((rel_path, src, root_node, imported_ns, aliases))
+                keep_tree = True
+            if not is_test_path(rel_path, csharp_test_dirs=csharp_test_dirs) and (
+                b"SubstituteApiVersionInUrl" in src or b"SubstitutionFormat" in src
+            ):
+                api_version_raw.append((rel_path, src, root_node))
+                keep_tree = True
+            if not has_ext_in_ctx and b"this " in src:
+                ext_method_raw.append((root_node, src))
+                keep_tree = True
+            if not keep_tree:
+                del tree, root_node, src
+
+        for (
+            is_sib,
+            rel_path,
+            child_fq,
+            tnode_type,
+            raw_base,
+            current_ns,
+            base_line,
+            raw_imp,
+            raw_ali,
+        ) in raw_base_entries:
+            eff_imp, eff_ali = self._merge_unit_usings(raw_imp, raw_ali, unit_ns, unit_aliases)
+            target_fq = self._resolve_base(
+                raw_base, current_ns, eff_imp, eff_ali, known_fqs, type_by_name
+            )
+            base_map.setdefault(child_fq, []).append(target_fq)
+            if is_sib:
+                continue
+            tkind = type_kinds.get(target_fq)
+            simple = target_fq.rsplit(".", 1)[-1]
+            is_iface = tkind == "interface" or (
+                tkind is None and len(simple) >= 2 and simple[0] == "I" and simple[1].isupper()
+            )
+            rel_kind = (
+                "implements" if is_iface and tnode_type != "interface_declaration" else "extends"
+            )
+            key = (child_fq, target_fq, rel_kind)
+            if key not in seen_rels:
+                seen_rels.add(key)
+                relations.append(
+                    {
+                        "source_fqname": child_fq,
+                        "target_fqname": target_fq,
+                        "kind": rel_kind,
+                        "file_path": rel_path,
+                        "line": base_line,
+                        "tier": "tree-sitter",
+                    }
+                )
 
         for owner_fq, mname, raw_t, m_ns, m_imp, m_ali in raw_local_members:
             eff_m_imp, eff_m_ali = self._merge_unit_usings(m_imp, m_ali, unit_ns, unit_aliases)
@@ -1098,10 +1194,13 @@ class CSharpPlugin(LanguagePlugin):
                 self._resolve_base(raw_t, m_ns, eff_m_imp, eff_m_ali, known_fqs, type_by_name),
             )
 
-        csharp_test_dirs = find_csharp_test_project_dirs(repo_root)
+        route_conv_merged = [
+            (r, s, rn, *self._merge_unit_usings(imp, ali, unit_ns, unit_aliases))
+            for r, s, rn, imp, ali in route_conv_raw
+        ]
         global_prefixes, group_convs = _collect_global_route_conventions(
             self,
-            [*parsed_files, *sibling_parsed],
+            route_conv_merged,
             base_map,
             known_fqs,
             type_by_name,
@@ -1109,25 +1208,26 @@ class CSharpPlugin(LanguagePlugin):
             include_tests=include_tests,
             csharp_test_dirs=csharp_test_dirs,
         )
+        route_conv_raw.clear()
+        route_conv_merged.clear()
 
         known_type_fqs: set[str] = set(type_kinds)
-        need_mediatr = any(
-            tok in rsrc for _, rsrc, *_ in parsed_files for tok in _MEDIATR_DISPATCH_BYTES
-        )
-        mediatr_markers = (b"IRequestHandler", b"INotificationHandler", b"IStreamRequestHandler")
         mediatr_handlers: dict[str, list[str]] = {}
         if need_mediatr:
+            seen_paths = [
+                (r, b"", None, [], {}) for r, *_ in (*unit_file_entries, *sibling_using_entries)
+            ]
             extra_trees = self._extra_unit_trees(
                 repo_root,
-                parsed_files,
-                sibling_parsed,
+                seen_paths,  # type: ignore[arg-type]
+                [],
                 symbol_context,
                 known_type_fqs,
                 mediatr_markers,
             )
             all_trees = [
-                (rnode, rsrc, imp, ali)
-                for _r, rsrc, rnode, imp, ali in (*parsed_files, *sibling_parsed)
+                (rnode, rsrc, *self._merge_unit_usings(imp, ali, unit_ns, unit_aliases))
+                for _r, rsrc, rnode, imp, ali in mediatr_raw
             ] + extra_trees
             for rnode, rsrc, imp, ali in all_trees:
                 if any(m in rsrc for m in mediatr_markers):
@@ -1143,23 +1243,29 @@ class CSharpPlugin(LanguagePlugin):
                         base_map,
                         mediatr_handlers,
                     )
+        mediatr_raw.clear()
+
         ext_methods: dict[str, list[tuple[str, str]]] = {}
-        if symbol_context and "csharp_ext_methods" in symbol_context:
-            ext_methods = symbol_context["csharp_ext_methods"]
+        if has_ext_in_ctx:
+            ext_methods = symbol_context["csharp_ext_methods"]  # type: ignore[index]
         else:
-            for _r, rsrc, rnode, _imp, _ali in (*parsed_files, *sibling_parsed):
+            for rnode, rsrc in ext_method_raw:
                 self._collect_extension_methods(
                     rnode, rsrc, known_fqs, known_type_fqs, type_by_name, ext_methods
                 )
+        ext_method_raw.clear()
 
-        substitute_api_version = _unit_substitutes_api_version_in_url(
-            [
-                (rel_path, src, root_node)
-                for rel_path, src, root_node, *_ in [*parsed_files, *sibling_parsed]
-                if not is_test_path(rel_path, csharp_test_dirs=csharp_test_dirs)
-            ],
-        )
-        for rel_path, src, root_node, imported_ns, aliases in parsed_files:
+        substitute_api_version = _unit_substitutes_api_version_in_url(api_version_raw)
+        api_version_raw.clear()
+
+        for rel_path, full_path, raw_imp, raw_ali in unit_file_entries:
+            try:
+                src = full_path.read_bytes()
+            except OSError:
+                continue
+            tree = self._parser.parse(src)
+            root_node = tree.root_node
+            imported_ns, aliases = self._merge_unit_usings(raw_imp, raw_ali, unit_ns, unit_aliases)
             cols = LineColumns(src)
             is_test = not include_tests and is_test_path(
                 rel_path, csharp_test_dirs=csharp_test_dirs
@@ -1330,26 +1436,11 @@ class CSharpPlugin(LanguagePlugin):
                 )
             )
 
-        unit_auth = _analyze_unit_auth(
-            [
-                (rel_path, src, root_node)
-                for rel_path, src, root_node, *_ in [*parsed_files, *sibling_parsed]
-                if not is_test_path(rel_path, csharp_test_dirs=csharp_test_dirs)
-            ],
+        unit_auth = (
+            _analyze_unit_auth(non_test_paths, self._parser)
+            if any(ep.get("kind") == "http" for ep in entrypoints)
+            else _UnitAuthView()
         )
-        method_nodes_by_fq: dict[str, tuple[Node, bytes]] = {}
-        for rel_path, src, root_node, *_ in [*parsed_files, *sibling_parsed]:
-            if is_test_path(rel_path, csharp_test_dirs=csharp_test_dirs):
-                continue
-            for tnode, tfq, _tname, _ns in _walk_types(root_node, src):
-                tbody = tnode.child_by_field_name("body")
-                if tbody is None:
-                    continue
-                for member in tbody.children:
-                    if member.type == "method_declaration":
-                        mname = _text(member.child_by_field_name("name"), src).strip()
-                        if mname:
-                            method_nodes_by_fq[f"{tfq}.{mname}"] = (member, src)
 
         infra_artifacts: list[dict[str, Any]] = []
         for ep in entrypoints:
@@ -1359,10 +1450,8 @@ class CSharpPlugin(LanguagePlugin):
             if ep.get("kind") == "http":
                 if ep_kind == "minimal" and not ep_auth_unproven:
                     sym_fq = str(ep.get("symbol_fqname") or "")
-                    if sym_fq in method_nodes_by_fq:
-                        m_node, m_src = method_nodes_by_fq[sym_fq]
-                        if _has_refusal_pattern(m_node, m_src):
-                            ep_auth_unproven = True
+                    if sym_fq in refusal_methods:
+                        ep_auth_unproven = True
                 if ep_kind == "controller" and not is_allow_anon:
                     extra_auth: list[str] = []
                     if unit_auth.controllers_require_auth:
@@ -2945,13 +3034,19 @@ def _check_auth_config_lambda(arg: Node | None, src: bytes, view: _UnitAuthView)
 
 
 def _analyze_unit_auth(
-    non_test_files: list[tuple[str, bytes, Node]],
+    non_test_paths: list[tuple[str, Path]],
+    parser: Parser,
 ) -> _UnitAuthView:
     """Assess whether this unit has a complete, non-refusing view of host auth & middleware."""
     view = _UnitAuthView()
     unit_types: dict[str, list[tuple[Node, bytes]]] = {}
     unit_ext_methods: set[str] = set()
-    for _rel, src, root in non_test_files:
+    for _rel, full_path in non_test_paths:
+        try:
+            src = full_path.read_bytes()
+        except OSError:
+            continue
+        root = parser.parse(src).root_node
         for tnode, _tfq, tname, _ns in _walk_types(root, src):
             unit_types.setdefault(tname, []).append((tnode, src))
             tbody = tnode.child_by_field_name("body")
@@ -2995,7 +3090,12 @@ def _analyze_unit_auth(
         "AddRazorPages",
     }
 
-    for rel, src, root in non_test_files:
+    for rel, full_path in non_test_paths:
+        try:
+            src = full_path.read_bytes()
+        except OSError:
+            continue
+        root = parser.parse(src).root_node
         fname = PurePosixPath(rel).name.lower()
         is_startup_file = fname in ("program.cs", "startup.cs")
         if is_startup_file:

@@ -225,3 +225,51 @@ def test_unchanged_fastpath_invalidation_and_doc_state_persistence(tmp_path: Pat
     state_after_doc = json.loads(cache_paths.state_json.read_text(encoding="utf-8"))
     diagram_hashes = state_after_doc.get("diagram_hashes", {})
     assert any(doc_name in k for k in diagram_hashes), diagram_hashes
+
+
+def test_caller_index_matches_linear_scan_nested_spans() -> None:
+    symbols = [
+        {
+            "fqname": "mod.Outer",
+            "kind": "class",
+            "file_path": "app.py",
+            "start_line": 1,
+            "end_line": 100,
+        },
+        {
+            "fqname": "mod.Outer.outer_fn",
+            "kind": "method",
+            "file_path": "app.py",
+            "start_line": 5,
+            "end_line": 60,
+        },
+        {
+            "fqname": "mod.Outer.outer_fn.inner_fn",
+            "kind": "function",
+            "file_path": "app.py",
+            "start_line": 15,
+            "end_line": 25,
+        },
+        {
+            "fqname": "mod.top_fn",
+            "kind": "function",
+            "file_path": "app.py",
+            "start_line": 70,
+            "end_line": 85,
+        },
+    ]
+    synths = [
+        {
+            "fqname": "mod.<module>",
+            "kind": "module",
+            "file_path": "app.py",
+            "start_line": 1,
+            "end_line": 120,
+        }
+    ]
+    indexed = build_caller_index(symbols, synths)
+    plain = dict(indexed)
+    for ln in range(1, 125):
+        got = resolve_enclosing_symbol(indexed, "app.py", ln)
+        exp = resolve_enclosing_symbol(plain, "app.py", ln)
+        assert (got["fqname"] if got else None) == (exp["fqname"] if exp else None), ln
