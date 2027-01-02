@@ -644,6 +644,8 @@ def test_search_masks_split_pem_comments_across_blocks_and_empty_lines(
     ]
     assert sum(len(line) for line in pem_lines) > DOCSTRING_LIMIT * 2
     empty_split_body = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA9988776655"
+    pem_begin = "-----BEGIN " + "PRIVATE KEY-----"
+    pem_end = "-----END " + "PRIVATE KEY-----"
     repo = tmp_path / "repo"
     (repo / "app").mkdir(parents=True)
     (repo / "app" / "__init__.py").write_text("", encoding="utf-8")
@@ -651,17 +653,17 @@ def test_search_masks_split_pem_comments_across_blocks_and_empty_lines(
         "\n".join(
             [
                 "# pem_long_marker key header",
-                "# -----BEGIN PRIVATE KEY-----",
+                f"# {pem_begin}",
                 *[f"# {line}" for line in pem_lines],
-                "# -----END PRIVATE KEY-----",
+                f"# {pem_end}",
                 "def load_long_pem() -> None:",
                 "    return None",
                 "",
                 "# pem_empty_marker key header",
-                "# -----BEGIN PRIVATE KEY-----",
+                f"# {pem_begin}",
                 "#",
                 f"# {empty_split_body}",
-                "# -----END PRIVATE KEY-----",
+                f"# {pem_end}",
                 "",
                 "# post_pem_visible_note remains searchable",
                 "def load_split_pem() -> None:",
