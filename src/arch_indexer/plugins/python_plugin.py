@@ -251,6 +251,7 @@ CLICK_MODULE = "click_module"
 HTTP_VERB_ATTRS = frozenset({"get", "post", "put", "delete", "patch", "options", "head"})
 RECEIVER_ROUTE_ATTRS = {
     "fastapi": HTTP_VERB_ATTRS | {"route", "api_route"},
+    "starlette": frozenset({"route"}),
     "flask": HTTP_VERB_ATTRS | {"route"},
     "flask_restx_api": frozenset({"route"}),
     "flask_restx_ns": frozenset({"route"}),
