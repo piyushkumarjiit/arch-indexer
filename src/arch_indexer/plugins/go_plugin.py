@@ -827,15 +827,35 @@ def _go_params(plist: Node | None, src: bytes) -> list[tuple[str, str]]:
     return out
 
 
+def _is_simple_go_literal(node: Node | None) -> bool:
+    if node is None:
+        return False
+    return node.type in (
+        "interpreted_string_literal",
+        "raw_string_literal",
+        "int_literal",
+        "float_literal",
+        "imaginary_literal",
+        "rune_literal",
+        "true",
+        "false",
+        "nil",
+    )
+
+
 def _unwrap_net_http_handler(node: Node | None, src: bytes) -> tuple[Node | None, list[Node]]:
-    """Unwrap ``LoggedIn(http.HandlerFunc(h))`` into ``(h, [LoggedIn(...)])``."""
+    """Unwrap ``LoggedIn(http.HandlerFunc(h))`` or ``requireLogin(h, false)``."""
     wrappers: list[Node] = []
     cur = node
     while cur is not None and cur.type == "call_expression":
         fn = cur.child_by_field_name("function")
         fn_txt = re.sub(r"\s+", "", _get_node_text(fn, src)) if fn is not None else ""
         ca = _arg_nodes(cur.child_by_field_name("arguments"))
-        if len(ca) != 1:
+        if not ca:
+            break
+        if len(ca) > 1 and (
+            _is_simple_go_literal(ca[0]) or not all(_is_simple_go_literal(a) for a in ca[1:])
+        ):
             break
         if fn_txt not in ("http.HandlerFunc", "http.Handler"):
             wrappers.append(cur)
@@ -2494,6 +2514,9 @@ class GoPlugin(LanguagePlugin):
         route_helpers = self._collect_route_helpers(
             context_parsed_files, internal_import_map, pkg_consts, include_tests
         )
+        dispatch_routers = self._collect_dispatch_routers(
+            context_parsed_files, internal_import_map, include_tests
+        )
 
         references: list[dict[str, Any]] = []
         unresolved_refs: list[dict[str, Any]] = []
@@ -2528,6 +2551,7 @@ class GoPlugin(LanguagePlugin):
                 fresh_root_factories=fresh_root_factories,
                 helper_handlers=helper_handlers,
                 pending_handlers=pending_handlers,
+                dispatch_routers=dispatch_routers,
             )
         if pending_handlers and extra_context_files:
             extra_by_rel = {item[0]: item for item in extra_context_files}
@@ -2622,12 +2646,14 @@ class GoPlugin(LanguagePlugin):
         eval_files: list[
             tuple[bytes, str, dict[str, str], dict[str, str], list[tuple[str, str, Node]]]
         ] = []
-        has_login_set = False
+        login_set_mods: set[str] = set()
+        mod_imports: dict[str, set[str]] = {}
+        fq_mod: dict[str, str] = {}
         for rel, src, root, mod in parsed_files:
-            if rel.endswith("_test.go"):
+            if rel.endswith("_test.go") or is_test_path(rel):
                 continue
             if _GO_LOGIN_SET.search(src):
-                has_login_set = True
+                login_set_mods.add(mod)
             imports: dict[str, str] = {}
             internal_imps: dict[str, str] = {}
             decls: list[tuple[str, str, Node]] = []
@@ -2647,15 +2673,276 @@ class GoPlugin(LanguagePlugin):
                     rtype = _receiver_type_name(top, src)
                     fq = ".".join(p for p in (mod, rtype, name) if p)
                     seen[fq] += 1
+                    fq_mod[fq] = mod
                     decls.append((fq, name, top))
                     if _go_refuses_strangers(top, src, imports):
                         found.add(fq)
+            mod_imports.setdefault(mod, set()).update(internal_imps.values())
             eval_files.append((src, mod, internal_imps, imports, decls))
-        if has_login_set:
-            return frozenset()
         ok, fwd = find_gin_guards(eval_files, max_depth=2)
         general_ok = find_go_login_guards(eval_files, max_depth=3)
-        return frozenset(fq for fq in (found | ok | fwd | general_ok) if seen[fq] == 1)
+        poisoned_mods: set[str] = set(login_set_mods)
+        if poisoned_mods:
+            changed = True
+            while changed:
+                changed = False
+                for m, imps in mod_imports.items():
+                    if m not in poisoned_mods and (imps & poisoned_mods):
+                        poisoned_mods.add(m)
+                        changed = True
+        return frozenset(
+            fq
+            for fq in (found | ok | fwd | general_ok)
+            if seen[fq] == 1 and fq_mod.get(fq, "") not in poisoned_mods
+        )
+
+    def _collect_dispatch_routers(
+        self,
+        parsed_files: list[tuple[str, bytes, Node, str]],
+        internal_import_map: Mapping[str, str],
+        include_tests: bool,
+    ) -> dict[str, tuple[str | None, list[tuple[str, str, str, str, str, int, int]]]]:
+        """Map dispatcher fqnames to ``(proven_guard_fq_or_none, entries)``."""
+        from arch_indexer.plugins.go_login_guard import _param_pairs as _go_param_pairs
+        from arch_indexer.plugins.go_login_guard import is_go_dispatcher_guard
+        from arch_indexer.plugins.go_login_guard import walk as _walk_nodes
+
+        tables: dict[
+            tuple[str, str],
+            tuple[str, bytes, str, list[tuple[Node | None, dict[str, Node] | Node]]],
+        ] = {}
+        eval_files: list[
+            tuple[bytes, str, dict[str, str], dict[str, str], list[tuple[str, str, Node]]]
+        ] = []
+        fn_list: list[tuple[str, str, str, Node, bytes, str, dict[str, str]]] = []
+        fn_by_fq: dict[str, tuple[str, str, Node, bytes, str, dict[str, str]]] = {}
+
+        for rel, src, root, mod in parsed_files:
+            if not include_tests and (rel.endswith("_test.go") or is_test_path(rel)):
+                continue
+            struct_field_order: dict[str, list[str]] = {}
+            for top in root.named_children:
+                if top.type == "type_declaration":
+                    for tspec in top.named_children:
+                        if tspec.type != "type_spec":
+                            continue
+                        tn = tspec.child_by_field_name("name")
+                        tv = tspec.child_by_field_name("type")
+                        if tn is not None and tv is not None and tv.type == "struct_type":
+                            tname = _get_node_text(tn, src).strip()
+                            fnames = _struct_field_names(tv, src)
+                            if tname and fnames:
+                                struct_field_order[tname] = fnames
+                                if mod:
+                                    struct_field_order[f"{mod}.{tname}"] = fnames
+            imports: dict[str, str] = {}
+            internal_imps: dict[str, str] = {}
+            decls: list[tuple[str, str, Node]] = []
+            for top in root.named_children:
+                if top.type == "import_declaration":
+                    for _spec, path, alias in self._collect_import_bindings(
+                        top, src, internal_import_map, internal_imps
+                    ):
+                        imports[alias or _default_pkg_ident(path)] = path
+                elif top.type == "var_declaration":
+                    for vspec in top.named_children:
+                        if vspec.type != "var_spec":
+                            continue
+                        vval = vspec.child_by_field_name("value")
+                        if vval is None:
+                            continue
+                        val_nodes = (
+                            list(vval.named_children) if vval.type == "expression_list" else [vval]
+                        )
+                        vnames = [
+                            _get_node_text(c, src).strip()
+                            for c in vspec.named_children
+                            if c.type == "identifier"
+                        ]
+                        for vname, rnode in zip(vnames, val_nodes, strict=False):
+                            if vname and vname != "_":
+                                tbl = _parse_dispatch_table(rnode, src, struct_field_order)
+                                if tbl is not None:
+                                    tables[(mod, vname)] = (rel, src, tbl[0], tbl[1])
+                elif top.type in ("function_declaration", "method_declaration"):
+                    name_node = top.child_by_field_name("name")
+                    name = _get_node_text(name_node or top, src).strip()
+                    rtype = _receiver_type_name(top, src)
+                    fq = ".".join(p for p in (mod, rtype, name) if p)
+                    decls.append((fq, name, top))
+                    fn_list.append((fq, mod, name, top, src, rel, internal_imps))
+                    fn_by_fq[fq] = (mod, name, top, src, rel, internal_imps)
+            eval_files.append((src, mod, internal_imps, imports, decls))
+
+        if not tables:
+            return {}
+
+        # Step 1: find lookup helpers `func getRouting(...)` that range over a table.
+        lookup_to_table: dict[tuple[str, str], tuple[str, str]] = {}
+        for _fq, mod, name, decl, src, _rel, _imps in fn_list:
+            body = decl.child_by_field_name("body")
+            if body is None:
+                continue
+            for n in _walk_nodes(body):
+                if n.type != "range_clause":
+                    continue
+                r_right = n.child_by_field_name("right")
+                if r_right is not None and r_right.type == "identifier":
+                    tname = _get_node_text(r_right, src).strip()
+                    if (mod, tname) in tables:
+                        lookup_to_table[(mod, name)] = (mod, tname)
+                        break
+
+        # Step 2: find http.HandlerFunc dispatchers using a lookup helper or table range.
+        _URL_FIELDS = ("Url", "URL", "Path", "Pattern", "Route", "Endpoint", "Uri", "URI")
+        _METHOD_FIELDS = ("Method", "HTTPMethod", "Verb")
+        _HANDLER_FIELDS = (
+            "execution",
+            "Handler",
+            "Func",
+            "Fn",
+            "Action",
+            "Callback",
+            "Run",
+            "Serve",
+        )
+
+        def _is_http_handler_sig(decl: Node, src: bytes) -> bool:
+            ps = _go_param_pairs(decl.child_by_field_name("parameters"), src)
+            return (
+                len(ps) == 2
+                and ps[0][1] == "http.ResponseWriter"
+                and ps[1][1] == "*http.Request"
+                and decl.child_by_field_name("result") is None
+            )
+
+        out: dict[str, tuple[str | None, list[tuple[str, str, str, str, str, int, int]]]] = {}
+        for fq, mod, _name, decl, src, _rel, _imps in fn_list:
+            body = decl.child_by_field_name("body")
+            if body is None or not _is_http_handler_sig(decl, src):
+                continue
+            tbl_key: tuple[str, str] | None = None
+            route_vars: set[str] = set()
+            for n in _walk_nodes(body):
+                if n.type == "range_clause":
+                    r_right = n.child_by_field_name("right")
+                    if r_right is not None and r_right.type == "identifier":
+                        tname = _get_node_text(r_right, src).strip()
+                        if (mod, tname) in tables:
+                            tbl_key = (mod, tname)
+                            break
+                elif n.type == "call_expression":
+                    fn_txt = re.sub(
+                        r"\s+", "", _get_node_text(n.child_by_field_name("function"), src)
+                    )
+                    if (mod, fn_txt) in lookup_to_table:
+                        tbl_key = lookup_to_table[(mod, fn_txt)]
+                        p = n.parent
+                        if p is not None and p.type == "expression_list" and p.parent is not None:
+                            lhs = p.parent.child_by_field_name("left")
+                            if lhs is not None:
+                                ids = [c for c in lhs.named_children if c.type == "identifier"]
+                                if ids:
+                                    route_vars.add(_get_node_text(ids[0], src).strip())
+            if tbl_key is None:
+                continue
+
+            tbl_rel, tbl_src, _tbl_kind, tbl_entries = tables[tbl_key]
+            dispatch_calls: set[str] = set()
+            if route_vars:
+                for n in _walk_nodes(body):
+                    if n.type == "call_expression":
+                        fn_txt = re.sub(
+                            r"\s+", "", _get_node_text(n.child_by_field_name("function"), src)
+                        )
+                        head, dot, _rest = fn_txt.partition(".")
+                        if dot and head in route_vars:
+                            dispatch_calls.add(fn_txt)
+
+            guard_fq = (
+                fq if is_go_dispatcher_guard(eval_files, fq, dispatch_calls, max_depth=3) else None
+            )
+            parsed_entries: list[tuple[str, str, str, str, str, int, int]] = []
+            for k_node, v_item in tbl_entries:
+                if not isinstance(v_item, dict):
+                    continue
+                url_str: str | None = (
+                    _unquote_go_string(k_node, tbl_src) if k_node is not None else None
+                )
+                for uf in _URL_FIELDS:
+                    if uf in v_item:
+                        url_str = _unquote_go_string(v_item[uf], tbl_src)
+                        if url_str:
+                            break
+                if not url_str:
+                    for val_n in v_item.values():
+                        cand = _unquote_go_string(val_n, tbl_src)
+                        if cand and cand.startswith("/"):
+                            url_str = cand
+                            break
+                if not url_str:
+                    continue
+                method_str = "ANY"
+                for mf in _METHOD_FIELDS:
+                    if mf in v_item:
+                        ms = _unquote_go_string(v_item[mf], tbl_src)
+                        if ms and ms.upper() in _HTTP_METHOD_VALUES:
+                            method_str = ms.upper()
+                            break
+                h_name = ""
+                h_fq = ""
+                entry_line = 1
+                entry_col = 1
+                for hf in _HANDLER_FIELDS:
+                    if hf in v_item:
+                        hn = v_item[hf]
+                        h_txt = re.sub(r"\s+", "", _get_node_text(hn, tbl_src))
+                        if h_txt:
+                            h_name = h_txt.rsplit(".", 1)[-1]
+                            h_fq = (
+                                f"{tbl_key[0]}.{h_txt}"
+                                if tbl_key[0] and "." not in h_txt
+                                else h_txt
+                            )
+                            entry_line = hn.start_point[0] + 1
+                            entry_col = hn.start_point[1] + 1
+                            break
+                if entry_line == 1 and v_item:
+                    first_n = next(iter(v_item.values()))
+                    entry_line = first_n.start_point[0] + 1
+                    entry_col = first_n.start_point[1] + 1
+                parsed_entries.append(
+                    (url_str, method_str, h_name, h_fq, tbl_rel, entry_line, entry_col)
+                )
+            if parsed_entries:
+                out[fq] = (guard_fq, parsed_entries)
+
+        # Step 3: 1-hop forwarders `func processApi(w, r) { api.Process(w, r) }`
+        for fq, mod, _name, decl, src, _rel, internal_imps in fn_list:
+            if fq in out or not _is_http_handler_sig(decl, src):
+                continue
+            body = decl.child_by_field_name("body")
+            if body is None:
+                continue
+            stmts = [c for c in body.named_children if c.type != "comment"]
+            if len(stmts) != 1 or stmts[0].type != "expression_statement":
+                continue
+            exprs = [c for c in stmts[0].named_children if c.type != "comment"]
+            if len(exprs) != 1 or exprs[0].type != "call_expression":
+                continue
+            fn_txt = re.sub(
+                r"\s+", "", _get_node_text(exprs[0].child_by_field_name("function"), src)
+            )
+            head, dot, rest = fn_txt.partition(".")
+            if dot and head in internal_imps:
+                target_fq = f"{internal_imps[head]}.{rest}"
+            elif not dot:
+                target_fq = f"{mod}.{fn_txt}" if mod else fn_txt
+            else:
+                target_fq = ""
+            if target_fq in out:
+                out[fq] = out[target_fq]
+        return out
 
     def _collect_context_parsed_files(
         self,
@@ -4279,6 +4566,10 @@ class GoPlugin(LanguagePlugin):
         fresh_root_factories: AbstractSet[str] = frozenset(),
         helper_handlers: dict[tuple[str, int, int], tuple[str, str]] | None = None,
         pending_handlers: list[tuple[dict[str, Any], tuple[str, int, int]]] | None = None,
+        dispatch_routers: dict[
+            str, tuple[str | None, list[tuple[str, str, str, str, str, int, int]]]
+        ]
+        | None = None,
     ) -> None:
         mount_graph = mount_graph or MountGraph()
         ret_types = ret_types or {}
@@ -5792,6 +6083,7 @@ class GoPlugin(LanguagePlugin):
                             ret_types=ret_types,
                             struct_embeds=struct_embeds,
                             fresh_root_factories=fresh_root_factories,
+                            dispatch_routers=dispatch_routers,
                             add_ep=add_ep,
                         )
 
@@ -5925,6 +6217,10 @@ class GoPlugin(LanguagePlugin):
         ret_types: dict[str, str] | None = None,
         struct_embeds: dict[str, list[str]] | None = None,
         fresh_root_factories: AbstractSet[str] = frozenset(),
+        dispatch_routers: dict[
+            str, tuple[str | None, list[tuple[str, str, str, str, str, int, int]]]
+        ]
+        | None = None,
         add_ep: Any,
     ) -> None:
         if not args:
@@ -6133,6 +6429,45 @@ class GoPlugin(LanguagePlugin):
                     auth_syms, proven_syms, framework=kind
                 )
                 conf = "exact"
+            if h_fq in (dispatch_routers or {}):
+                disp_guard, disp_entries = dispatch_routers[h_fq]  # type: ignore[index]
+                disp_auth_syms = list(auth_syms)
+                disp_proven_syms = list(proven_syms)
+                if disp_guard:
+                    if disp_guard not in disp_auth_syms:
+                        disp_auth_syms.append(disp_guard)
+                    if disp_guard not in disp_proven_syms:
+                        disp_proven_syms.append(disp_guard)
+                if not path_unknown and not cp.prefix_unknown and cp.login_decidable:
+                    disp_status, disp_reason = _go_auth_status_and_reason(
+                        disp_auth_syms, disp_proven_syms, framework=kind
+                    )
+                elif disp_proven_syms:
+                    disp_status, disp_reason = AUTH_STATUS_PROTECTED, None
+                else:
+                    disp_status, disp_reason = ep_auth_status, ep_auth_reason
+                base_prefix = route.rstrip("/") or "/"
+                for d_url, d_method, d_hname, d_hfq, d_rel, d_line, d_col in disp_entries:
+                    d_route = _join_route(base_prefix, d_url)
+                    if len(d_url) > 1 and d_url.endswith("/") and not d_route.endswith("/"):
+                        d_route += "/"
+                    add_ep(
+                        {
+                            "kind": "http",
+                            "name": d_hname or d_route,
+                            "method": d_method,
+                            "route_or_trigger": d_route,
+                            "file_path": d_rel,
+                            "line": d_line,
+                            "col": d_col,
+                            "symbol_fqname": d_hfq,
+                            "auth_symbols_json": json.dumps(disp_auth_syms),
+                            "auth_status": disp_status,
+                            "auth_status_reason": disp_reason,
+                            "confidence": conf,
+                        }
+                    )
+                continue
             for method in methods:
                 add_ep(
                     {

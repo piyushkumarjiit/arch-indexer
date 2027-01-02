@@ -13,6 +13,8 @@ import tarfile
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from arch_indexer import scip_pb2
 from arch_indexer.cli import EXIT_DELTA_DETECTED, EXIT_OK, main
 from arch_indexer.graph import load_graph
@@ -803,3 +805,126 @@ func (s *APIService) ListMemos() {}
         "proto.gen.api.MemoServiceServer",
         "implements",
     ) in impls
+
+
+@pytest.mark.parametrize(
+    ("public_bypass", "expected_status"),
+    [
+        (False, "protected"),
+        (True, "not_determined"),
+    ],
+)
+def test_go_dispatch_table_routes_and_conditional_negative_case(
+    tmp_path: Path, public_bypass: bool, expected_status: str
+) -> None:
+    repo = tmp_path / f"disp_{public_bypass}"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/disp\n\ngo 1.22\n", encoding="utf-8")
+    api_dir = repo / "internal" / "api"
+    api_dir.mkdir(parents=True)
+    bypass_code = (
+        "\tif routing.Public {\n\t\trouting.Continue(w, r)\n\t\treturn\n\t}\n"
+        if public_bypass
+        else ""
+    )
+    (api_dir / "routing.go").write_text(
+        """package api
+
+import "net/http"
+
+type apiRoute struct {
+	Url       string
+	Public    bool
+	execution func(w http.ResponseWriter, r *http.Request)
+}
+
+func (rt apiRoute) Continue(w http.ResponseWriter, r *http.Request) {
+	rt.execution(w, r)
+}
+
+var routes = []apiRoute{
+	{Url: "/info/version", execution: apiVersion},
+	{Url: "/files/download/", execution: apiDownload},
+	{Url: "/files/delete", execution: apiDelete},
+}
+
+func getRouting(url string) (apiRoute, bool) {
+	for _, route := range routes {
+		if route.Url == url {
+			return route, true
+		}
+	}
+	return apiRoute{}, false
+}
+
+func apiVersion(w http.ResponseWriter, r *http.Request) {}
+func apiDownload(w http.ResponseWriter, r *http.Request) {}
+func apiDelete(w http.ResponseWriter, r *http.Request) {}
+""",
+        encoding="utf-8",
+    )
+    (api_dir / "api.go").write_text(
+        f"""package api
+
+import (
+	"net/http"
+	"strings"
+)
+
+func sendError(w http.ResponseWriter, code int, msg string) {{
+	w.WriteHeader(code)
+	_, _ = w.Write([]byte(msg))
+}}
+
+func isAuthorised(r *http.Request) bool {{
+	return r.Header.Get("apikey") != ""
+}}
+
+func Process(w http.ResponseWriter, r *http.Request) {{
+	u := strings.Replace(r.URL.Path, "/api", "", 1)
+	routing, ok := getRouting(u)
+	if !ok {{
+		sendError(w, http.StatusBadRequest, "bad")
+		return
+	}}
+{bypass_code}\tif !isAuthorised(r) {{
+		sendError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}}
+	routing.Continue(w, r)
+}}
+""",
+        encoding="utf-8",
+    )
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+	"net/http"
+	"example.com/disp/internal/api"
+)
+
+func processApi(w http.ResponseWriter, r *http.Request) {
+	api.Process(w, r)
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/", processApi)
+	http.ListenAndServe(":8080", mux)
+}
+""",
+        encoding="utf-8",
+    )
+
+    plugin = GoPlugin()
+    unit = plugin.detect(repo)[0]
+    res = plugin.index_unit_tier2(unit)
+    eps = {ep["route_or_trigger"]: ep for ep in res.entrypoints if ep["kind"] == "http"}
+    assert "/api/info/version" in eps
+    assert "/api/files/download/" in eps
+    assert "/api/files/delete" in eps
+    assert "/api/" not in eps
+    assert eps["/api/info/version"]["symbol_fqname"] == "internal.api.apiVersion"
+    assert eps["/api/info/version"]["auth_status"] == expected_status
+    assert eps["/api/files/delete"]["auth_status"] == expected_status
