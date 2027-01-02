@@ -2709,7 +2709,9 @@ class GoPlugin(LanguagePlugin):
 
         tables: dict[
             tuple[str, str],
-            tuple[str, bytes, str, list[tuple[Node | None, dict[str, Node] | Node]]],
+            tuple[
+                str, bytes, str, list[tuple[Node | None, dict[str, Node] | Node]], dict[str, str]
+            ],
         ] = {}
         eval_files: list[
             tuple[bytes, str, dict[str, str], dict[str, str], list[tuple[str, str, Node]]]
@@ -2763,7 +2765,13 @@ class GoPlugin(LanguagePlugin):
                             if vname and vname != "_":
                                 tbl = _parse_dispatch_table(rnode, src, struct_field_order)
                                 if tbl is not None:
-                                    tables[(mod, vname)] = (rel, src, tbl[0], tbl[1])
+                                    tables[(mod, vname)] = (
+                                        rel,
+                                        src,
+                                        tbl[0],
+                                        tbl[1],
+                                        internal_imps,
+                                    )
                 elif top.type in ("function_declaration", "method_declaration"):
                     name_node = top.child_by_field_name("name")
                     name = _get_node_text(name_node or top, src).strip()
@@ -2847,7 +2855,7 @@ class GoPlugin(LanguagePlugin):
             if tbl_key is None:
                 continue
 
-            tbl_rel, tbl_src, _tbl_kind, tbl_entries = tables[tbl_key]
+            tbl_rel, tbl_src, _tbl_kind, tbl_entries, tbl_imps = tables[tbl_key]
             dispatch_calls: set[str] = set()
             if route_vars:
                 for n in _walk_nodes(body):
@@ -2899,11 +2907,13 @@ class GoPlugin(LanguagePlugin):
                         h_txt = re.sub(r"\s+", "", _get_node_text(hn, tbl_src))
                         if h_txt:
                             h_name = h_txt.rsplit(".", 1)[-1]
-                            h_fq = (
-                                f"{tbl_key[0]}.{h_txt}"
-                                if tbl_key[0] and "." not in h_txt
-                                else h_txt
-                            )
+                            head, dot, rest = h_txt.partition(".")
+                            if dot and head in tbl_imps:
+                                h_fq = f"{tbl_imps[head]}.{rest}"
+                            elif not dot and tbl_key[0]:
+                                h_fq = f"{tbl_key[0]}.{h_txt}"
+                            else:
+                                h_fq = h_txt
                             entry_line = hn.start_point[0] + 1
                             entry_col = hn.start_point[1] + 1
                             break

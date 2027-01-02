@@ -928,3 +928,77 @@ func main() {
     assert eps["/api/info/version"]["symbol_fqname"] == "internal.api.apiVersion"
     assert eps["/api/info/version"]["auth_status"] == expected_status
     assert eps["/api/files/delete"]["auth_status"] == expected_status
+
+
+def test_go_dispatch_table_resolves_imported_handler_fqname(tmp_path: Path) -> None:
+    repo = tmp_path / "disp_imp"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/dispimp\n\ngo 1.22\n", encoding="utf-8")
+    handlers_dir = repo / "internal" / "handlers"
+    handlers_dir.mkdir(parents=True)
+    (handlers_dir / "users.go").write_text(
+        """package handlers
+
+import "net/http"
+
+func GetUser(w http.ResponseWriter, r *http.Request) {}
+""",
+        encoding="utf-8",
+    )
+    api_dir = repo / "internal" / "api"
+    api_dir.mkdir(parents=True)
+    (api_dir / "routing.go").write_text(
+        """package api
+
+import (
+	"net/http"
+	h "example.com/dispimp/internal/handlers"
+)
+
+type apiRoute struct {
+	Url       string
+	execution func(w http.ResponseWriter, r *http.Request)
+}
+
+var routes = []apiRoute{
+	{Url: "/users/get", execution: h.GetUser},
+}
+
+func Process(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") == "" {
+		http.Error(w, "no", http.StatusUnauthorized)
+		return
+	}
+	for _, rt := range routes {
+		if rt.Url == r.URL.Path {
+			rt.execution(w, r)
+			return
+		}
+	}
+}
+""",
+        encoding="utf-8",
+    )
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+	"net/http"
+	"example.com/dispimp/internal/api"
+)
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/", api.Process)
+	http.ListenAndServe(":8080", mux)
+}
+""",
+        encoding="utf-8",
+    )
+
+    plugin = GoPlugin()
+    unit = plugin.detect(repo)[0]
+    res = plugin.index_unit_tier2(unit)
+    eps = {ep["route_or_trigger"]: ep for ep in res.entrypoints if ep["kind"] == "http"}
+    assert "/api/users/get" in eps
+    assert eps["/api/users/get"]["symbol_fqname"] == "internal.handlers.GetUser"

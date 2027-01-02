@@ -1066,3 +1066,35 @@ def test_handlerfunc_multiarg_positive_auth_wrapper_protected(tmp_path: Path) ->
     }
     statuses = _index_gin_guard(tmp_path, "hf_multiarg", files)
     assert statuses["/admin"] == AUTH_STATUS_PROTECTED
+
+
+def test_top_level_non_refusal_call_does_not_mask_conditional_next_bypass(tmp_path: Path) -> None:
+    """A harmless call before an auth check must not suppress flagging next() inside the refusal."""
+    files = {
+        "go.mod": "module example.com/precall\n\ngo 1.22\n",
+        "main.go": (
+            'package main\nimport "net/http"\n'
+            "func isAuth(r *http.Request) bool {\n"
+            '\treturn r.Header.Get("Authorization") != ""\n'
+            "}\n"
+            "func Require(next http.Handler) http.Handler {\n"
+            "\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n"
+            "\t\t_ = r.URL.Query()\n"
+            "\t\tif !isAuth(r) {\n"
+            '\t\t\thttp.Error(w, "no", http.StatusUnauthorized)\n'
+            "\t\t\tnext.ServeHTTP(w, r)\n"
+            "\t\t\treturn\n"
+            "\t\t}\n"
+            "\t\tnext.ServeHTTP(w, r)\n"
+            "\t})\n"
+            "}\n"
+            "func secretHandler(w http.ResponseWriter, r *http.Request) {}\n"
+            "func main() {\n"
+            "\tmux := http.NewServeMux()\n"
+            '\tmux.Handle("/secret", Require(http.HandlerFunc(secretHandler)))\n'
+            '\thttp.ListenAndServe(":8080", mux)\n'
+            "}\n"
+        ),
+    }
+    statuses = _index_gin_guard(tmp_path, "precall_bypass", files)
+    assert statuses["/secret"] == AUTH_STATUS_NOT_DETERMINED

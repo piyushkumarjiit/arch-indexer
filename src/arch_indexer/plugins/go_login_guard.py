@@ -1363,8 +1363,8 @@ def _analyze_guard_body(
                                         refusal_count = ref_before
                                     else:
                                         local_refused = True
-                    if not in_conditional:
-                        top_level_refused = True
+                                        if not in_conditional:
+                                            top_level_refused = True
                 elif sub.type == "return_statement":
                     for rv in _returned(sub):
                         if if_depth < 2 and _is_refusal_expr(
@@ -1372,8 +1372,8 @@ def _analyze_guard_body(
                         ):
                             refusal_count += 1
                             local_refused = True
-                    if not in_conditional:
-                        top_level_refused = True
+                            if not in_conditional:
+                                top_level_refused = True
 
     scan_node(body, f, ctx_names, next_name, 0, {f.fq}, 0, False)
     if fw == "gin" and saw_jwt_verifier:
