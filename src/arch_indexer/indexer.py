@@ -1173,6 +1173,20 @@ def _promote_impacted_dependents(
                 plan.tier2_definitions = plan.plugin.extract_definitions(sub_unit)
 
 
+def _build_unit_fts_rows(
+    plan: _UnitPlan,
+    res: IndexResult,
+    repo_root: Path,
+    language_owned_paths: set[str],
+) -> list[tuple[str, str, str, str, str, int]]:
+    fts_files = (
+        [f for f in res.files if str(f.get("path") or "") not in language_owned_paths]
+        if plan.plugin.name == "infra" and language_owned_paths
+        else res.files
+    )
+    return build_fts_rows_for_unit(repo_root, fts_files, res.symbols)
+
+
 def _execute_tier1_plans(
     plans: list[_UnitPlan],
     limits: dict[str, Any],
@@ -1180,6 +1194,7 @@ def _execute_tier1_plans(
     *,
     max_parallel_units: int,
     repo_root: Path,
+    language_owned_paths: set[str],
 ) -> dict[int, IndexResult | FallbackSignal]:
     """Execute Tier 1 indexing for planned full units, bounded by ``max_parallel_units``."""
     tier1_indices = [idx for idx, plan in enumerate(plans) if plan.action == "full_unit"]
@@ -1203,7 +1218,7 @@ def _execute_tier1_plans(
             definitions=plan.tier2_definitions,
         )
         if isinstance(res, IndexResult):
-            res.code_search_rows = build_fts_rows_for_unit(repo_root, res.files, res.symbols)
+            res.code_search_rows = _build_unit_fts_rows(plan, res, repo_root, language_owned_paths)
         return res
 
     results: dict[int, IndexResult | FallbackSignal] = {}
@@ -1226,6 +1241,7 @@ def _execute_tier2_plans(
     include_tests: bool,
     max_workers: int,
     repo_root: Path,
+    language_owned_paths: set[str],
 ) -> dict[int, IndexResult]:
     """Execute Tier 2 tree-sitter extraction in parallel for fallback and partial units."""
     jobs: list[tuple[int, _UnitPlan, IndexUnit]] = []
@@ -1254,7 +1270,7 @@ def _execute_tier2_plans(
             definitions=plan.tier2_definitions,
             include_tests=include_tests,
         )
-        res.code_search_rows = build_fts_rows_for_unit(repo_root, res.files, res.symbols)
+        res.code_search_rows = _build_unit_fts_rows(plan, res, repo_root, language_owned_paths)
         return res
 
     ordered_results = parallel_map_ordered(
@@ -2252,12 +2268,26 @@ def run_index(
     # Spec 7.2: exit 4 only for --offline with --strict-tier1, and only when a
     # required Tier 1 indexer is missing (plugins without one, e.g. infra, never fail).
     # Only planned units are resolved, and index.db stays untouched on failure.
+    resolved_target_repo = target_repo.resolve()
+    language_owned_paths: set[str] = set()
+    for plan in unit_plans:
+        if plan.plugin.name == "infra":
+            continue
+        for full_path in plan.path_by_rel.values():
+            try:
+                language_owned_paths.add(
+                    full_path.resolve().relative_to(resolved_target_repo).as_posix()
+                )
+            except ValueError:
+                language_owned_paths.add(str(full_path))
+
     tier1_results = _execute_tier1_plans(
         unit_plans,
         limits,
         symbol_context,
         max_parallel_units=max_parallel_units,
         repo_root=target_repo,
+        language_owned_paths=language_owned_paths,
     )
     if strict_tier1_any or (offline and strict_tier1):
         for idx, plan in enumerate(unit_plans):
@@ -2297,6 +2327,7 @@ def run_index(
         include_tests=include_tests,
         max_workers=tier2_workers,
         repo_root=target_repo,
+        language_owned_paths=language_owned_paths,
     )
     tier2_extract_sec = round(max(0.0, time.perf_counter() - t_tier2), 6)
 
