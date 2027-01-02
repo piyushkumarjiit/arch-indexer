@@ -4979,6 +4979,7 @@ class PythonPlugin(LanguagePlugin):
             include_tests,
             tuple((p, records[p].get("sha256", "")) for p in sorted(records)),
         )
+        unit_paths = {r["path"] for r in file_records}
         with self._mount_lock:
             cached = self._mount_cache.get(key)
             if cached is not None:
@@ -4996,13 +4997,15 @@ class PythonPlugin(LanguagePlugin):
                     except OSError:
                         continue
                     if (
-                        b"include_router" not in src_bytes
+                        rel_path not in unit_paths
+                        and b"include_router" not in src_bytes
                         and b"register_blueprint" not in src_bytes
                         and b"add_namespace" not in src_bytes
                         and b"init_app" not in src_bytes
                         and b"Api(" not in src_bytes
                         and b"add_subapp" not in src_bytes
                         and b"add_router" not in src_bytes
+                        and b"add_routes" not in src_bytes
                         and not (
                             b"django" in src_bytes
                             and (b"urlpatterns" in src_bytes or b"include" in src_bytes)

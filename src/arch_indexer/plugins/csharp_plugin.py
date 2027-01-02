@@ -3041,12 +3041,14 @@ def _analyze_unit_auth(
     view = _UnitAuthView()
     unit_types: dict[str, list[tuple[Node, bytes]]] = {}
     unit_ext_methods: set[str] = set()
-    for _rel, full_path in non_test_paths:
+    parsed_files: list[tuple[str, bytes, Node]] = []
+    for rel, full_path in non_test_paths:
         try:
             src = full_path.read_bytes()
         except OSError:
             continue
         root = parser.parse(src).root_node
+        parsed_files.append((rel, src, root))
         for tnode, _tfq, tname, _ns in _walk_types(root, src):
             unit_types.setdefault(tname, []).append((tnode, src))
             tbody = tnode.child_by_field_name("body")
@@ -3090,12 +3092,7 @@ def _analyze_unit_auth(
         "AddRazorPages",
     }
 
-    for rel, full_path in non_test_paths:
-        try:
-            src = full_path.read_bytes()
-        except OSError:
-            continue
-        root = parser.parse(src).root_node
+    for rel, src, root in parsed_files:
         fname = PurePosixPath(rel).name.lower()
         is_startup_file = fname in ("program.cs", "startup.cs")
         if is_startup_file:

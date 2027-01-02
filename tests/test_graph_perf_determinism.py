@@ -269,6 +269,18 @@ def test_caller_index_matches_linear_scan_nested_spans() -> None:
     ]
     indexed = build_caller_index(symbols, synths)
     plain = dict(indexed)
+    expected_oracle = {
+        3: "mod.Outer",
+        10: "mod.Outer.outer_fn",
+        20: "mod.Outer.outer_fn.inner_fn",
+        40: "mod.Outer.outer_fn",
+        75: "mod.top_fn",
+        110: "mod.<module>",
+        122: None,
+    }
+    for ln, exp_fq in expected_oracle.items():
+        got = resolve_enclosing_symbol(indexed, "app.py", ln)
+        assert (got["fqname"] if got else None) == exp_fq, ln
     for ln in range(1, 125):
         got = resolve_enclosing_symbol(indexed, "app.py", ln)
         exp = resolve_enclosing_symbol(plain, "app.py", ln)

@@ -497,7 +497,6 @@ def _parse_python_bindings(
         if node.named_child_count > 0 and node.type not in (
             "import_statement",
             "import_from_statement",
-            "string",
         ):
             for child in reversed(node.named_children):
                 if child.named_child_count > 0:
