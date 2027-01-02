@@ -5791,8 +5791,7 @@ class PythonPlugin(LanguagePlugin):
             mw_unresolved_reason: str | None = None
             if recv_kind in ("fastapi", "starlette", "flask", "flask_restx_api", "flask_restx_ns"):
                 bad_exc = (
-                    recv_kind in ("fastapi", "starlette")
-                    and resolver.fastapi.bad_exception_handler
+                    recv_kind in ("fastapi", "starlette") and resolver.fastapi.bad_exception_handler
                 )
                 for reg in resolver.mount_chain_middlewares(
                     module_name, receiver, func_scope=func_scope, chain=mount_chain
