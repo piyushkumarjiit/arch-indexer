@@ -2826,7 +2826,17 @@ class GoPlugin(LanguagePlugin):
                         tname = _get_node_text(r_right, src).strip()
                         if (mod, tname) in tables:
                             tbl_key = (mod, tname)
-                            break
+                            lhs = n.child_by_field_name("left")
+                            if lhs is not None:
+                                ids = (
+                                    [c for c in lhs.named_children if c.type == "identifier"]
+                                    if lhs.type == "expression_list"
+                                    else ([lhs] if lhs.type == "identifier" else [])
+                                )
+                                if len(ids) >= 2:
+                                    val_name = _get_node_text(ids[1], src).strip()
+                                    if val_name and val_name != "_":
+                                        route_vars.add(val_name)
                 elif n.type == "call_expression":
                     fn_txt = re.sub(
                         r"\s+", "", _get_node_text(n.child_by_field_name("function"), src)

@@ -1143,3 +1143,65 @@ func main() {
     eps = {ep["route_or_trigger"]: ep for ep in res.entrypoints if ep["kind"] == "http"}
     assert "/api/users/get" in eps
     assert eps["/api/users/get"]["auth_status"] == "not_determined"
+
+
+def test_go_dispatch_guard_range_before_refusal_not_determined(tmp_path: Path) -> None:
+    repo = tmp_path / "disp_range_before_refusal"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/disprange\n\ngo 1.22\n", encoding="utf-8")
+    (repo / "api").mkdir()
+    (repo / "api" / "dispatch.go").write_text(
+        """package api
+
+import "net/http"
+
+type routeEntry struct {
+	Url       string
+	execution func(w http.ResponseWriter, r *http.Request)
+}
+
+var routes = []routeEntry{
+	{Url: "/users/get", execution: getUser},
+}
+
+func getUser(w http.ResponseWriter, r *http.Request) {}
+
+func Dispatch(w http.ResponseWriter, r *http.Request) {
+	for _, rt := range routes {
+		if rt.Url == r.URL.Path {
+			rt.execution(w, r)
+			return
+		}
+	}
+	if r.Header.Get("Authorization") == "" {
+		http.Error(w, "no", http.StatusUnauthorized)
+		return
+	}
+	http.NotFound(w, r)
+}
+""",
+        encoding="utf-8",
+    )
+    (repo / "main.go").write_text(
+        """package main
+
+import (
+	"net/http"
+	"example.com/disprange/api"
+)
+
+func main() {
+	mux := http.NewServeMux()
+	mux.Handle("/api/", http.HandlerFunc(api.Dispatch))
+	http.ListenAndServe(":8080", mux)
+}
+""",
+        encoding="utf-8",
+    )
+
+    plugin = GoPlugin()
+    unit = plugin.detect(repo)[0]
+    res = plugin.index_unit_tier2(unit)
+    eps = {ep["route_or_trigger"]: ep for ep in res.entrypoints if ep["kind"] == "http"}
+    assert "/api/users/get" in eps
+    assert eps["/api/users/get"]["auth_status"] == "not_determined"

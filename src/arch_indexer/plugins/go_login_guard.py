@@ -1256,7 +1256,19 @@ def _analyze_guard_body(
                 )
                 continue
 
-            if st.type in ("for_statement", "select_statement", "defer_statement", "go_statement"):
+            if st.type == "for_statement":
+                if dispatch_calls:
+                    for sub in walk(st, skip_types=("func_literal",)):
+                        if sub.type == "call_expression" and _is_next_call(
+                            sub, cur_fn.src, fw, cur_ctx, cur_next, dispatch_calls
+                        ):
+                            if not local_refused or (
+                                depth == 0 and in_conditional and not top_level_refused
+                            ):
+                                saw_bad_next = True
+                continue
+
+            if st.type in ("select_statement", "defer_statement", "go_statement"):
                 continue
 
             if (
