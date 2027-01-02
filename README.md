@@ -5,7 +5,7 @@
 ## How it works
 
 1. **Index (no AI, fast and local).** Detects languages, runs `arch-indexer toolchain ensure` automatically (unless `--offline` is passed) to install pinned indexers, and builds `<cache>/repos/<id>/index.db` plus `docs/graph.json`. Uses Tier 1 SCIP when resolvable (Python, TypeScript, Java Maven/Gradle, Go, and C# or Rust when a host-installed `scip-dotnet` or `rust-analyzer` is found) with a no-build Tier 2 `tree-sitter` fallback, alongside declarative route packs (`src/arch_indexer/rules/routes.toml`), OpenAPI 3.x / Swagger 2.x specs, Protobuf `google.api.http` + ConnectRPC/gRPC definitions, and infra manifests (Dockerfiles, Compose/Kubernetes, Terraform, SQL).
-2. **Coding-Agent Truth & MCP (no AI, fast local queries).** Run `arch-indexer init` to configure local stdio MCP (`arch-indexer mcp`, exposing 14 read-only tools over `index.db` and `docs/graph.json`), `query arch-map` for a token-budgeted architecture map, and `query def|refs|reach|flow-trace` for exact symbol and call-chain lookups.
+2. **Coding-Agent Truth & MCP (no AI, fast local queries).** Run `arch-indexer init` to configure local stdio MCP (`arch-indexer mcp`, exposing 15 read-only tools over `index.db` and `docs/graph.json`), `query arch-map` for a token-budgeted architecture map, and `query def|refs|reach|flow-trace` for exact symbol and call-chain lookups.
 3. **Zero-LLM PR Gate & CI.** `arch-indexer pr-check` computes base-vs-head architectural diffs, blast radius, and sticky Markdown PR comments (plus JSON and SARIF 2.1.0), while `check-arch` enforces forbidden dependencies and module cycle rules.
 4. **AppSec & API Discovery.** `query inventory` lists discovered entrypoints, auth guards, and reachable data-store/external sinks; `export openapi` emits deterministic OpenAPI 3.1.0 YAML/JSON; `check-arch`, `pr-check`, and opt-in `dataflow` (Opengrep/Joern) emit SARIF 2.1.0.
 5. **Interactive Viewer & Verifiable Docs Layer.** `index` writes `docs/arch/` bundles and an offline `docs/flow-viewer.html` (with optional `trace ingest` runtime overlays). When driven by an external orchestrator (or via opt-in `docs generate`), `plan`, `assemble`, `describe`, `verify-claims`, `check-citations`, `check-mermaid`, and `check-style` produce citation-verified `DESIGN.md` and `USER_GUIDE.md`.
@@ -43,6 +43,7 @@ arch-indexer query [<repo>] coverage [--docs-dir docs] [--json]
 arch-indexer query [<repo>] frameworks [--format text|json|markdown]
 arch-indexer query [<repo>] arch-map [--max-tokens 2000] [--focus <prefix>] [--include-tests] [--docs-dir docs] [--json]
 arch-indexer query [<repo>] inventory [--kind <k>[,<k>...]] [--unauthenticated-only] [--mutating-only] [--datastore <id>] [--max-depth 6] [--format text|json|csv] [--limit 100] [--include-tests]
+arch-indexer query [<repo>] search <query> [--limit 20] [--kind <k>[,<k>...]] [--include-tests] [--json]
 
 # Deterministic OpenAPI 3.1.0 specification export from indexed routes, auth guards, and boundaries
 arch-indexer export openapi <repo> [--out <path>] [--format yaml|json] [--title <str>] \
@@ -118,7 +119,7 @@ arch-indexer docs generate /path/to/repo [--provider openai|gemini|anthropic] [-
 
 ### MCP Server Setup
 
-`arch-indexer mcp` runs a local, read-only newline-delimited JSON-RPC 2.0 stdio MCP server over `index.db` and `docs/graph.json` (no network listener). It exposes `def`, `refs`, `reach`, `blast_radius`, `flow_trace`, `architecture_violations`, `dead_routes`, `entrypoints`, `file_symbols`, `module_summary`, `units`, `coverage`, `arch_map`, and `api_inventory`, plus `runtime_spans` and `runtime_summary` once `debug listen` has recorded runtime spans for the repository.
+`arch-indexer mcp` runs a local, read-only newline-delimited JSON-RPC 2.0 stdio MCP server over `index.db` and `docs/graph.json` (no network listener). It exposes `def`, `refs`, `reach`, `blast_radius`, `flow_trace`, `architecture_violations`, `dead_routes`, `entrypoints`, `file_symbols`, `module_summary`, `units`, `coverage`, `arch_map`, `api_inventory`, and `search_code`, plus `runtime_spans` and `runtime_summary` once `debug listen` has recorded runtime spans for the repository.
 
 Run `arch-indexer init [<repo>]` to merge-configure MCP for detected tools (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.codex/config.toml`; fallback `claude`) without overwriting sibling servers. Pass `--agents-md` / `--claude-md` to insert a managed `<!-- arch-indexer:start/end -->` quick-reference block, `--dry-run` to preview, `--check` to exit `3` on drift, or `--index` to download missing SCIP indexers and run `index` (pass `--offline` to skip downloads and run `index --offline`).
 
