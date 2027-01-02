@@ -343,3 +343,54 @@ def test_search_does_not_truncate_behind_many_filtered_rows(tmp_path: Path) -> N
         res_no_tests = search_code(store.conn, "common", include_tests=False, limit=5)
         assert res_no_tests["count"] == 1
         assert res_no_tests["results"][0]["file_path"] == "app/common_router.py"
+
+
+def test_search_masks_secrets_in_cli_and_mcp_snippets(tmp_path: Path, capsys) -> None:
+    aws_key = "AKIA" + "IOSFODNN7EXAMPLE"
+    gh_tok = "ghp_" + "1234567890abcdefghij123456"
+    repo = tmp_path / "repo"
+    (repo / "app").mkdir(parents=True)
+    (repo / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "app" / "secrets_note.py").write_text(
+        f"# Rotate legacy credential {aws_key} and token {gh_tok} soon\n"
+        "def rotate_credentials() -> None:\n"
+        "    return None\n",
+        encoding="utf-8",
+    )
+    cache_dir = tmp_path / "cache"
+    docs_dir = str(tmp_path / "docs")
+    assert run_index(repo, cache_dir=cache_dir, docs_dir=docs_dir, tier2_only=True) in (
+        EXIT_OK,
+        EXIT_DELTA_DETECTED,
+    )
+
+    capsys.readouterr()
+    rc = main(
+        [
+            "query",
+            str(repo),
+            "search",
+            "Rotate legacy credential",
+            "--json",
+            "--cache-dir",
+            str(cache_dir),
+        ]
+    )
+    assert rc == EXIT_OK
+    cli_payload = json.loads(capsys.readouterr().out)
+    assert cli_payload["count"] >= 1
+    cli_snip = cli_payload["results"][0]["snippet"]
+    assert aws_key not in cli_snip
+    assert gh_tok not in cli_snip
+    assert "[REDACTED]" in cli_snip
+
+    handlers = ReadOnlyMcpHandlers(repo, cache_dir=cache_dir, docs_dir=str(docs_dir))
+    try:
+        mcp_res = handlers.dispatch("search_code", {"query": "Rotate legacy credential"})
+        assert mcp_res["found"] is True
+        mcp_snip = mcp_res["results"][0]["snippet"]
+        assert aws_key not in mcp_snip
+        assert gh_tok not in mcp_snip
+        assert "[REDACTED]" in mcp_snip
+    finally:
+        handlers.close()

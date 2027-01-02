@@ -11,6 +11,7 @@ from typing import Any
 
 from tree_sitter import Node, Parser
 
+from arch_indexer.core.masking import mask_secrets
 from arch_indexer.core.source_scope import in_scope
 from arch_indexer.facts.definitions import DOCSTRING_LIMIT
 from arch_indexer.storage.state import _parser_for_suffix
@@ -149,7 +150,8 @@ def build_fts_rows_for_unit(
         except OSError:
             continue
         for c in extract_file_comments(rel_path, source_bytes, parser=parser):
-            rows.append((rel_path, "", c["text"], "comment", "", int(c["line"])))
+            masked_comment = mask_secrets(c["text"], file_path=rel_path)
+            rows.append((rel_path, "", masked_comment, "comment", "", int(c["line"])))
 
     for sym in sorted(
         symbols,
@@ -165,7 +167,8 @@ def build_fts_rows_for_unit(
         fqname = str(sym.get("fqname") or "")
         kind = str(sym.get("kind") or "symbol")
         line = int(sym.get("start_line") or 1)
-        docstring = str(sym.get("docstring") or "").strip()
+        raw_docstring = str(sym.get("docstring") or "").strip()
+        docstring = mask_secrets(raw_docstring, file_path=rel_path) if raw_docstring else ""
         if not rel_path or not name:
             continue
         rows.append((rel_path, split_identifier(name), docstring, kind, fqname, line))
@@ -234,7 +237,8 @@ def _run_fts_query(
             line = int(row["line"] or 1)
             fqname = str(row["fqname"] or "")
             text = str(row["text"] or "")
-            snippet = _clip_text(text, 160) if text else ""
+            masked_text = mask_secrets(text, file_path=file_path) if text else ""
+            snippet = _clip_text(masked_text, 160) if masked_text else ""
             rank = float(row["rank"] or 0.0)
             results.append(
                 {
