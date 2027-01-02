@@ -1177,4 +1177,3 @@ def test_positive_auth_early_return_bypasses_not_determined(
     }
     statuses = _index_gin_guard(tmp_path, f"pos_bypass_{name}", files)
     assert statuses["/admin"] == AUTH_STATUS_NOT_DETERMINED
-
